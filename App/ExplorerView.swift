@@ -16,6 +16,7 @@ struct ExplorerView: View {
     let recentHistory: RecentHistory
     let closeWindow: () -> Void
 
+    @State private var sidebarIsVisible = true
     @State private var tabs: BrowserTabs
     @State private var tabActivation = UUID()
     @State private var pathDraft: String?
@@ -47,40 +48,12 @@ struct ExplorerView: View {
 
     var body: some View {
         let session = self.session
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            VStack(spacing: 0) {
-                browserControls
-                Divider()
-                if let error = session.error {
-                    pathError(error)
-                    Divider()
-                }
-                if let search = session.search, !search.query.isEmpty {
-                    searchFeedback(search)
-                    Divider()
-                }
-                folderContents(for: session)
-            }
-            .alert(
-                "Change file extension?",
-                isPresented: Binding(get: { session.renameDraft?.extensionChange != nil }, set: { _ in }),
-                presenting: session.renameDraft?.extensionChange
-            ) { change in
-                Button("Cancel", role: .cancel) { session.cancelExtensionChange(change) }
-                Button("OK") { session.confirmExtensionChange(change) }
-            } message: { change in
-                Text("Renaming this file to “\(change.name)” may change which apps can open it.")
-            }
-            .background {
-                CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
-                    session.resolveCopyReplacement(request, replace: replace)
-                    if session === self.session, !isEditingText, session.renameDraft == nil { focusBrowser() }
-                }
-            }
+        VStack(spacing: 0) {
+            titleBar
+            Divider()
+            browserSplit
         }
-        .toolbar(removing: .title)
+        .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .background(BrowserInputAliases(quickLook: quickLook) { action, eventType in
             if ExplorerAction.tabActions.contains(action) || action == .editPath {
@@ -173,10 +146,76 @@ struct ExplorerView: View {
         }
     }
 
+    private var browserSplit: some View {
+        HSplitView {
+            if sidebarIsVisible {
+                sidebar.frame(minWidth: 150, idealWidth: 185, maxWidth: 280)
+            }
+            browserDetail
+        }
+    }
+
+    private var browserDetail: some View {
+        let session = self.session
+        return VStack(spacing: 0) {
+            browserControls
+            Divider()
+            if let error = session.error {
+                pathError(error)
+                Divider()
+            }
+            if let search = session.search, !search.query.isEmpty {
+                searchFeedback(search)
+                Divider()
+            }
+            folderContents(for: session)
+        }
+        .alert(
+            "Change file extension?",
+            isPresented: Binding(get: { session.renameDraft?.extensionChange != nil }, set: { _ in }),
+            presenting: session.renameDraft?.extensionChange
+        ) { change in
+            Button("Cancel", role: .cancel) { session.cancelExtensionChange(change) }
+            Button("OK") { session.confirmExtensionChange(change) }
+        } message: { change in
+            Text("Renaming this file to “\(change.name)” may change which apps can open it.")
+        }
+        .background {
+            CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
+                session.resolveCopyReplacement(request, replace: replace)
+                if session === self.session, !isEditingText, session.renameDraft == nil { focusBrowser() }
+            }
+        }
+    }
+
+    private var titleBar: some View {
+        let toggleLabel = sidebarIsVisible ? "Hide Sidebar" : "Show Sidebar"
+        return HStack(spacing: 0) {
+            Button {
+                sidebarIsVisible.toggle()
+            } label: {
+                Label(toggleLabel, systemImage: "sidebar.left")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 32, height: 26)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .help(toggleLabel)
+            .accessibilityIdentifier("sidebar-toggle")
+
+            tabBar
+        }
+        .padding(.leading, 84)
+        .frame(height: 44)
+        .background {
+            Rectangle()
+                .fill(.bar)
+                .gesture(WindowDragGesture())
+        }
+    }
+
     private var browserControls: some View {
         VStack(spacing: 0) {
-            tabBar
-            Divider()
             if session.isTrashing {
                 trashStatus
                 Divider()
@@ -211,8 +250,14 @@ struct ExplorerView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in
+                        scroll.scrollTo(session.id)
+                    }
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in
+                    scroll.scrollTo(session.id)
+                }
                 .onChange(of: session.id) { _, id in scroll.scrollTo(id) }
             }
             chromeButton(.newTab)
@@ -489,7 +534,6 @@ struct ExplorerView: View {
         .listStyle(.sidebar)
         .accessibilityLabel("Locations")
         .accessibilityIdentifier("explorer-sidebar")
-        .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 280)
     }
 
     private func transferStrip(_ transfer: BrowserSession.TransferPresentation) -> some View {

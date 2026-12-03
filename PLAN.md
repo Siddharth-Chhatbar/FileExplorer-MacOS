@@ -23,7 +23,7 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | M7b Editable breadcrumbs | M7a | Browser chrome and address editing in `App/ExplorerView.swift`, path shortcuts in `App/ExplorerCommands.swift`, UI tests |
 | M8 Browse layouts | M7b | `App/DetailsTable.swift`, icon grid, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, UI tests |
 | M9 Quick Look | M8 | `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/QuickLookPreview.swift`, UI tests |
-| M9a Responsive titlebar tabs | M9 | `App/ExplorerView.swift`, UI tests |
+| M9a Responsive titlebar tabs | M9 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, UI tests |
 
 ## Architecture and interaction decisions
 
@@ -201,5 +201,5 @@ The desktop check verified the new chrome at the minimum width. A separate test 
 
 ## M9a. Responsive titlebar tabs
 
-- [x] Move the tab switcher into the titlebar space beside the native controls. Fill the available width, keep tab actions visible, and let crowded tabs scroll as the window changes size.
-- [ ] Live check. Verify the tab strip expands in a wide window and remains usable at the minimum width. Switch among tabs, exercise sidebar visibility, and verify native window dragging.
+- [x] Move the tab switcher into a full-width titlebar row beside the native window controls. Keep the sidebar below the row, keep tab actions visible, and let crowded tabs scroll as the window changes size.
+- [x] Live check. Verify that tabs align with the native window controls and stretch to the trailing edge. Resize from a wide window to the 720-point minimum with ten tabs. Check that the active tab stays visible, close it with the sidebar hidden, and open another tab after showing the sidebar. Use Window → Fill and verify that dragging from the tab row restores the previous size.

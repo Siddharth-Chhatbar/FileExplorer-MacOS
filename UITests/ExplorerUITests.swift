@@ -546,6 +546,64 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testTitlebarTabsKeepTheActiveTabAndActionsVisibleThroughResizeAndSidebarChanges() throws {
+        try withExplorer { app, root in
+            let window = app.windows.firstMatch
+            let strip = window.descendants(matching: .any)["browser-tabs"].firstMatch
+            let newTab = strip.buttons["New Tab"]
+            let closeTab = strip.buttons["Close Tab"]
+            let activeTab = strip.buttons.matching(identifier: "browser-tab")
+                .matching(NSPredicate(format: "label == %@", "C")).firstMatch
+            let sidebar = window.descendants(matching: .any)["explorer-sidebar"].firstMatch
+            let sidebarToggle = window.buttons["sidebar-toggle"]
+            let a = root.appending(path: "A")
+            let c = root.appending(path: "C")
+
+            assertCommittedPath(root, in: app)
+            if !sidebar.exists { sidebarToggle.click() }
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
+                .withOffset(CGVector(dx: -2, dy: -2))
+            if window.frame.width < 960 {
+                let wider = corner.withOffset(CGVector(dx: 960 - window.frame.width, dy: 0))
+                corner.click(forDuration: 0.1, thenDragTo: wider)
+            }
+            newTab.click()
+            submit(a, in: app)
+            for _ in 0..<8 { app.typeKey("t", modifierFlags: .command) }
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            XCTAssertTrue(activeTab.isHittable)
+            let wideNewTabX = newTab.frame.midX - window.frame.minX
+            let wideWidth = window.frame.width
+            XCTAssertEqual(strip.frame.midY, window.buttons["_XCUI:CloseWindow"].frame.midY, accuracy: 8)
+            XCTAssertLessThan(strip.frame.midY, sidebar.frame.minY)
+
+            let minimumWidth = corner.withOffset(CGVector(dx: 650 - wideWidth, dy: 0))
+            corner.click(forDuration: 0.1, thenDragTo: minimumWidth)
+            XCTAssertLessThanOrEqual(window.frame.width, 730)
+            let narrowNewTabX = newTab.frame.midX - window.frame.minX
+            XCTAssertEqual(wideNewTabX - narrowNewTabX, wideWidth - window.frame.width, accuracy: 4)
+            XCTAssertTrue(activeTab.isHittable)
+            XCTAssertTrue(newTab.isHittable)
+            XCTAssertTrue(closeTab.isHittable)
+
+            sidebarToggle.click()
+            XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(activeTab.isHittable)
+            XCTAssertTrue(newTab.isHittable)
+            closeTab.click()
+            assertCommittedPath(a, in: app)
+
+            sidebarToggle.click()
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            newTab.click()
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            XCTAssertTrue(activeTab.isHittable)
+        }
+    }
+
     func testSearchStaysWithinTheFolderAndEachTabRestoresItsOwnQuery() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")

@@ -24,6 +24,7 @@ struct ExplorerApp: App {
                 hasAcknowledgedAccessSetup = true
             }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 960, height: 580)
         .defaultLaunchBehavior(.presented)
         .commands {
