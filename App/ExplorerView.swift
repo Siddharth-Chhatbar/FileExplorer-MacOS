@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 struct ExplorerView: View {
-    private enum Control {
-        case path, details
+    private enum Control: Hashable {
+        case path
+        case details(BrowserSession.ID)
     }
 
     private struct Location {
@@ -12,7 +13,10 @@ struct ExplorerView: View {
         let url: URL
     }
 
-    @State private var session = BrowserSession()
+    let closeWindow: () -> Void
+
+    @State private var tabs = BrowserTabs()
+    @State private var tabActivation = UUID()
     @State private var pathDraft: String?
     @FocusState private var focus: Control?
 
@@ -20,11 +24,22 @@ struct ExplorerView: View {
     private let home = FileManager.default.homeDirectoryForCurrentUser
     private let environment = ProcessInfo.processInfo.environment
 
+    private var session: BrowserSession { tabs.active }
+    private var detailsFocus: Control { .details(session.id) }
+    private var initialDirectory: URL {
+        environment["FILE_EXPLORER_INITIAL_DIRECTORY"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? home
+    }
+
     var body: some View {
+        let session = self.session
         NavigationSplitView {
             sidebar
         } detail: {
             VStack(spacing: 0) {
+                tabBar
+                Divider()
                 if session.isTrashing {
                     trashStatus
                     Divider()
@@ -42,9 +57,12 @@ struct ExplorerView: View {
                     Divider()
                 }
                 pathBar
+                    .id(session.id)
                 Divider()
-                DetailsTable(session: session, pendingCut: clipboard.pendingURLs, activate: activate)
-                    .focused($focus, equals: .details)
+                DetailsTable(session: session, pendingCut: clipboard.pendingURLs) { entry in
+                    if session === self.session { activate(entry) }
+                }
+                .focused($focus, equals: .details(session.id))
             }
         }
         .toolbar {
@@ -73,12 +91,16 @@ struct ExplorerView: View {
         .background {
             CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
                 session.resolveCopyReplacement(request, replace: replace)
-                if focus != .path, session.renameDraft == nil { focus = .details }
+                if session === self.session, focus != .path, session.renameDraft == nil { focus = detailsFocus }
             }
         }
         .background(BrowserInputAliases { action, eventType in
+            if ExplorerAction.tabActions.contains(action) {
+                performMenuAction(action)
+                return true
+            }
             if eventType == .keyDown {
-                guard focus != .path, action != .back || focus == .details else { return false }
+                guard focus != .path, action != .back || focus == detailsFocus else { return false }
                 if (action == .rename || action == .trash || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
@@ -87,24 +109,80 @@ struct ExplorerView: View {
             return true
         })
         .task {
-            guard session.directory == nil else { return }
-            let initial = environment["FILE_EXPLORER_INITIAL_DIRECTORY"].map {
-                URL(fileURLWithPath: $0, isDirectory: true)
-            } ?? home
-            follow(session.visit(initial))
+            guard !Task.isCancelled, session.directory == nil else { return }
+            follow(session.visit(initialDirectory))
         }
         .onChange(of: focus) { _, focus in
             if focus == .path { session.cancelRename() }
         }
         .onChange(of: session.renameDraft?.source) { previous, current in
-            if previous != nil, current == nil, focus != .path { focus = .details }
+            if session === self.session, previous != nil, current == nil, focus != .path { focus = detailsFocus }
         }
         .onChange(of: session.selection) { _, selection in
-            if let draft = session.renameDraft, selection != [draft.source] {
+            if session === self.session, let draft = session.renameDraft, selection != [draft.source] {
                 session.cancelRename()
             }
         }
-        .onDisappear { session.cancelReads() }
+        .onDisappear { tabs.closeAll() }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(tabs.sessions) { tab in
+                            tabButton(tab)
+                                .id(tab.id)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: session.id) { _, id in scroll.scrollTo(id) }
+            }
+            tabBarButton(.newTab)
+            tabBarButton(.closeTab)
+        }
+        .padding(.horizontal, 8)
+        .background(.bar, ignoresSafeAreaEdges: [])
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tabs")
+        .accessibilityIdentifier("browser-tabs")
+    }
+
+    private func tabButton(_ tab: BrowserSession) -> some View {
+        let title = tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
+        let selected = tab === session
+        return Button {
+            let previous = session
+            tabs.select(tab)
+            didSwitchTab(from: previous)
+        } label: {
+            Text(title)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 64, maxWidth: 160)
+                .frame(height: 24)
+                .background(selected ? Color.accentColor.opacity(0.16) : Color.clear, in: .rect(cornerRadius: 5))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(tab.directory?.path ?? title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("browser-tab")
+    }
+
+    private func tabBarButton(_ action: ExplorerAction) -> some View {
+        Button { perform(action) } label: {
+            Label(action.title, systemImage: action.icon)
+                .labelStyle(.iconOnly)
+                .frame(width: 26, height: 24)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .help(action.title)
+        .accessibilityLabel(action.title)
     }
 
     private var displayedPath: String {
@@ -112,13 +190,20 @@ struct ExplorerView: View {
     }
 
     private var pathBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            TextField("Path", text: Binding(get: { displayedPath }, set: { pathDraft = $0 }))
+        let session = self.session
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField("Path", text: Binding(get: { displayedPath }, set: {
+                if session === self.session { pathDraft = $0 }
+            }))
                 .accessibilityIdentifier("explorer-path")
                 .textFieldStyle(.roundedBorder)
                 .focused($focus, equals: .path)
-                .onSubmit { follow(session.visit(path: displayedPath)) }
-                .onExitCommand(perform: restorePath)
+                .onSubmit {
+                    if session === self.session { follow(session.visit(path: displayedPath)) }
+                }
+                .onExitCommand {
+                    if session === self.session { restorePath() }
+                }
             if let error = session.error {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Label(error.description, systemImage: "exclamationmark.circle")
@@ -173,7 +258,7 @@ struct ExplorerView: View {
                 .accessibilityIdentifier("transfer-progress")
             Button("Cancel") {
                 session.cancelTransfer(transfer.jobID)
-                if focus != .path, session.renameDraft == nil { focus = .details }
+                if focus != .path, session.renameDraft == nil { focus = detailsFocus }
             }
             .disabled(transfer.isCanceling)
             .accessibilityIdentifier("cancel-transfer")
@@ -251,7 +336,7 @@ struct ExplorerView: View {
 
             Button {
                 session.dismissOperationFailures()
-                if focus != .path, session.renameDraft == nil { focus = .details }
+                if focus != .path, session.renameDraft == nil { focus = detailsFocus }
             } label: {
                 Image(systemName: "xmark")
                     .frame(width: 20, height: 20)
@@ -345,9 +430,9 @@ struct ExplorerView: View {
     }
 
     private var menuActions: Set<ExplorerAction> {
-        if focus == .path || session.renameDraft != nil { return [.editPath] }
+        if focus == .path || session.renameDraft != nil { return ExplorerAction.tabActions.union([.editPath]) }
         return Set(ExplorerAction.allCases.filter { action in
-            available(action) && (action != .open || focus == .details)
+            available(action) && (action != .open || focus == detailsFocus)
         })
     }
 
@@ -362,11 +447,17 @@ struct ExplorerView: View {
         case .trash: session.canMoveSelectionToTrash
         case .copyFiles, .cutFiles: !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
+        case .newTab, .closeTab: true
         }
     }
 
     private func performMenuAction(_ action: ExplorerAction) {
-        guard action == .editPath || !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+        let window = NSApp.keyWindow
+        if ExplorerAction.tabActions.contains(action) {
+            guard let window, window.attachedSheet == nil, window.sheetParent == nil else { return }
+        } else {
+            guard action == .editPath || !(window?.firstResponder is NSTextView) else { return }
+        }
         perform(action)
     }
 
@@ -380,10 +471,11 @@ struct ExplorerView: View {
             if let parent = session.parent { follow(session.visit(parent)) }
         case .editPath:
             let window = NSApp.keyWindow
+            let activation = tabActivation
             session.cancelRename()
             focus = .path
             Task { @MainActor in
-                if focus == .path, window?.isKeyWindow == true,
+                if tabActivation == activation, focus == .path, window?.isKeyWindow == true,
                    let editor = window?.firstResponder as? NSTextView {
                     editor.selectAll(nil)
                 }
@@ -404,7 +496,27 @@ struct ExplorerView: View {
             }
         case .pasteFiles:
             session.paste(from: clipboard)
+        case .newTab:
+            let previous = session
+            let request = tabs.open(at: initialDirectory)
+            didSwitchTab(from: previous)
+            follow(request)
+        case .closeTab:
+            let previous = session
+            if tabs.closeActive() {
+                didSwitchTab(from: previous)
+            } else {
+                closeWindow()
+            }
         }
+    }
+
+    private func didSwitchTab(from previous: BrowserSession) {
+        guard previous !== session else { return }
+        if previous.renameDraft?.isSubmitting == false { previous.cancelRename() }
+        tabActivation = UUID()
+        pathDraft = nil
+        focus = detailsFocus
     }
 
     private func activate(_ entry: FileEntry) {
@@ -419,16 +531,19 @@ struct ExplorerView: View {
     private func restorePath() {
         session.cancelNavigation()
         pathDraft = nil
-        focus = .details
+        focus = detailsFocus
     }
 
     private func follow(_ request: Task<Void, Never>?) {
         guard let request else { return }
+        let session = self.session
+        let activation = tabActivation
         Task {
             await request.value
-            guard !request.isCancelled, session.error == nil, session.directory != nil else { return }
+            guard tabActivation == activation, !request.isCancelled,
+                  session.error == nil, session.directory != nil else { return }
             pathDraft = nil
-            focus = .details
+            focus = detailsFocus
         }
     }
 }
@@ -465,7 +580,7 @@ private struct CopyReplacementPrompt: NSViewRepresentable {
         }
 
         func presentIfNeeded() {
-            guard !presenting, let replacement, let window, window.attachedSheet == nil else { return }
+            guard !presenting, let replacement, let respond, let window, window.attachedSheet == nil else { return }
             presenting = true
             let alert = NSAlert()
             alert.alertStyle = .warning
@@ -478,8 +593,8 @@ private struct CopyReplacementPrompt: NSViewRepresentable {
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self else { return }
                 presenting = false
-                self.replacement = nil
-                respond?(replacement, response == .alertFirstButtonReturn)
+                if self.replacement == replacement { self.replacement = nil }
+                respond(replacement, response == .alertFirstButtonReturn)
             }
         }
     }

@@ -7,6 +7,7 @@
 - Keep application and test source free of explanatory comments. Express intent through identifiers, types, and function boundaries. Put architectural rationale and operating instructions in Markdown. Keep directives required by the toolchain.
 - Keep SwiftUI views responsible for presentation and focus. Route toolbar, menu, and keyboard actions through the same commands. Keep browser state in its session and filesystem work at the filesystem boundary, off the main actor.
 - Use file URLs for row identity and operation targets. Preserve selection across sorting, and reject stale asynchronous results after navigation or a tab closes.
+- Keep the tab list and active tab window-local in `BrowserTabs`. Use the active `BrowserSession` for navigation and file commands.
 - Reuse existing code and keep changes scoped to the behavior requested. Name tests for observable behavior, including focus, selection, and filesystem effects.
 
 ## Build and verify
@@ -23,5 +24,6 @@
 - Use `FILE_EXPLORER_INITIAL_DIRECTORY` and `FILE_EXPLORER_SIDEBAR_DIRECTORY` as scheme environment variables to open a disposable fixture and add a sidebar entry. The UI tests set these variables and create their own fixtures.
 - Use `FILE_EXPLORER_PREFERENCES_SUITE` with a unique suite name to isolate first-launch setup from your usual preferences. Omit `hasAcknowledgedAccessSetup` for a fresh launch or set it to `true` in that suite to start directly in the browser. The UI tests create and remove their own suites.
 - Run the tests affected by a change and exercise its milestone's pass/fail scenarios in the running macOS app. Use disposable directories for filesystem operation checks.
+- Verify tab creation and closure through Command+T, Command+W, and the corresponding File menu commands. Check the shortcuts with the path field focused.
 - Apply the interaction timing rules in [PLAN.md](PLAN.md#verification-setup). Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
 - Update this guide in the same change when an entry point, verification command, or file ownership rule changes.

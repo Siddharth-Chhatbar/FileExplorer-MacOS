@@ -4,9 +4,11 @@ import Observation
 import SwiftUI
 
 enum ExplorerAction: CaseIterable {
-    case back, forward, parent, editPath, open, rename, trash, copyFiles, cutFiles, pasteFiles
+    case back, forward, parent, editPath, open, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
 
+    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .open, .rename, .trash]
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
+    static let tabActions: Set<Self> = [.newTab, .closeTab]
 
     var title: String {
         switch self {
@@ -20,6 +22,8 @@ enum ExplorerAction: CaseIterable {
         case .copyFiles: "Copy Files"
         case .cutFiles: "Cut Files"
         case .pasteFiles: "Paste Files"
+        case .newTab: "New Tab"
+        case .closeTab: "Close Tab"
         }
     }
 
@@ -35,6 +39,8 @@ enum ExplorerAction: CaseIterable {
         case .copyFiles: "doc.on.doc"
         case .cutFiles: "scissors"
         case .pasteFiles: "clipboard"
+        case .newTab: "plus"
+        case .closeTab: "xmark"
         }
     }
 
@@ -50,6 +56,8 @@ enum ExplorerAction: CaseIterable {
         case .copyFiles: KeyboardShortcut("c", modifiers: .command)
         case .cutFiles: KeyboardShortcut("x", modifiers: .command)
         case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
+        case .newTab: KeyboardShortcut("t", modifiers: .command)
+        case .closeTab: KeyboardShortcut("w", modifiers: .command)
         }
     }
 }
@@ -67,8 +75,20 @@ struct ExplorerCommands: Commands {
     @FocusedValue(\.explorerActions) private var actions
 
     var body: some Commands {
+        CommandGroup(after: .newItem) {
+            actionItems([.newTab])
+        }
+        CommandGroup(replacing: .saveItem) {
+            if actions != nil {
+                actionItems([.closeTab])
+            } else {
+                Button("Close") { NSApp.keyWindow?.performClose(nil) }
+                    .keyboardShortcut("w")
+                    .disabled(NSApp.keyWindow == nil)
+            }
+        }
         CommandMenu("Navigate") {
-            actionItems(ExplorerAction.allCases.filter { !ExplorerAction.clipboardActions.contains($0) })
+            actionItems(ExplorerAction.navigationActions)
         }
         CommandGroup(after: .pasteboard) {
             actionItems(ExplorerAction.clipboardActions)
@@ -199,10 +219,14 @@ struct BrowserInputAliases: NSViewRepresentable {
 
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 .subtracting([.capsLock, .function, .numericPad])
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if modifiers == .command, key == "t" || key == "w" {
+                let action: ExplorerAction = key == "t" ? .newTab : .closeTab
+                return coordinator?.handle?(action, event.type) == true ? nil : event
+            }
             guard !(window.firstResponder is NSTextView) else { return event }
 
             let action: ExplorerAction
-            let key = event.charactersIgnoringModifiers?.lowercased()
             if modifiers == .option, key == "d" {
                 action = .editPath
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_F2) {

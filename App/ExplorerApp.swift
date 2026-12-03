@@ -13,6 +13,10 @@ struct ExplorerApp: App {
         return preferences
     }
 
+    init() {
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     var body: some Scene {
         WindowGroup("File Explorer", id: "browser") {
             ExplorerWindow(requestAccessSetup: requestAccessSetup) {
@@ -41,10 +45,11 @@ struct ExplorerApp: App {
 private struct ExplorerWindow: View {
     let requestAccessSetup: () -> Bool
     let acknowledgeAccessSetup: () -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var presentsAccessSetup = false
 
     var body: some View {
-        ExplorerView()
+        ExplorerView(closeWindow: { dismiss() })
             .frame(minWidth: 720, minHeight: 360)
             .onAppear {
                 if requestAccessSetup() { presentsAccessSetup = true }

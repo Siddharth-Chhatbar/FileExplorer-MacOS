@@ -156,6 +156,70 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testTabsKeepHistorySortAndSelectionAndCloseOneAtATime() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let b = root.appending(path: "B")
+            let c = root.appending(path: "C")
+            let path = app.textFields["explorer-path"]
+            let tabs = app.buttons.matching(identifier: "browser-tab")
+            let fileMenu = app.menuBars.menuBarItems["File"]
+            let window = app.windows.firstMatch
+
+            assertPath(root, in: path)
+            app.buttons["A"].click()
+            assertPath(a, in: path)
+            submit(b, in: app)
+            assertPath(b, in: path)
+            nameCell("File with spaces.txt", in: app).click()
+            XCTAssertEqual(selectedNames(in: app), ["File with spaces.txt"])
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeText(root.appending(path: "Unsubmitted").path)
+            app.typeKey("t", modifierFlags: .command)
+            assertPath(b, in: path)
+            XCTAssertEqual(tabs.count, 2)
+            XCTAssertFalse(app.buttons["Back"].isEnabled)
+            submit(c, in: app)
+            assertPath(c, in: path)
+            nameHeader(in: app).click()
+            XCTAssertEqual(names(in: app), Array(files.reversed()))
+            nameCell("4.txt", in: app).click()
+
+            tabs.matching(NSPredicate(format: "label == %@", "B")).firstMatch.click()
+            assertPath(b, in: path)
+            XCTAssertEqual(selectedNames(in: app), ["File with spaces.txt"])
+            app.typeKey(.leftArrow, modifierFlags: .option)
+            assertPath(a, in: path)
+            XCTAssertEqual(names(in: app), ["Nested"])
+
+            tabs.matching(NSPredicate(format: "label == %@", "C")).firstMatch.click()
+            assertPath(c, in: path)
+            XCTAssertEqual(names(in: app), Array(files.reversed()))
+            XCTAssertEqual(selectedNames(in: app), ["4.txt"])
+
+            fileMenu.click()
+            fileMenu.menuItems["New Tab"].click()
+            XCTAssertEqual(tabs.count, 3)
+            assertPath(c, in: path)
+            XCTAssertEqual(names(in: app), files)
+            fileMenu.click()
+            fileMenu.menuItems["Close Tab"].click()
+            XCTAssertEqual(tabs.count, 2)
+            XCTAssertEqual(names(in: app), Array(files.reversed()))
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeKey("w", modifierFlags: .command)
+            assertPath(a, in: path)
+            XCTAssertEqual(tabs.count, 1)
+            XCTAssertTrue(window.exists)
+            app.typeKey("w", modifierFlags: .command)
+            if !app.wait(for: .notRunning, timeout: 2) {
+                XCTAssertTrue(window.waitForNonExistence(timeout: 5))
+            }
+        }
+    }
+
     func testF2RenamesTheBasenameAndKeepsTheNewRowSelectedInSortedOrder() throws {
         try withExplorer { app, root in
             let directory = root.appending(path: "C")

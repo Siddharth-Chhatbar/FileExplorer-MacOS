@@ -5,6 +5,199 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func tabsKeepIndependentHistorySortAndSelection() async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            for name in ["B/one.txt", "B/two.txt", "C/one.txt", "C/two.txt"] {
+                try Data().write(to: root.appending(path: name))
+            }
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let first = tabs.active
+            await first.visit(a).value
+            await first.visit(b).value
+            let selected = try #require(first.rows.last?.url)
+            first.selection = [selected]
+
+            await tabs.open(at: a).value
+            let second = tabs.active
+            #expect(second !== first)
+            #expect(second.directory == b)
+            #expect(!second.canGoBack)
+            #expect(second.selectedEntry?.name == "one.txt")
+            await second.visit(c).value
+            second.applySort(EntrySort(order: .reverse))
+
+            tabs.select(first)
+            #expect(tabs.active === first)
+            #expect(first.directory == b)
+            #expect(first.selection == [selected])
+            #expect(first.rows.map(\.name) == ["one.txt", "two.txt"])
+            await first.back()?.value
+            #expect(first.directory == a)
+            #expect(first.canGoForward)
+            #expect(second.directory == c)
+            #expect(second.rows.map(\.name) == ["two.txt", "one.txt"])
+            #expect(second.selectedEntry?.name == "one.txt")
+            #expect(second.canGoBack)
+            #expect(tabs.closeActive())
+            #expect(tabs.active === second)
+            #expect(tabs.sessions.count == 1)
+            #expect(!tabs.closeActive())
+        }
+    }
+
+    @Test func anInactiveTabCompletesItsReadWithoutChangingTheActiveTab() async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            try Data().write(to: b.appending(path: "background.txt"))
+            try Data().write(to: c.appending(path: "active.txt"))
+            let gate = DirectoryReadGate()
+            var isFirstSession = true
+            let tabs = BrowserTabs {
+                defer { isFirstSession = false }
+                guard isFirstSession else { return BrowserSession() }
+                return BrowserSession { url in
+                    let entries = try await DirectoryReader.read(url)
+                    if url == b { return await gate.hold(entries) }
+                    return entries
+                }
+            }
+            defer { tabs.closeAll() }
+            let first = tabs.active
+            await first.visit(a).value
+            let pending = first.visit(b)
+            await gate.waitForRead()
+
+            await tabs.open(at: c).value
+            let second = tabs.active
+            #expect(second.directory == a)
+            await second.visit(c).value
+            await gate.release()
+            await pending.value
+
+            #expect(first.directory == b)
+            #expect(first.selectedEntry?.name == "background.txt")
+            #expect(tabs.active === second)
+            #expect(second.directory == c)
+            #expect(second.selectedEntry?.name == "active.txt")
+        }
+    }
+
+    @Test func closingATabDiscardsItsPendingDirectoryRead() async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let gate = DirectoryReadGate()
+            let tabs = BrowserTabs {
+                BrowserSession { url in
+                    let entries = try await DirectoryReader.read(url)
+                    if url == b { return await gate.hold(entries) }
+                    return entries
+                }
+            }
+            defer { tabs.closeAll() }
+            let first = tabs.active
+            await first.visit(a).value
+            await tabs.open(at: a).value
+            let second = tabs.active
+            let pending = second.visit(b)
+            await gate.waitForRead()
+
+            #expect(tabs.closeActive())
+            await gate.release()
+            await pending.value
+
+            #expect(pending.isCancelled)
+            #expect(second.directory == a)
+            #expect(!second.canGoBack)
+            #expect(tabs.active === first)
+            #expect(first.directory == a)
+            #expect(first.selectedEntry?.name == "Nested")
+        }
+    }
+
+    @Test func aRenameRefreshesAnInactiveTabAfterTheOriginatingTabCloses() async throws {
+        try await withFixture { root in
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let source = b.appending(path: "before.txt")
+            let renamed = b.appending(path: "after.txt")
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: source)
+            try Data().write(to: b.appending(path: "sibling.txt"))
+            try Data().write(to: c.appending(path: "unrelated.txt"))
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let origin = tabs.active
+            await origin.visit(b).value
+            await tabs.open(at: b).value
+            let affected = tabs.active
+            let selection = try #require(affected.rows.last?.url)
+            affected.selection = [selection]
+            affected.applySort(EntrySort(order: .reverse))
+            await tabs.open(at: b).value
+            let unrelated = tabs.active
+            await unrelated.visit(c).value
+            tabs.select(origin)
+
+            origin.beginRename()
+            let draft = try #require(origin.renameDraft)
+            draft.edit("after.txt")
+            let rename = try #require(origin.submitRename(draft))
+            #expect(tabs.closeActive())
+            tabs.select(unrelated)
+            await rename.value
+
+            #expect(affected.rows.map(\.name) == ["sibling.txt", "after.txt"])
+            #expect(affected.selection == [selection])
+            #expect(tabs.active === unrelated)
+            #expect(unrelated.rows.map(\.name) == ["unrelated.txt"])
+            #expect(try Data(contentsOf: renamed) == bytes)
+        }
+    }
+
+    @Test func aMoveKeepsItsCapturedDestinationAndRefreshesBothInactiveTabs() async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let sourceFile = a.appending(path: "moved.txt")
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: sourceFile)
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let source = tabs.active
+            await source.visit(a).value
+            await tabs.open(at: a).value
+            let destination = tabs.active
+            await destination.visit(b).value
+            await tabs.open(at: b).value
+            let unrelated = tabs.active
+            await unrelated.visit(c).value
+            tabs.select(destination)
+
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let clipboard = FileClipboard(pasteboard: board)
+            try #require(clipboard.write([sourceFile], for: .move))
+            let move = try #require(tabs.active.paste(from: clipboard))
+            tabs.select(unrelated)
+            await move.value
+
+            #expect(source.rows.map(\.name) == ["Nested"])
+            #expect(destination.rows.map(\.name) == ["moved.txt"])
+            #expect(tabs.active === unrelated)
+            #expect(unrelated.rows.isEmpty)
+            #expect(clipboard.pendingURLs.isEmpty)
+            #expect(try Data(contentsOf: b.appending(path: "moved.txt")) == bytes)
+        }
+    }
+
     @Test func cancelingAnEditedRenameKeepsTheOriginalFileAndSelection() async throws {
         try await withFixture { root in
             let directory = root.appending(path: "C", directoryHint: .isDirectory)

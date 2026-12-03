@@ -46,7 +46,7 @@ struct EntrySort: SortComparator, Sendable {
 
 @MainActor
 @Observable
-final class BrowserSession {
+final class BrowserSession: Identifiable {
     typealias ReadDirectory = @Sendable (URL) async throws -> [FileEntry]
     typealias RunTransfer = @Sendable (TransferJob) -> AsyncStream<TransferEvent>
     typealias RunTrash = @Sendable ([URL]) async -> [TrashResult]
@@ -321,13 +321,12 @@ final class BrowserSession {
         draft.state = .submitting
         return Task { [weak self] in
             let result = await FileOperations.rename(draft.source, to: name)
-            guard let self, Self.openSessions.contains(self) else { return }
             switch result {
             case let .failure(reason):
-                if renameDraft === draft { draft.state = .editing(reason) }
+                if self?.renameDraft === draft { draft.state = .editing(reason) }
             case let .success(destination):
-                if renameDraft === draft { draft.state = .renamed(destination) }
-                await refresh(afterChanging: [directory.path])?.value
+                if self?.renameDraft === draft { draft.state = .renamed(destination) }
+                await Self.refreshOpenSessions(afterChanging: [directory])
             }
         }
     }
@@ -590,5 +589,47 @@ final class BrowserSession {
         let rows = await Task.detached(priority: .userInitiated) { entries.sorted(using: sort) }.value
         try Task.checkCancellation()
         return rows
+    }
+}
+
+@MainActor
+@Observable
+final class BrowserTabs {
+    private let makeSession: () -> BrowserSession
+    private var activeIndex = 0
+    private(set) var sessions: [BrowserSession]
+
+    var active: BrowserSession { sessions[activeIndex] }
+
+    init(makeSession: @escaping () -> BrowserSession = { BrowserSession() }) {
+        self.makeSession = makeSession
+        sessions = [makeSession()]
+    }
+
+    @discardableResult
+    func open(at fallback: URL) -> Task<Void, Never> {
+        let directory = active.directory ?? fallback
+        let session = makeSession()
+        sessions.append(session)
+        activeIndex = sessions.count - 1
+        return session.visit(directory)
+    }
+
+    func select(_ session: BrowserSession) {
+        if let index = sessions.firstIndex(where: { $0 === session }) {
+            activeIndex = index
+        }
+    }
+
+    func closeActive() -> Bool {
+        guard sessions.count > 1 else { return false }
+        let closed = sessions.remove(at: activeIndex)
+        activeIndex = min(activeIndex, sessions.count - 1)
+        closed.cancelReads()
+        return true
+    }
+
+    func closeAll() {
+        for session in sessions { session.cancelReads() }
     }
 }
