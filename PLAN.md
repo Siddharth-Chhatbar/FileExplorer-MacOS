@@ -1,6 +1,6 @@
 # Native macOS file explorer plan
 
-Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, transfer progress and cancellation, first-launch access setup, rename, Trash, tabs, search and search history, browse layouts, and Quick Look in that order.
+Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, transfer progress and cancellation, first-launch access setup, rename, Trash, tabs, search and location history, editable breadcrumbs, browse layouts, and Quick Look in that order.
 
 ## Landing order
 
@@ -20,7 +20,8 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | M6 Tabs | M5 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, session tests and UI tests |
 | M7 Search | M6 | `App/SearchReader.swift`, `App/DirectoryReader.swift`, `App/BrowserSession.swift`, `App/FileOperations.swift`, `App/DetailsTable.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `Tests/SearchReaderTests.swift`, session and UI tests |
 | M7a Search and location history | M7 | `App/BrowserSession.swift`, `App/ExplorerView.swift`, local history storage, Settings, unit and UI tests |
-| M8 Browse layouts | M7a | `App/DetailsTable.swift`, icon grid, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, UI tests |
+| M7b Editable breadcrumbs | M7a | Path bar in `App/ExplorerView.swift`, breadcrumb presentation, UI tests |
+| M8 Browse layouts | M7b | `App/DetailsTable.swift`, icon grid, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, UI tests |
 | M9 Quick Look | M8 | `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, Quick Look integration, UI tests |
 
 ## Architecture and interaction decisions
@@ -164,6 +165,15 @@ The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill se
 - [ ] Store recent submitted file-search queries and folder paths opened by submitting a location in the path bar. Keep both histories on this Mac across launches. Show recent queries in Search and recent locations in the path bar. Choosing an entry repeats the search or opens the folder.
 - [ ] Add **Clear History** in File Explorer Settings to remove both lists. Keep it separate from Back and Forward navigation.
 - [ ] Live check. Submit a mock file search and open a mock folder through the path bar. Relaunch and verify that both entries can be reused. Clear history, relaunch, and verify both lists stay empty.
+
+## M7b. Editable breadcrumbs and browser chrome
+
+- [ ] Arrange the browser controls in three compact rows in the main pane. Put tabs first, navigation and the address bar alongside Search second, and file actions third. Keep the macOS traffic lights, sidebar, materials, and native controls. Hide the app name in the browser title bar.
+
+- [ ] Show the committed folder path as clickable segments in the top path bar. Clicking an ancestor opens that folder in the active tab through the existing navigation history. Keep the current folder visible when the window is narrow and provide a menu for any hidden ancestors.
+- [ ] Clicking the empty area of the path bar, pressing Command+L, or pressing Option+D while browsing opens the full path for text editing. Keep support for absolute paths and `~`. Return submits through the existing path validation and recent locations behavior. Escape dismisses the editor and restores the committed breadcrumbs. An invalid submission keeps the editor and the current folder available.
+- [ ] Live check. Open a deeply nested temporary folder, click a breadcrumb two levels up, and use Back to return. Repeat through the hidden-ancestors menu in a narrow window. Click the empty area, type and submit a valid mock path, and verify it appears in Recent Locations. Submit an invalid path and press Escape. Verify the committed breadcrumbs and original rows remain usable. Check keyboard access to the path editor and ancestor buttons.
+- [ ] Live check. Confirm the title bar has standard Mac window controls and the app name is hidden. Verify that tabs, navigation, Search, and file actions remain usable at the minimum window width.
 
 ## M8. Browse layouts
 
