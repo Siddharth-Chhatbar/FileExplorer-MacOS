@@ -220,6 +220,70 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testSearchStaysWithinTheFolderAndEachTabRestoresItsOwnQuery() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let nested = a.appending(path: "Nested")
+            let b = root.appending(path: "B")
+            for path in ["A/Report.txt", "A/Nested/report-draft.txt", "A/Nested/needle.txt", "B/report.txt"] {
+                try Data().write(to: root.appending(path: path))
+            }
+            let bulk = a.appending(path: "Bulk")
+            try FileManager.default.createDirectory(at: bulk, withIntermediateDirectories: false)
+            for index in 0..<10_000 {
+                try Data().write(to: bulk.appending(path: "bulk-\(index).txt"))
+            }
+
+            let path = app.textFields["explorer-path"]
+            let search = app.textFields["explorer-search"]
+            let tabButtons = app.buttons.matching(identifier: "browser-tab")
+            assertPath(root, in: path)
+            app.buttons["A"].click()
+            assertPath(a, in: path)
+            nameCell("Report.txt", in: app).click()
+            app.typeKey("l", modifierFlags: .command)
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("report")
+            XCTAssertTrue(row("report-draft.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(Set(names(in: app)), ["Report.txt", "report-draft.txt"])
+            assertText(a.path, in: row("Report.txt", in: app).staticTexts["search-containing-folder"])
+            assertText(nested.path, in: row("report-draft.txt", in: app).staticTexts["search-containing-folder"])
+
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText("bulk")
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText("needle")
+            XCTAssertTrue(row("needle.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["needle.txt"])
+
+            app.typeKey("t", modifierFlags: .command)
+            assertPath(a, in: path)
+            XCTAssertFalse(search.exists)
+            submit(b, in: app)
+            assertPath(b, in: path)
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("report")
+            XCTAssertTrue(row("report.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["report.txt"])
+
+            tabButtons.matching(NSPredicate(format: "label == %@", "A")).firstMatch.click()
+            assertText("needle", in: search)
+            XCTAssertEqual(names(in: app), ["needle.txt"])
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["Bulk", "Nested", "Report.txt"])
+            XCTAssertEqual(selectedNames(in: app), ["Report.txt"])
+            app.typeKey(.leftArrow, modifierFlags: .option)
+            assertPath(root, in: path)
+            app.typeKey(.rightArrow, modifierFlags: .option)
+            assertPath(a, in: path)
+
+            tabButtons.matching(NSPredicate(format: "label == %@", "B")).firstMatch.click()
+            assertText("report", in: search)
+            XCTAssertEqual(names(in: app), ["report.txt"])
+        }
+    }
+
     func testF2RenamesTheBasenameAndKeepsTheNewRowSelectedInSortedOrder() throws {
         try withExplorer { app, root in
             let directory = root.appending(path: "C")

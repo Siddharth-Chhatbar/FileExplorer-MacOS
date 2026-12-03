@@ -5,6 +5,138 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func aReplacementSearchRejectsLateResultsAndEscapeRestoresTheDirectorySelectionAndHistory() async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            for name in ["old.txt", "new.txt"] {
+                try Data().write(to: a.appending(path: name))
+            }
+            let gate = DirectoryReadGate()
+            let session = BrowserSession(scanSearch: { directory, query, publish in
+                let rows = (try? await DirectoryReader.read(directory))?.filter { $0.name == "\(query).txt" } ?? []
+                if query == "old" {
+                    await publish(SearchReader.Batch(rows: await gate.hold(rows)))
+                } else {
+                    await publish(SearchReader.Batch(rows: rows))
+                }
+            })
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            await session.visit(a).value
+            session.selection = [try #require(session.rows.first { $0.name == "old.txt" }?.url)]
+
+            session.beginSearch()
+            let previous = try #require(session.updateSearch("old"))
+            #expect(session.search?.isSearching == true)
+            await gate.waitForRead()
+            await session.updateSearch("new")?.value
+            await gate.release()
+            await previous.value
+
+            #expect(previous.isCancelled)
+            #expect(session.rows.map(\.name) == ["new.txt"])
+            session.submitSearch()
+            #expect(session.selectedEntry?.name == "new.txt")
+            session.endSearch()
+            #expect(session.rows.map(\.name) == ["Nested", "new.txt", "old.txt"])
+            #expect(session.selectedEntry?.name == "old.txt")
+            await session.back()?.value
+            #expect(session.directory == root)
+            #expect(session.canGoForward)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func navigatingOrClosingATabDiscardsItsPendingSearch(closeTab: Bool) async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            try Data().write(to: a.appending(path: "old.txt"))
+            try Data().write(to: b.appending(path: "new.txt"))
+            let gate = DirectoryReadGate()
+            let tabs = BrowserTabs {
+                BrowserSession(scanSearch: { directory, query, publish in
+                    let rows = (try? await DirectoryReader.read(directory))?.filter { $0.name == "\(query).txt" } ?? []
+                    if query == "old" {
+                        await publish(SearchReader.Batch(rows: await gate.hold(rows)))
+                    } else {
+                        await publish(SearchReader.Batch(rows: rows))
+                    }
+                })
+            }
+            defer { tabs.closeAll() }
+            let first = tabs.active
+            await first.visit(a).value
+            first.beginSearch()
+            let request = try #require(first.updateSearch("old"))
+            await gate.waitForRead()
+
+            await tabs.open(at: root).value
+            let second = tabs.active
+            await second.visit(b).value
+            second.beginSearch()
+            await second.updateSearch("new")?.value
+            tabs.select(first)
+            if closeTab {
+                #expect(tabs.closeActive())
+            } else {
+                await first.visit(b).value
+            }
+
+            await gate.release()
+            await request.value
+            #expect(request.isCancelled)
+            #expect(first.search == nil)
+            #expect(first.directory == (closeTab ? a : b))
+            #expect(first.rows.map(\.name) == (closeTab ? ["Nested", "old.txt"] : ["new.txt"]))
+            #expect(second.search?.query == "new")
+            #expect(second.rows.map(\.name) == ["new.txt"])
+        }
+    }
+
+    @Test func renamingANestedResultKeepsTheMatchingNewURLSelectedAndPasteUsesTheCommittedFolder() async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let bytes = Data("report".utf8)
+            try bytes.write(to: a.appending(path: "Nested/report.txt"))
+            let clipboard = FileClipboard(pasteboard: NSPasteboard.withUniqueName())
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            await session.visit(a).value
+            session.beginSearch()
+            await session.updateSearch("report")?.value
+            let source = try #require(session.rows.first?.url)
+            let nested = source.deletingLastPathComponent()
+            let destination = nested.appending(path: "report.md")
+            session.selection = [source]
+
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+            draft.edit("report.md")
+            #expect(session.submitRename(draft) == nil)
+            let confirmation = try #require(draft.extensionChange)
+            await session.confirmExtensionChange(confirmation)?.value
+            #expect(session.rows.map(\.url) == [destination])
+            #expect(session.selectedURLs == [destination])
+            #expect(!FileManager.default.fileExists(atPath: source.path))
+            #expect(try Data(contentsOf: destination) == bytes)
+
+            #expect(clipboard.write(session.selectedURLs, for: .copy))
+            await session.paste(from: clipboard)?.value
+            let pasted = nested.deletingLastPathComponent().appending(path: "report.md")
+            #expect(Set(session.rows.map(\.url)) == [destination, pasted])
+            #expect(session.selectedURLs == [destination])
+            #expect(try Data(contentsOf: pasted) == bytes)
+
+            session.beginRename()
+            let nextDraft = try #require(session.renameDraft)
+            nextDraft.edit("notes.md")
+            await session.submitRename(nextDraft)?.value
+            #expect(session.rows.map(\.url) == [pasted])
+            #expect(session.selectedURLs.isEmpty)
+        }
+    }
+
     @Test func tabsKeepIndependentHistorySortAndSelection() async throws {
         try await withFixture { root in
             let a = root.appending(path: "A", directoryHint: .isDirectory)

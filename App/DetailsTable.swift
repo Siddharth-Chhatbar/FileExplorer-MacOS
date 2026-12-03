@@ -21,6 +21,17 @@ struct DetailsTable: View {
                 nameCell(for: entry)
             }
             .width(min: 160, ideal: 320)
+            if session.search != nil {
+                TableColumn("Containing Folder") { entry in
+                    let path = entry.containingFolder.path
+                    Text(path)
+                        .truncationMode(.head)
+                        .help(path)
+                        .opacity(opacity(for: entry))
+                        .accessibilityIdentifier("search-containing-folder")
+                }
+                .width(min: 140, ideal: 220)
+            }
             TableColumn("Date Modified", sortUsing: EntrySort(column: .modified)) { entry in
                 Text(entry.modified?.formatted(.dateTime.year().month().day().hour().minute()) ?? "")
                     .opacity(opacity(for: entry))

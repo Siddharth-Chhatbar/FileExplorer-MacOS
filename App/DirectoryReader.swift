@@ -11,9 +11,15 @@ struct FileEntry: Identifiable, Sendable {
     let modified: Date?
 
     var id: URL { url }
+    var containingFolder: URL { url.deletingLastPathComponent() }
 }
 
 enum DirectoryReader {
+    static let metadataKeys: Set<URLResourceKey> = [
+        .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+        .contentModificationDateKey
+    ]
+
     static func read(_ directory: URL) async throws -> [FileEntry] {
         let worker = Task.detached(priority: .userInitiated) {
             try entries(in: directory)
@@ -26,20 +32,24 @@ enum DirectoryReader {
     }
 
     private static func entries(in directory: URL) throws -> [FileEntry] {
-        let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
-            .contentModificationDateKey
-        ]
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: Array(keys),
+            includingPropertiesForKeys: Array(metadataKeys),
             options: .skipsHiddenFiles
         )
 
-        var kindsByExtension: [String: String] = [:]
+        var reader = EntryReader()
         return try urls.map { url in
             try Task.checkCancellation()
-            let metadata = try? url.resourceValues(forKeys: keys)
+            return reader.entry(at: url)
+        }
+    }
+
+    struct EntryReader {
+        private var kindsByExtension: [String: String] = [:]
+
+        mutating func entry(at url: URL) -> FileEntry {
+            let metadata = try? url.resourceValues(forKeys: DirectoryReader.metadataKeys)
             let isFolder = metadata?.isDirectory == true
                 && metadata?.isSymbolicLink != true
                 && (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) != true

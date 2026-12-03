@@ -4,6 +4,7 @@ import SwiftUI
 struct ExplorerView: View {
     private enum Control: Hashable {
         case path
+        case search(BrowserSession.ID)
         case details(BrowserSession.ID)
     }
 
@@ -25,6 +26,7 @@ struct ExplorerView: View {
     private let environment = ProcessInfo.processInfo.environment
 
     private var session: BrowserSession { tabs.active }
+    private var searchFocus: Control { .search(session.id) }
     private var detailsFocus: Control { .details(session.id) }
     private var initialDirectory: URL {
         environment["FILE_EXPLORER_INITIAL_DIRECTORY"].map {
@@ -59,6 +61,11 @@ struct ExplorerView: View {
                 pathBar
                     .id(session.id)
                 Divider()
+                if let search = session.search {
+                    searchBar(search)
+                        .id(session.id)
+                    Divider()
+                }
                 DetailsTable(session: session, pendingCut: clipboard.pendingURLs) { entry in
                     if session === self.session { activate(entry) }
                 }
@@ -76,6 +83,9 @@ struct ExplorerView: View {
                 toolbarButton(.copyFiles)
                 toolbarButton(.pasteFiles)
             }
+            ToolbarItem {
+                toolbarButton(.find)
+            }
         }
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .alert(
@@ -91,7 +101,7 @@ struct ExplorerView: View {
         .background {
             CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
                 session.resolveCopyReplacement(request, replace: replace)
-                if session === self.session, focus != .path, session.renameDraft == nil { focus = detailsFocus }
+                if session === self.session, !isEditingText, session.renameDraft == nil { focus = detailsFocus }
             }
         }
         .background(BrowserInputAliases { action, eventType in
@@ -99,8 +109,19 @@ struct ExplorerView: View {
                 performMenuAction(action)
                 return true
             }
+            if action == .find {
+                guard available(action) else { return false }
+                performMenuAction(action)
+                return true
+            }
+            if action == .clearSearch {
+                guard available(action), !isEditingText || focus == searchFocus,
+                      session.renameDraft == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+                perform(action)
+                return true
+            }
             if eventType == .keyDown {
-                guard focus != .path, action != .back || focus == detailsFocus else { return false }
+                guard !isEditingText, action != .back || focus == detailsFocus else { return false }
                 if (action == .rename || action == .trash || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
@@ -113,10 +134,10 @@ struct ExplorerView: View {
             follow(session.visit(initialDirectory))
         }
         .onChange(of: focus) { _, focus in
-            if focus == .path { session.cancelRename() }
+            if focus == .path || focus == searchFocus { session.cancelRename() }
         }
         .onChange(of: session.renameDraft?.source) { previous, current in
-            if session === self.session, previous != nil, current == nil, focus != .path { focus = detailsFocus }
+            if session === self.session, previous != nil, current == nil, !isEditingText { focus = detailsFocus }
         }
         .onChange(of: session.selection) { _, selection in
             if session === self.session, let draft = session.renameDraft, selection != [draft.source] {
@@ -224,6 +245,63 @@ struct ExplorerView: View {
         .padding(.vertical, 8)
     }
 
+    private func searchBar(_ search: BrowserSession.Search) -> some View {
+        let session = self.session
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("Search by filename", text: Binding(get: { session.search?.query ?? "" }, set: {
+                    if session === self.session { session.updateSearch($0) }
+                }))
+                .accessibilityIdentifier("explorer-search")
+                .textFieldStyle(.roundedBorder)
+                .focused($focus, equals: .search(session.id))
+                .onSubmit {
+                    guard session === self.session else { return }
+                    session.submitSearch()
+                    focus = detailsFocus
+                }
+                .onExitCommand {
+                    if session === self.session { perform(.clearSearch) }
+                }
+                Button { perform(.clearSearch) } label: {
+                    Label(ExplorerAction.clearSearch.title, systemImage: ExplorerAction.clearSearch.icon)
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help(ExplorerAction.clearSearch.title)
+            }
+            if !search.query.isEmpty {
+                let status = search.isSearching ? "Searching…" : search.rows.isEmpty ? "No results" :
+                    (search.rows.count == 1 ? "1 result" : "\(search.rows.count.formatted()) results")
+                Text(status)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("search-status")
+            }
+            if !search.skippedFolders.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(search.skippedFolders) { folder in
+                            let message = "Couldn’t search \(folder.url.path). \(folder.reason)"
+                            Label(message, systemImage: "exclamationmark.circle")
+                                .lineLimit(1)
+                                .frame(height: 20)
+                                .help(message)
+                                .accessibilityIdentifier("search-skipped-folder")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.callout)
+                .frame(height: CGFloat(min(search.skippedFolders.count, 3) * 20))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search-bar")
+    }
+
     private var sidebar: some View {
         List {
             Section("Locations") {
@@ -258,7 +336,7 @@ struct ExplorerView: View {
                 .accessibilityIdentifier("transfer-progress")
             Button("Cancel") {
                 session.cancelTransfer(transfer.jobID)
-                if focus != .path, session.renameDraft == nil { focus = detailsFocus }
+                if !isEditingText, session.renameDraft == nil { focus = detailsFocus }
             }
             .disabled(transfer.isCanceling)
             .accessibilityIdentifier("cancel-transfer")
@@ -336,7 +414,7 @@ struct ExplorerView: View {
 
             Button {
                 session.dismissOperationFailures()
-                if focus != .path, session.renameDraft == nil { focus = detailsFocus }
+                if !isEditingText, session.renameDraft == nil { focus = detailsFocus }
             } label: {
                 Image(systemName: "xmark")
                     .frame(width: 20, height: 20)
@@ -430,11 +508,16 @@ struct ExplorerView: View {
     }
 
     private var menuActions: Set<ExplorerAction> {
-        if focus == .path || session.renameDraft != nil { return ExplorerAction.tabActions.union([.editPath]) }
+        if isEditingText || session.renameDraft != nil {
+            let editingActions: Set<ExplorerAction> = available(.find) ? [.editPath, .find] : [.editPath]
+            return ExplorerAction.tabActions.union(editingActions)
+        }
         return Set(ExplorerAction.allCases.filter { action in
             available(action) && (action != .open || focus == detailsFocus)
         })
     }
+
+    private var isEditingText: Bool { focus == .path || focus == searchFocus }
 
     private func available(_ action: ExplorerAction) -> Bool {
         switch action {
@@ -442,6 +525,8 @@ struct ExplorerView: View {
         case .forward: session.canGoForward
         case .parent: session.parent != nil
         case .editPath: true
+        case .find: session.directory != nil
+        case .clearSearch: session.search != nil
         case .open: session.selectedEntry != nil
         case .rename: session.renameDraft == nil && session.selectedEntry != nil
         case .trash: session.canMoveSelectionToTrash
@@ -453,7 +538,7 @@ struct ExplorerView: View {
 
     private func performMenuAction(_ action: ExplorerAction) {
         let window = NSApp.keyWindow
-        if ExplorerAction.tabActions.contains(action) {
+        if ExplorerAction.tabActions.contains(action) || action == .find {
             guard let window, window.attachedSheet == nil, window.sheetParent == nil else { return }
         } else {
             guard action == .editPath || !(window?.firstResponder is NSTextView) else { return }
@@ -480,6 +565,13 @@ struct ExplorerView: View {
                     editor.selectAll(nil)
                 }
             }
+        case .find:
+            guard available(.find) else { return }
+            session.beginSearch()
+            focus = searchFocus
+        case .clearSearch:
+            session.endSearch()
+            focus = detailsFocus
         case .open:
             if let entry = session.selectedEntry { activate(entry) }
         case .rename:

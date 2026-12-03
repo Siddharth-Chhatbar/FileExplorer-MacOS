@@ -4,9 +4,9 @@ import Observation
 import SwiftUI
 
 enum ExplorerAction: CaseIterable {
-    case back, forward, parent, editPath, open, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
+    case back, forward, parent, editPath, find, clearSearch, open, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
 
-    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .open, .rename, .trash]
+    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .rename, .trash]
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
 
@@ -16,6 +16,8 @@ enum ExplorerAction: CaseIterable {
         case .forward: "Forward"
         case .parent: "Enclosing Folder"
         case .editPath: "Edit Path"
+        case .find: "Find"
+        case .clearSearch: "Close Search"
         case .open: "Open"
         case .rename: "Rename"
         case .trash: "Move to Trash"
@@ -33,6 +35,8 @@ enum ExplorerAction: CaseIterable {
         case .forward: "chevron.right"
         case .parent: "arrow.up"
         case .editPath: "location"
+        case .find: "magnifyingglass"
+        case .clearSearch: "xmark.circle.fill"
         case .open: "arrow.up.right"
         case .rename: "pencil"
         case .trash: "trash"
@@ -50,6 +54,8 @@ enum ExplorerAction: CaseIterable {
         case .forward: KeyboardShortcut(.rightArrow, modifiers: .option)
         case .parent: KeyboardShortcut(.upArrow, modifiers: .option)
         case .editPath: KeyboardShortcut("l", modifiers: .command)
+        case .find: KeyboardShortcut("f", modifiers: .command)
+        case .clearSearch: KeyboardShortcut(.escape, modifiers: [])
         case .open: KeyboardShortcut(.return, modifiers: [])
         case .rename: KeyboardShortcut(KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)), modifiers: [])
         case .trash: KeyboardShortcut(.delete, modifiers: .command)
@@ -223,6 +229,12 @@ struct BrowserInputAliases: NSViewRepresentable {
             if modifiers == .command, key == "t" || key == "w" {
                 let action: ExplorerAction = key == "t" ? .newTab : .closeTab
                 return coordinator?.handle?(action, event.type) == true ? nil : event
+            }
+            if modifiers == .command, key == "f" {
+                return coordinator?.handle?(.find, event.type) == true ? nil : event
+            }
+            if modifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
+                return coordinator?.handle?(.clearSearch, event.type) == true ? nil : event
             }
             guard !(window.firstResponder is NSTextView) else { return event }
 

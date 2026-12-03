@@ -25,5 +25,6 @@
 - Use `FILE_EXPLORER_PREFERENCES_SUITE` with a unique suite name to isolate first-launch setup from your usual preferences. Omit `hasAcknowledgedAccessSetup` for a fresh launch or set it to `true` in that suite to start directly in the browser. The UI tests create and remove their own suites.
 - Run the tests affected by a change and exercise its milestone's pass/fail scenarios in the running macOS app. Use disposable directories for filesystem operation checks.
 - Verify tab creation and closure through Command+T, Command+W, and the corresponding File menu commands. Check the shortcuts with the path field focused.
+- Verify Command+F from the details table and the path field. Search a fixture with nested files and sibling directories, replace a query during a large scan, and check that Escape restores folder rows, selection, and navigation history.
 - Apply the interaction timing rules in [PLAN.md](PLAN.md#verification-setup). Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
 - Update this guide in the same change when an entry point, verification command, or file ownership rule changes.

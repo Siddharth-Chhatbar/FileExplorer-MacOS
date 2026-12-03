@@ -42,18 +42,42 @@ struct EntrySort: SortComparator, Sendable {
         case (nil, nil): return .orderedSame
         }
     }
+
+    func merging(_ incoming: [FileEntry], into sorted: [FileEntry]) -> [FileEntry] {
+        let incoming = incoming.sorted(using: self)
+        var merged: [FileEntry] = []
+        merged.reserveCapacity(sorted.count + incoming.count)
+        var index = sorted.startIndex
+        for entry in incoming {
+            while index < sorted.endIndex, compare(sorted[index], entry) == .orderedAscending {
+                merged.append(sorted[index])
+                index += 1
+            }
+            merged.append(entry)
+        }
+        merged.append(contentsOf: sorted[index...])
+        return merged
+    }
 }
 
 @MainActor
 @Observable
 final class BrowserSession: Identifiable {
     typealias ReadDirectory = @Sendable (URL) async throws -> [FileEntry]
+    typealias ScanSearch = @Sendable (URL, String, @escaping @Sendable (SearchReader.Batch) async -> Void) async -> Void
     typealias RunTransfer = @Sendable (TransferJob) -> AsyncStream<TransferEvent>
     typealias RunTrash = @Sendable ([URL]) async -> [TrashResult]
 
     struct Snapshot {
         let directory: URL
         var rows: [FileEntry]
+    }
+
+    struct Search {
+        var query = ""
+        var rows: [FileEntry] = []
+        var skippedFolders: [SearchReader.SkippedFolder] = []
+        var isSearching = false
     }
 
     struct OperationFailure: Identifiable {
@@ -188,16 +212,25 @@ final class BrowserSession: Identifiable {
         var needsReload = false
     }
 
+    private struct SearchRequest {
+        let id: UUID
+        let task: Task<Void, Never>
+        var selectionToRestore: Set<URL>
+    }
+
     private static let openSessions = NSHashTable<BrowserSession>.weakObjects()
 
     private let readDirectory: ReadDirectory
+    private let scanSearch: ScanSearch
     private var history: [URL] = []
     private var cursor = 0
     @ObservationIgnored private var load: NavigationLoad?
     @ObservationIgnored private var refresh: Task<Void, Never>?
+    @ObservationIgnored private var searchRequest: SearchRequest?
     @ObservationIgnored private var activeTransfer: ActiveTransfer?
     @ObservationIgnored private var revealTransfer: Task<Void, Never>?
     private(set) var snapshot: Snapshot?
+    private(set) var search: Search?
     private(set) var error: NavigationError?
     private(set) var sort = EntrySort()
     private(set) var operationFailures: [OperationFailure] = []
@@ -206,13 +239,26 @@ final class BrowserSession: Identifiable {
     private(set) var isTrashing = false
     private var runningTransfers = 0
     private var pendingCopyReplacements: [PendingCopyReplacement] = []
-    var selection: Set<URL> = []
+    private var directorySelection: Set<URL> = []
+    private var searchSelection: Set<URL> = []
+
+    var selection: Set<URL> {
+        get { search == nil ? directorySelection : searchSelection }
+        set {
+            if search == nil {
+                directorySelection = newValue
+            } else if searchSelection != newValue {
+                searchSelection = newValue
+                searchRequest?.selectionToRestore.removeAll()
+            }
+        }
+    }
 
     var copyReplacement: CopyReplacement? {
         runningTransfers == 0 ? pendingCopyReplacements.first?.request : nil
     }
     var directory: URL? { snapshot?.directory }
-    var rows: [FileEntry] { snapshot?.rows ?? [] }
+    var rows: [FileEntry] { search?.rows ?? snapshot?.rows ?? [] }
     var canGoBack: Bool { cursor > 0 }
     var canGoForward: Bool { cursor + 1 < history.count }
     var parent: URL? {
@@ -233,8 +279,73 @@ final class BrowserSession: Identifiable {
         !isTrashing && renameDraft == nil && !selection.isEmpty
     }
 
-    init(readDirectory: @escaping ReadDirectory = DirectoryReader.read) {
+    init(
+        readDirectory: @escaping ReadDirectory = DirectoryReader.read,
+        scanSearch: @escaping ScanSearch = SearchReader.scan
+    ) {
+        self.scanSearch = scanSearch
         self.readDirectory = readDirectory
+    }
+
+    func beginSearch() {
+        guard directory != nil, search == nil else { return }
+        cancelRename()
+        search = Search()
+    }
+
+    @discardableResult
+    func updateSearch(_ query: String) -> Task<Void, Never>? {
+        guard let search, search.query != query else { return nil }
+        cancelRename()
+        return startSearch(query, restoring: [])
+    }
+
+    func submitSearch() {
+        guard let search, searchSelection.isEmpty, let first = search.rows.first else { return }
+        selection = [first.url]
+    }
+
+    func endSearch() {
+        guard search != nil else { return }
+        cancelRename()
+        searchRequest?.task.cancel()
+        searchRequest = nil
+        search = nil
+        searchSelection = []
+    }
+
+    private func startSearch(_ query: String, restoring selectionToRestore: Set<URL>) -> Task<Void, Never>? {
+        searchRequest?.task.cancel()
+        searchRequest = nil
+        searchSelection = []
+        search = Search(query: query)
+        guard !query.isEmpty, let directory else { return nil }
+        search?.isSearching = true
+        let id = UUID()
+        let task = Task { [weak self, scanSearch] in
+            await scanSearch(directory, query) { [weak self] batch in
+                await self?.receive(batch, fromSearch: id)
+            }
+            guard let self, searchRequest?.id == id, !Task.isCancelled else { return }
+            search?.isSearching = false
+            searchRequest = nil
+        }
+        searchRequest = SearchRequest(id: id, task: task, selectionToRestore: selectionToRestore)
+        return task
+    }
+
+    private func receive(_ batch: SearchReader.Batch, fromSearch id: UUID) {
+        guard searchRequest?.id == id, var search, !Task.isCancelled else { return }
+        if !batch.rows.isEmpty {
+            search.rows = sort.merging(batch.rows, into: search.rows)
+            if let pending = searchRequest?.selectionToRestore, !pending.isEmpty {
+                let restored = pending.intersection(batch.rows.lazy.map(\.url))
+                searchSelection.formUnion(restored)
+                searchRequest?.selectionToRestore.subtract(restored)
+            }
+        }
+        search.skippedFolders.append(contentsOf: batch.skippedFolders)
+        self.search = search
     }
 
     @discardableResult
@@ -274,6 +385,7 @@ final class BrowserSession: Identifiable {
     func cancelReads() {
         Self.openSessions.remove(self)
         cancelNavigation()
+        endSearch()
         refresh?.cancel()
         cancelRename()
         clearTransferPresentation()
@@ -317,7 +429,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func performRename(_ draft: RenameDraft, to name: String) -> Task<Void, Never>? {
-        guard let directory else { return nil }
+        guard directory != nil else { return nil }
         draft.state = .submitting
         return Task { [weak self] in
             let result = await FileOperations.rename(draft.source, to: name)
@@ -326,7 +438,7 @@ final class BrowserSession: Identifiable {
                 if self?.renameDraft === draft { draft.state = .editing(reason) }
             case let .success(destination):
                 if self?.renameDraft === draft { draft.state = .renamed(destination) }
-                await Self.refreshOpenSessions(afterChanging: [directory])
+                await Self.refreshOpenSessions(afterChanging: [draft.source.deletingLastPathComponent()])
             }
         }
     }
@@ -413,11 +525,17 @@ final class BrowserSession: Identifiable {
     }
 
     private static func refreshOpenSessions(afterChanging directories: Set<URL>) async {
-        let openDirectories = Set(openSessions.allObjects.flatMap { session in
+        let sessions = openSessions.allObjects
+        let openDirectories = Set(sessions.flatMap { session in
             [session.directory, session.load?.directory].compactMap { $0 }
         })
-        let changedPaths = await FileOperations.matchingDirectoryPaths(openDirectories, affected: directories)
-        let refreshes = openSessions.allObjects.compactMap { $0.refresh(afterChanging: changedPaths) }
+        let searchRoots = Set(sessions.compactMap { session in
+            session.search?.query.isEmpty == false ? session.directory : nil
+        })
+        async let changedPaths = FileOperations.matchingDirectoryPaths(openDirectories, affected: directories)
+        async let changedSearchRoots = FileOperations.matchingSearchRoots(searchRoots, affected: directories)
+        let (paths, roots) = await (changedPaths, changedSearchRoots)
+        let refreshes = openSessions.allObjects.flatMap { $0.refresh(afterChanging: paths, searchRoots: roots) }
         for refresh in refreshes { await refresh.value }
     }
 
@@ -494,11 +612,15 @@ final class BrowserSession: Identifiable {
         if let rows = snapshot?.rows {
             snapshot?.rows = rows.sorted(using: sort)
         }
+        if let rows = search?.rows {
+            search?.rows = rows.sorted(using: sort)
+        }
     }
 
     private func navigate(to destination: Destination) -> Task<Void, Never> {
         Self.openSessions.add(self)
         cancelNavigation()
+        endSearch()
         cancelRename()
         let url: URL
         switch destination {
@@ -532,6 +654,7 @@ final class BrowserSession: Identifiable {
     private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry], sortedBy requestedSort: EntrySort) {
         load = nil
         refresh?.cancel()
+        endSearch()
         cancelRename()
         switch destination {
         case .visit where directory != url:
@@ -549,13 +672,31 @@ final class BrowserSession: Identifiable {
         selection = rows.first.map { [$0.url] } ?? []
     }
 
-    private func refresh(afterChanging affectedPaths: Set<String>) -> Task<Void, Never>? {
-        guard Self.openSessions.contains(self) else { return nil }
+    private func refresh(afterChanging affectedPaths: Set<String>, searchRoots: Set<URL>) -> [Task<Void, Never>] {
+        guard Self.openSessions.contains(self) else { return [] }
         if let pendingDirectory = load?.directory, affectedPaths.contains(pendingDirectory.path) {
             load?.needsReload = true
         }
-        guard let destination = directory, affectedPaths.contains(destination.path) else { return nil }
+        guard let destination = directory else { return [] }
 
+        var requests: [Task<Void, Never>] = []
+        if affectedPaths.contains(destination.path) {
+            requests.append(refreshListing(in: destination, pendingRename: renameDraft))
+        }
+        if searchRoots.contains(destination), let search, !search.query.isEmpty {
+            var restore = searchSelection.union(searchRequest?.selectionToRestore ?? [])
+            if let draft = renameDraft, case let .renamed(renamedURL) = draft.state {
+                if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
+                cancelRename()
+            }
+            if let request = startSearch(search.query, restoring: restore) {
+                requests.append(request)
+            }
+        }
+        return requests
+    }
+
+    private func refreshListing(in destination: URL, pendingRename: RenameDraft?) -> Task<Void, Never> {
         refresh?.cancel()
         let requestedSort = sort
         let request = Task { [weak self, readDirectory] in
@@ -564,11 +705,11 @@ final class BrowserSession: Identifiable {
                 guard !Task.isCancelled, let self, directory == destination else { return }
                 let rows = sort == requestedSort ? sorted : sorted.sorted(using: sort)
                 snapshot?.rows = rows
-                if let draft = renameDraft, case let .renamed(renamedURL) = draft.state {
-                    if selection.remove(draft.source) != nil { selection.insert(renamedURL) }
-                    cancelRename()
+                if let draft = pendingRename, case let .renamed(renamedURL) = draft.state {
+                    if directorySelection.remove(draft.source) != nil { directorySelection.insert(renamedURL) }
+                    if renameDraft === draft { cancelRename() }
                 }
-                selection.formIntersection(rows.lazy.map(\.url))
+                directorySelection.formIntersection(rows.lazy.map(\.url))
             } catch {
                 guard !Task.isCancelled, let self, directory == destination,
                       let draft = renameDraft, case let .renamed(renamedURL) = draft.state else { return }

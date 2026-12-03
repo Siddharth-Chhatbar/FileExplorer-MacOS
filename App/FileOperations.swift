@@ -406,6 +406,19 @@ enum FileOperations {
         }.value
     }
 
+    static func matchingSearchRoots(_ roots: Set<URL>, affected: Set<URL>) async -> Set<URL> {
+        guard !roots.isEmpty else { return [] }
+        return await Task.detached(priority: .userInitiated) {
+            let paths = affected.map(\.pathComponents)
+            let resolvedPaths = affected.compactMap { try? resolvedDirectory($0).pathComponents }
+            return roots.filter { root in
+                if paths.contains(where: { $0.starts(with: root.pathComponents) }) { return true }
+                guard let resolvedRoot = try? resolvedDirectory(root).pathComponents else { return false }
+                return resolvedPaths.contains { $0.starts(with: resolvedRoot) }
+            }
+        }.value
+    }
+
     private static func transfer(
         _ source: URL,
         info sourceInfo: stat,
