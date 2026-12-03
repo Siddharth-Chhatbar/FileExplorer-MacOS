@@ -179,6 +179,8 @@ The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill se
 - [x] Live check. Open a deeply nested temporary folder, click a breadcrumb two levels up, and use Back to return. Repeat through the hidden-ancestors menu in a narrow window. Click the empty area, type and submit a valid mock path, and verify it appears in Recent Locations. Submit an invalid path and press Escape. Verify the committed breadcrumbs and original rows remain usable. Check keyboard access to the path editor and ancestor buttons.
 - [x] Live check. Confirm the title bar has standard Mac window controls and the app name is hidden. Verify that tabs, navigation, Search, and file actions remain usable at the minimum window width.
 
+The desktop check verified the new chrome at the minimum width. A separate test posted Option+D directly to the running app because the host assigns that shortcut to another app. Window → Fill and a title-bar drag also restored the prior frame with the browser title hidden.
+
 ## M8. Browse layouts
 
 - [ ] Add a layout control with Details and Icon Grid. Keep Details as the default. In Icon Grid, show folders and files with their names and no detail columns. Offer Small, Medium, and Large icon sizes. Keep the current folder, sort order, and URL-based selection when switching layouts or sizes. Keep navigation, activation, and file operations available in both layouts.
