@@ -26,6 +26,7 @@
 - Run the tests affected by a change and exercise its milestone's pass/fail scenarios in the running macOS app. Use disposable directories for filesystem operation checks.
 - Verify tab creation and closure through Command+T, Command+W, and the corresponding File menu commands. Check the shortcuts with the path field focused.
 - Verify Command+F from the details table and the path field. Search a fixture with nested files and sibling directories, replace a query during a large scan, and check that Escape restores folder rows, selection, and navigation history.
+- Verify a visible breadcrumb and a hidden ancestor in a narrow window, then use Back to return. Click the empty address area or press Command+L or Option+D while browsing to edit the full path. Submit a temporary path to verify Recent Locations, then submit an invalid path and press Escape to restore the committed breadcrumbs.
 - Submit a search and a folder path, relaunch, and reuse them from Recent Searches and Recent Locations next to their fields. Use Clear History in File Explorer Settings and verify both menus stay empty after another relaunch.
 - Apply the interaction timing rules in [PLAN.md](PLAN.md#verification-setup). Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
 - Update this guide in the same change when an entry point, verification command, or file ownership rule changes.

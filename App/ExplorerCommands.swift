@@ -233,6 +233,9 @@ struct BrowserInputAliases: NSViewRepresentable {
             if modifiers == .command, key == "f" {
                 return coordinator?.handle?(.find, event.type) == true ? nil : event
             }
+            if modifiers == .command, key == "l" {
+                return coordinator?.handle?(.editPath, event.type) == true ? nil : event
+            }
             if modifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
                 return coordinator?.handle?(.clearSearch, event.type) == true ? nil : event
             }

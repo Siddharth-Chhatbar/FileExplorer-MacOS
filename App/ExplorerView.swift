@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ExplorerView: View {
     private enum Control: Hashable {
-        case path
         case search(BrowserSession.ID)
         case details(BrowserSession.ID)
     }
@@ -20,6 +19,7 @@ struct ExplorerView: View {
     @State private var tabs: BrowserTabs
     @State private var tabActivation = UUID()
     @State private var pathDraft: String?
+    @State private var pathFocusRequest = UUID()
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -47,30 +47,14 @@ struct ExplorerView: View {
             sidebar
         } detail: {
             VStack(spacing: 0) {
-                tabBar
+                browserControls
                 Divider()
-                if session.isTrashing {
-                    trashStatus
+                if let error = session.error {
+                    pathError(error)
                     Divider()
                 }
-                if let transfer = session.transferPresentation {
-                    transferStrip(transfer)
-                    Divider()
-                }
-                if !session.operationFailures.isEmpty {
-                    operationErrors
-                    Divider()
-                }
-                if let draft = session.renameDraft, draft.isSubmitting || draft.failure != nil {
-                    renameFeedback(draft)
-                    Divider()
-                }
-                pathBar
-                    .id(session.id)
-                Divider()
-                if let search = session.search {
-                    searchBar(search)
-                        .id(session.id)
+                if let search = session.search, !search.query.isEmpty {
+                    searchFeedback(search)
                     Divider()
                 }
                 DetailsTable(session: session, pendingCut: clipboard.pendingURLs) { entry in
@@ -79,21 +63,7 @@ struct ExplorerView: View {
                 .focused($focus, equals: .details(session.id))
             }
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                toolbarButton(.back)
-                toolbarButton(.forward)
-                toolbarButton(.parent)
-            }
-            ToolbarItemGroup {
-                toolbarButton(.cutFiles)
-                toolbarButton(.copyFiles)
-                toolbarButton(.pasteFiles)
-            }
-            ToolbarItem {
-                toolbarButton(.find)
-            }
-        }
+        .toolbar(removing: .title)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .alert(
             "Change file extension?",
@@ -112,7 +82,7 @@ struct ExplorerView: View {
             }
         }
         .background(BrowserInputAliases { action, eventType in
-            if ExplorerAction.tabActions.contains(action) {
+            if ExplorerAction.tabActions.contains(action) || action == .editPath {
                 performMenuAction(action)
                 return true
             }
@@ -141,7 +111,8 @@ struct ExplorerView: View {
             follow(session.visit(initialDirectory))
         }
         .onChange(of: focus) { _, focus in
-            if focus == .path || focus == searchFocus { session.cancelRename() }
+            if focus == searchFocus { session.cancelRename() }
+            if focus == detailsFocus || focus == searchFocus { pathDraft = nil }
         }
         .onChange(of: session.renameDraft?.source) { previous, current in
             if session === self.session, previous != nil, current == nil, !isEditingText { focus = detailsFocus }
@@ -152,6 +123,33 @@ struct ExplorerView: View {
             }
         }
         .onDisappear { tabs.closeAll() }
+    }
+
+    private var browserControls: some View {
+        VStack(spacing: 0) {
+            tabBar
+            Divider()
+            if session.isTrashing {
+                trashStatus
+                Divider()
+            }
+            if let transfer = session.transferPresentation {
+                transferStrip(transfer)
+                Divider()
+            }
+            if !session.operationFailures.isEmpty {
+                operationErrors
+                Divider()
+            }
+            if let draft = session.renameDraft, draft.isSubmitting || draft.failure != nil {
+                renameFeedback(draft)
+                Divider()
+            }
+            navigationBar
+            Divider()
+            fileActionBar
+        }
+        .background(.bar, ignoresSafeAreaEdges: [])
     }
 
     private var tabBar: some View {
@@ -169,11 +167,10 @@ struct ExplorerView: View {
                 .scrollIndicators(.hidden)
                 .onChange(of: session.id) { _, id in scroll.scrollTo(id) }
             }
-            tabBarButton(.newTab)
-            tabBarButton(.closeTab)
+            chromeButton(.newTab)
+            chromeButton(.closeTab)
         }
         .padding(.horizontal, 8)
-        .background(.bar, ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .accessibilityIdentifier("browser-tabs")
@@ -201,97 +198,142 @@ struct ExplorerView: View {
         .accessibilityIdentifier("browser-tab")
     }
 
-    private func tabBarButton(_ action: ExplorerAction) -> some View {
-        Button { perform(action) } label: {
-            Label(action.title, systemImage: action.icon)
-                .labelStyle(.iconOnly)
-                .frame(width: 26, height: 24)
-                .contentShape(.rect)
+    private var navigationBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                chromeButton(.back)
+                chromeButton(.forward)
+                chromeButton(.parent)
+            }
+            addressBar
+                .frame(minWidth: 132)
+            let session = self.session
+            recentMenu("Recent Locations", entries: recentHistory.locations, emptyTitle: "No recent locations", identifier: "recent-locations") { path in
+                guard session === self.session else { return }
+                follow(session.visit(path: path))
+            }
+            if session.search != nil {
+                searchControls
+                    .id(session.id)
+                    .frame(minWidth: 148, idealWidth: 190, maxWidth: 210)
+            } else {
+                Button { perform(.find) } label: {
+                    Label("Search", systemImage: ExplorerAction.find.icon)
+                }
+                .buttonStyle(.bordered)
+                .help(ExplorerAction.find.title)
+                .accessibilityIdentifier(ExplorerAction.find.title)
+                .disabled(!available(.find))
+            }
         }
-        .buttonStyle(.borderless)
-        .help(action.title)
-        .accessibilityLabel(action.title)
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 
-    private var displayedPath: String {
-        pathDraft ?? session.directory?.path ?? ""
+    private var fileActionBar: some View {
+        HStack(spacing: 4) {
+            chromeButton(.cutFiles)
+            chromeButton(.copyFiles)
+            chromeButton(.pasteFiles)
+            Divider()
+                .frame(height: 14)
+                .padding(.horizontal, 3)
+            chromeButton(.rename)
+            chromeButton(.trash)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("file-actions")
     }
 
-    private var pathBar: some View {
+    private var addressBar: some View {
         let session = self.session
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                TextField("Path", text: Binding(get: { displayedPath }, set: {
-                    if session === self.session { pathDraft = $0 }
-                }))
-                    .accessibilityIdentifier("explorer-path")
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focus, equals: .path)
-                    .onSubmit {
-                        if session === self.session { follow(session.visit(path: displayedPath)) }
-                    }
-                    .onExitCommand {
+        return Group {
+            if let pathDraft {
+                AddressEditor(
+                    path: pathDraft,
+                    focusRequest: pathFocusRequest,
+                    change: { path in
+                        if session === self.session, self.pathDraft != nil { self.pathDraft = path }
+                    },
+                    submit: {
+                        guard session === self.session, let draft = self.pathDraft else { return }
+                        follow(session.visit(path: draft))
+                    },
+                    cancel: {
                         if session === self.session { restorePath() }
                     }
-                recentMenu("Recent Locations", entries: recentHistory.locations, emptyTitle: "No recent locations", identifier: "recent-locations") { path in
-                    guard session === self.session else { return }
-                    follow(session.visit(path: path))
-                }
-            }
-            if let error = session.error {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Label(error.description, systemImage: "exclamationmark.circle")
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("path-error")
-                    if case .accessDenied = error {
-                        SettingsLink {
-                            Text("File Explorer Settings")
-                        }
-                        .accessibilityIdentifier("path-error-settings")
-                    }
-                }
-                .font(.callout)
+                )
+                .padding(.horizontal, 4)
+                .id(session.id)
+            } else {
+                Breadcrumbs(directory: session.directory, visit: { ancestor in
+                    if session === self.session { follow(session.visit(ancestor)) }
+                }, edit: { perform(.editPath) })
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .frame(height: 26)
+        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(pathDraft == nil ? Color(nsColor: .separatorColor) : .accentColor)
+                .allowsHitTesting(false)
+        }
     }
 
-    private func searchBar(_ search: BrowserSession.Search) -> some View {
+    private func pathError(_ error: BrowserSession.NavigationError) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label(error.description, systemImage: "exclamationmark.circle")
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("path-error")
+            if case .accessDenied = error {
+                SettingsLink {
+                    Text("File Explorer Settings")
+                }
+                .accessibilityIdentifier("path-error-settings")
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var searchControls: some View {
         let session = self.session
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                TextField("Search by filename", text: Binding(get: { session.search?.query ?? "" }, set: {
-                    if session === self.session { session.updateSearch($0) }
-                }))
-                .accessibilityIdentifier("explorer-search")
-                .textFieldStyle(.roundedBorder)
-                .focused($focus, equals: .search(session.id))
-                .onSubmit {
-                    submitSearch(in: session)
-                }
-                .onExitCommand {
-                    if session === self.session { perform(.clearSearch) }
-                }
-                recentMenu("Recent Searches", entries: recentHistory.searches, emptyTitle: "No recent searches", identifier: "recent-searches") { query in
-                    submitSearch(in: session, repeating: query)
-                }
-                Button { perform(.clearSearch) } label: {
-                    Label(ExplorerAction.clearSearch.title, systemImage: ExplorerAction.clearSearch.icon)
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.borderless)
-                .help(ExplorerAction.clearSearch.title)
+        return HStack(spacing: 5) {
+            TextField("Search by filename", text: Binding(get: { session.search?.query ?? "" }, set: {
+                if session === self.session { session.updateSearch($0) }
+            }))
+            .accessibilityIdentifier("explorer-search")
+            .textFieldStyle(.roundedBorder)
+            .focused($focus, equals: .search(session.id))
+            .onSubmit {
+                submitSearch(in: session)
             }
-            if !search.query.isEmpty {
-                let status = search.isSearching ? "Searching…" : search.rows.isEmpty ? "No results" :
-                    (search.rows.count == 1 ? "1 result" : "\(search.rows.count.formatted()) results")
-                Text(status)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("search-status")
+            .onExitCommand {
+                if session === self.session { perform(.clearSearch) }
             }
+            recentMenu("Recent Searches", entries: recentHistory.searches, emptyTitle: "No recent searches", identifier: "recent-searches") { query in
+                submitSearch(in: session, repeating: query)
+            }
+            chromeButton(.clearSearch)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search-bar")
+    }
+
+    private func searchFeedback(_ search: BrowserSession.Search) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let status = search.isSearching ? "Searching…" : search.rows.isEmpty ? "No results" :
+                (search.rows.count == 1 ? "1 result" : "\(search.rows.count.formatted()) results")
+            Text(status)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("search-status")
             if !search.skippedFolders.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -306,14 +348,13 @@ struct ExplorerView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.callout)
                 .frame(height: CGFloat(min(search.skippedFolders.count, 3) * 20))
             }
         }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("search-bar")
+        .padding(.vertical, 5)
     }
 
     private func recentMenu(
@@ -540,11 +581,16 @@ struct ExplorerView: View {
         return locations
     }
 
-    private func toolbarButton(_ action: ExplorerAction) -> some View {
+    private func chromeButton(_ action: ExplorerAction) -> some View {
         Button { perform(action) } label: {
             Label(action.title, systemImage: action.icon)
+                .labelStyle(.iconOnly)
+                .frame(width: 26, height: 24)
+                .contentShape(.rect)
         }
+        .buttonStyle(.borderless)
         .help(action.title)
+        .accessibilityLabel(action.title)
         .accessibilityIdentifier(action.title)
         .disabled(!available(action))
     }
@@ -559,7 +605,7 @@ struct ExplorerView: View {
         })
     }
 
-    private var isEditingText: Bool { focus == .path || focus == searchFocus }
+    private var isEditingText: Bool { pathDraft != nil || focus == searchFocus }
 
     private func available(_ action: ExplorerAction) -> Bool {
         switch action {
@@ -580,10 +626,10 @@ struct ExplorerView: View {
 
     private func performMenuAction(_ action: ExplorerAction) {
         let window = NSApp.keyWindow
-        if ExplorerAction.tabActions.contains(action) || action == .find {
+        if ExplorerAction.tabActions.contains(action) || action == .editPath || action == .find {
             guard let window, window.attachedSheet == nil, window.sheetParent == nil else { return }
         } else {
-            guard action == .editPath || !(window?.firstResponder is NSTextView) else { return }
+            guard !(window?.firstResponder is NSTextView) else { return }
         }
         perform(action)
     }
@@ -597,18 +643,13 @@ struct ExplorerView: View {
         case .parent:
             if let parent = session.parent { follow(session.visit(parent)) }
         case .editPath:
-            let window = NSApp.keyWindow
-            let activation = tabActivation
             session.cancelRename()
-            focus = .path
-            Task { @MainActor in
-                if tabActivation == activation, focus == .path, window?.isKeyWindow == true,
-                   let editor = window?.firstResponder as? NSTextView {
-                    editor.selectAll(nil)
-                }
-            }
+            focus = nil
+            if pathDraft == nil { pathDraft = session.directory?.path ?? "" }
+            pathFocusRequest = UUID()
         case .find:
             guard available(.find) else { return }
+            pathDraft = nil
             session.beginSearch()
             focus = searchFocus
         case .clearSearch:
@@ -618,6 +659,7 @@ struct ExplorerView: View {
             if let entry = session.selectedEntry { activate(entry) }
         case .rename:
             guard available(.rename) else { return }
+            pathDraft = nil
             focus = nil
             session.beginRename()
         case .trash:
@@ -672,12 +714,212 @@ struct ExplorerView: View {
         guard let request else { return }
         let session = self.session
         let activation = tabActivation
+        let editRequest = pathFocusRequest
         Task {
             await request.value
-            guard tabActivation == activation, !request.isCancelled,
+            guard tabActivation == activation, pathFocusRequest == editRequest, !request.isCancelled,
                   session.error == nil, session.directory != nil else { return }
             pathDraft = nil
             focus = detailsFocus
+        }
+    }
+}
+
+private struct Breadcrumbs: View {
+    let directory: URL?
+    let visit: (URL) -> Void
+    let edit: () -> Void
+
+    private let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+    private let spacing: CGFloat = 4
+    private let overflowWidth: CGFloat = 34
+    private let editWidth: CGFloat = 28
+    private let chevronWidth: CGFloat = 7
+    private let segmentPadding: CGFloat = 4
+    private let horizontalPadding: CGFloat = 4
+
+    var body: some View {
+        let ancestors = directory.map(ancestorURLs) ?? []
+        GeometryReader { geometry in
+            let hiddenCount = hiddenAncestorCount(ancestors, width: geometry.size.width)
+            HStack(spacing: spacing) {
+                if hiddenCount > 0 {
+                    overflowMenu(ancestors.prefix(hiddenCount))
+                }
+                ForEach(ancestors.dropFirst(hiddenCount), id: \.self) { ancestor in
+                    ancestorButton(ancestor)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: chevronWidth)
+                        .accessibilityHidden(true)
+                }
+                if let directory {
+                    Text(folderName(directory))
+                        .font(Font(font).weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                        .help(directory.path)
+                        .accessibilityIdentifier("breadcrumb-current-folder")
+                }
+                Button(action: edit) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 4)
+                        .frame(minWidth: editWidth, maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help("Edit Path")
+                .accessibilityLabel("Edit Path")
+                .accessibilityIdentifier("edit-path")
+            }
+            .padding(.horizontal, horizontalPadding)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(directory.map { "Address \($0.path)" } ?? "Address")
+        .accessibilityIdentifier("explorer-address")
+    }
+
+    private func ancestorButton(_ url: URL) -> some View {
+        Button { visit(url) } label: {
+            Text(folderName(url))
+                .font(Font(font))
+                .fixedSize()
+                .padding(.horizontal, segmentPadding)
+                .frame(height: 22)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .help(url.path)
+        .accessibilityLabel("Go to \(folderName(url))")
+        .accessibilityIdentifier("breadcrumb-\(url.path)")
+    }
+
+    private func overflowMenu(_ ancestors: ArraySlice<URL>) -> some View {
+        Menu {
+            ForEach(ancestors, id: \.self) { ancestor in
+                Button { visit(ancestor) } label: { Text(verbatim: folderName(ancestor)) }
+                    .help(ancestor.path)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .frame(width: overflowWidth)
+        .help("Hidden Ancestors")
+        .accessibilityLabel("Hidden Ancestors")
+        .accessibilityIdentifier("breadcrumb-overflow")
+    }
+
+    private func folderName(_ url: URL) -> String {
+        url.path == "/" ? "/" : url.lastPathComponent
+    }
+
+    private func ancestorURLs(_ directory: URL) -> [URL] {
+        var parent = URL(fileURLWithPath: "/", isDirectory: true)
+        return directory.pathComponents.dropLast().map { component in
+            if component != "/" { parent = parent.appending(component: component, directoryHint: .isDirectory) }
+            return parent
+        }
+    }
+
+    private func hiddenAncestorCount(_ ancestors: [URL], width: CGFloat) -> Int {
+        guard let directory, !ancestors.isEmpty else { return 0 }
+        let currentWidth = min(labelWidth(folderName(directory), font: .systemFont(ofSize: font.pointSize, weight: .semibold)), 150)
+        let availableWidth = width - 2 * horizontalPadding - currentWidth - editWidth - spacing
+        let widths = ancestors.map { url in
+            labelWidth(folderName(url), font: font) + 2 * segmentPadding + chevronWidth + 2 * spacing
+        }
+        if widths.reduce(0, +) <= availableWidth { return 0 }
+        var remainingWidth = availableWidth - overflowWidth - spacing
+        var hiddenCount = ancestors.count
+        for segmentWidth in widths.reversed() {
+            guard segmentWidth <= remainingWidth else { break }
+            remainingWidth -= segmentWidth
+            hiddenCount -= 1
+        }
+        return hiddenCount
+    }
+
+    private func labelWidth(_ name: String, font: NSFont) -> CGFloat {
+        ceil((name as NSString).size(withAttributes: [.font: font]).width)
+    }
+}
+
+private struct AddressEditor: NSViewRepresentable {
+    let path: String
+    let focusRequest: UUID
+    let change: (String) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
+        field.delegate = context.coordinator
+        field.placeholderString = "Path"
+        field.setAccessibilityLabel("Path")
+        field.setAccessibilityIdentifier("explorer-path")
+        field.font = .systemFont(ofSize: NSFont.systemFontSize)
+        field.cell?.isScrollable = true
+        field.cell?.usesSingleLineMode = true
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        context.coordinator.editor = self
+        if field.currentEditor() == nil, field.stringValue != path { field.stringValue = path }
+        field.focusRequest = focusRequest
+        field.focusIfRequested()
+    }
+
+    final class Field: NSTextField {
+        var focusRequest: UUID?
+        private var appliedFocusRequest: UUID?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusIfRequested()
+        }
+
+        func focusIfRequested() {
+            guard let focusRequest, appliedFocusRequest != focusRequest, window != nil else { return }
+            appliedFocusRequest = focusRequest
+            if let editor = currentEditor() {
+                editor.selectAll(nil)
+            } else {
+                selectText(nil)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var editor: AddressEditor?
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            editor?.change(field.stringValue)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            switch command {
+            case #selector(NSResponder.insertNewline(_:)):
+                editor?.change(textView.string)
+                editor?.submit()
+            case #selector(NSResponder.cancelOperation(_:)):
+                editor?.cancel()
+            default:
+                return false
+            }
+            return true
         }
     }
 }

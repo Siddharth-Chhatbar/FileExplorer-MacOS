@@ -6,12 +6,11 @@ final class ExplorerUITests: XCTestCase {
     func testRecentSearchesAndLocationsCanBeReusedAfterRelaunchAndClearedInSettings() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "B")
-            let path = app.textFields["explorer-path"]
             let search = app.textFields["explorer-search"]
             let recentLocations = app.descendants(matching: .any)["recent-locations"].firstMatch
             let recentSearches = app.descendants(matching: .any)["recent-searches"].firstMatch
 
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             submit(folder, in: app)
             XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
             app.typeKey("f", modifierFlags: .command)
@@ -22,14 +21,14 @@ final class ExplorerUITests: XCTestCase {
 
             app.terminate()
             app.launch()
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             recentLocations.click()
             let savedLocation = recentLocations.menuItems.firstMatch
             XCTAssertTrue(savedLocation.waitForExistence(timeout: 5))
             XCTAssertTrue(savedLocation.isEnabled)
             savedLocation.click()
             XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
-            assertPath(folder, in: path)
+            assertCommittedPath(folder, in: app)
 
             app.typeKey("f", modifierFlags: .command)
             XCTAssertTrue(search.waitForExistence(timeout: 5))
@@ -50,11 +49,11 @@ final class ExplorerUITests: XCTestCase {
             let back = app.buttons["Back"]
             XCTAssertTrue(back.isEnabled)
             back.click()
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
 
             app.terminate()
             app.launch()
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             recentLocations.click()
             XCTAssertTrue(savedLocation.waitForExistence(timeout: 5))
             XCTAssertFalse(savedLocation.isEnabled)
@@ -73,7 +72,6 @@ final class ExplorerUITests: XCTestCase {
             let skip = app.buttons["continue-without-full-disk-access"]
             let openSettings = app.buttons["open-full-disk-access-settings"]
             let settingsPath = app.staticTexts["filesystem-access-settings-path"]
-            let path = app.textFields["explorer-path"]
             let a = root.appending(path: "A")
 
             XCTAssertTrue(skip.waitForExistence(timeout: 5))
@@ -81,17 +79,17 @@ final class ExplorerUITests: XCTestCase {
             assertText("System Settings → Privacy & Security → Full Disk Access", in: settingsPath)
             skip.click()
             XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             app.buttons["A"].click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertTrue(row("Nested", in: app).exists)
 
             app.terminate()
             app.launch()
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             XCTAssertFalse(skip.exists)
             app.buttons["A"].click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
 
             app.typeKey(",", modifierFlags: .command)
             XCTAssertTrue(openSettings.waitForExistence(timeout: 5))
@@ -106,39 +104,38 @@ final class ExplorerUITests: XCTestCase {
             let a = root.appending(path: "A")
             let nested = a.appending(path: "Nested")
             let c = root.appending(path: "C")
-            let path = app.textFields["explorer-path"]
             let back = app.buttons["Back"]
             let forward = app.buttons["Forward"]
 
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             XCTAssertFalse(back.isEnabled)
             XCTAssertFalse(forward.isEnabled)
 
             app.buttons["A"].click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertTrue(row("Nested", in: app).exists)
             XCTAssertTrue(back.isEnabled)
             back.click()
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             forward.click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             app.typeKey(.return, modifierFlags: [])
-            assertPath(nested, in: path)
+            assertCommittedPath(nested, in: app)
             XCTAssertTrue(row("inside.txt", in: app).exists)
             XCTAssertFalse(forward.isEnabled)
 
             app.typeKey(.leftArrow, modifierFlags: .option)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertTrue(row("Nested", in: app).exists)
             XCTAssertTrue(forward.isEnabled)
             app.typeKey(.rightArrow, modifierFlags: .option)
-            assertPath(nested, in: path)
+            assertCommittedPath(nested, in: app)
             XCTAssertTrue(row("inside.txt", in: app).exists)
             XCTAssertFalse(forward.isEnabled)
 
             app.typeKey(.leftArrow, modifierFlags: .option)
             submit(c, in: app)
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             XCTAssertFalse(forward.isEnabled)
             XCTAssertEqual(selectedNames(in: app), ["1.txt"])
 
@@ -148,25 +145,24 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(back.isEnabled)
             XCTAssertFalse(forward.isEnabled)
             app.typeKey(.escape, modifierFlags: [])
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             XCTAssertFalse(app.descendants(matching: .any)["path-error"].firstMatch.exists)
             app.typeKey(.downArrow, modifierFlags: [])
             XCTAssertEqual(selectedNames(in: app), ["2.txt"])
 
             app.typeKey(.upArrow, modifierFlags: .option)
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             app.typeKey(.delete, modifierFlags: [])
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             XCTAssertEqual(names(in: app), files)
         }
     }
 
     func testSelectionFollowsFilesThroughHeaderSortAndPathEditingOwnsTextKeys() throws {
         try withExplorer { app, root in
-            let path = app.textFields["explorer-path"]
             let c = root.appending(path: "C")
             submit(c, in: app)
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             XCTAssertEqual(names(in: app), files)
 
             nameCell("2.txt", in: app).click()
@@ -189,23 +185,23 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(selectedNames(in: app), selection)
 
             app.typeKey("l", modifierFlags: .command)
-            path.typeText(root.path + "/Z")
+            app.typeText(root.path + "/Z")
             app.typeKey(.leftArrow, modifierFlags: [])
             app.typeText("C")
             app.typeKey(.forwardDelete, modifierFlags: [])
-            assertPath(c, in: path)
+            assertPathDraft(c.path, in: app)
             app.typeKey(.leftArrow, modifierFlags: .option)
-            assertPath(c, in: path)
+            assertPathDraft(c.path, in: app)
             XCTAssertEqual(selectedNames(in: app), selection)
 
             app.typeKey("a", modifierFlags: .command)
             app.typeText(root.appending(path: "B").path)
             app.typeKey(.return, modifierFlags: [])
-            assertPath(root.appending(path: "B"), in: path)
+            assertCommittedPath(root.appending(path: "B"), in: app)
             XCTAssertTrue(row("File with spaces.txt", in: app).exists)
 
             app.typeKey(.leftArrow, modifierFlags: .option)
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             app.typeKey("a", modifierFlags: .command)
             XCTAssertEqual(selectedNames(in: app), Set(files))
         }
@@ -213,11 +209,89 @@ final class ExplorerUITests: XCTestCase {
 
     func testDoubleClickOpensTheClickedFolder() throws {
         try withExplorer { app, root in
-            let path = app.textFields["explorer-path"]
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             nameCell("B", in: app).doubleClick()
-            assertPath(root.appending(path: "B"), in: path)
+            assertCommittedPath(root.appending(path: "B"), in: app)
             XCTAssertTrue(row("File with spaces.txt", in: app).exists)
+        }
+    }
+
+    func testBreadcrumbsOpenVisibleAndHiddenAncestorsAndKeepTheCommittedFolderAfterInvalidEditing() throws {
+        try withExplorer { app, root in
+            let hidden = root.appending(path: "Hidden Fixture")
+            let deep = (1...12).reduce(hidden) { $0.appending(path: "Level \($1)") }
+            let nearby = deep.appending(path: "Near")
+            let leaf = nearby.appending(path: "Middle/Leaf")
+            let destination = root.appending(path: "B")
+            let missing = root.appending(path: "Missing")
+            try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+            try Data().write(to: leaf.appending(path: "leaf.txt"))
+
+            submit(leaf, in: app)
+            assertCommittedPath(leaf, in: app)
+            assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
+            XCTAssertTrue(row("leaf.txt", in: app).exists)
+            app.buttons["Go to Near"].click()
+            assertCommittedPath(nearby, in: app)
+            XCTAssertTrue(row("Middle", in: app).exists)
+
+            let back = app.buttons["Back"]
+            back.click()
+            assertCommittedPath(leaf, in: app)
+            let window = app.windows.firstMatch
+            let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
+                .withOffset(CGVector(dx: -2, dy: -2))
+            let minimumWidth = corner.withOffset(CGVector(dx: 700 - window.frame.width, dy: 0))
+            corner.click(forDuration: 0.1, thenDragTo: minimumWidth)
+            XCTAssertLessThanOrEqual(window.frame.width, 730)
+            assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
+            XCTAssertFalse(app.buttons["Go to Hidden Fixture"].exists)
+            let tabs = app.descendants(matching: .any)["browser-tabs"].firstMatch
+            let actions = app.descendants(matching: .any)["file-actions"].firstMatch
+            XCTAssertLessThan(tabs.frame.midY, back.frame.midY)
+            XCTAssertLessThan(back.frame.midY, actions.frame.midY)
+            XCTAssertTrue(window.buttons["_XCUI:CloseWindow"].exists)
+            XCTAssertFalse(window.staticTexts["File Explorer"].exists)
+            let chrome = XCTAttachment(screenshot: window.screenshot())
+            chrome.name = "Browser chrome at minimum width"
+            chrome.lifetime = .keepAlways
+            add(chrome)
+
+            let overflow = app.descendants(matching: .any)["breadcrumb-overflow"].firstMatch
+            overflow.click()
+            overflow.menuItems["Hidden Fixture"].click()
+            assertCommittedPath(hidden, in: app)
+            XCTAssertTrue(row("Level 1", in: app).exists)
+            back.click()
+            assertCommittedPath(leaf, in: app)
+
+            app.buttons["edit-path"].coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).click()
+            assertPathDraft(leaf.path, in: app)
+            app.typeText(destination.path)
+            app.typeKey(.return, modifierFlags: [])
+            assertCommittedPath(destination, in: app)
+            XCTAssertTrue(row("File with spaces.txt", in: app).exists)
+
+            let recent = app.descendants(matching: .any)["recent-locations"].firstMatch
+            recent.click()
+            XCTAssertTrue(recent.menuItems.firstMatch.isEnabled)
+            app.typeKey(.escape, modifierFlags: [])
+
+            app.typeKey("l", modifierFlags: .command)
+            assertPathDraft(destination.path, in: app)
+            app.typeText("Unsubmitted")
+            app.typeKey("l", modifierFlags: .command)
+            app.typeText(missing.path)
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(app.descendants(matching: .any)["path-error"].firstMatch.waitForExistence(timeout: 5))
+            assertPathDraft(missing.path, in: app)
+            XCTAssertTrue(row("File with spaces.txt", in: app).exists)
+            app.typeKey(.escape, modifierFlags: [])
+            assertCommittedPath(destination, in: app)
+            XCTAssertFalse(app.descendants(matching: .any)["path-error"].firstMatch.exists)
+            back.click()
+            assertCommittedPath(leaf, in: app)
+            XCTAssertEqual(selectedNames(in: app), ["leaf.txt"])
         }
     }
 
@@ -226,47 +300,46 @@ final class ExplorerUITests: XCTestCase {
             let a = root.appending(path: "A")
             let b = root.appending(path: "B")
             let c = root.appending(path: "C")
-            let path = app.textFields["explorer-path"]
             let tabs = app.buttons.matching(identifier: "browser-tab")
             let fileMenu = app.menuBars.menuBarItems["File"]
             let window = app.windows.firstMatch
 
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             app.buttons["A"].click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             submit(b, in: app)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             nameCell("File with spaces.txt", in: app).click()
             XCTAssertEqual(selectedNames(in: app), ["File with spaces.txt"])
 
             app.typeKey("l", modifierFlags: .command)
             app.typeText(root.appending(path: "Unsubmitted").path)
             app.typeKey("t", modifierFlags: .command)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             XCTAssertEqual(tabs.count, 2)
             XCTAssertFalse(app.buttons["Back"].isEnabled)
             submit(c, in: app)
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             nameHeader(in: app).click()
             XCTAssertEqual(names(in: app), Array(files.reversed()))
             nameCell("4.txt", in: app).click()
 
             tabs.matching(NSPredicate(format: "label == %@", "B")).firstMatch.click()
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             XCTAssertEqual(selectedNames(in: app), ["File with spaces.txt"])
             app.typeKey(.leftArrow, modifierFlags: .option)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertEqual(names(in: app), ["Nested"])
 
             tabs.matching(NSPredicate(format: "label == %@", "C")).firstMatch.click()
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             XCTAssertEqual(names(in: app), Array(files.reversed()))
             XCTAssertEqual(selectedNames(in: app), ["4.txt"])
 
             fileMenu.click()
             fileMenu.menuItems["New Tab"].click()
             XCTAssertEqual(tabs.count, 3)
-            assertPath(c, in: path)
+            assertCommittedPath(c, in: app)
             XCTAssertEqual(names(in: app), files)
             fileMenu.click()
             fileMenu.menuItems["Close Tab"].click()
@@ -275,7 +348,7 @@ final class ExplorerUITests: XCTestCase {
 
             app.typeKey("l", modifierFlags: .command)
             app.typeKey("w", modifierFlags: .command)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertEqual(tabs.count, 1)
             XCTAssertTrue(window.exists)
             app.typeKey("w", modifierFlags: .command)
@@ -299,12 +372,11 @@ final class ExplorerUITests: XCTestCase {
                 try Data().write(to: bulk.appending(path: "bulk-\(index).txt"))
             }
 
-            let path = app.textFields["explorer-path"]
             let search = app.textFields["explorer-search"]
             let tabButtons = app.buttons.matching(identifier: "browser-tab")
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             app.buttons["A"].click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             nameCell("Report.txt", in: app).click()
             app.typeKey("l", modifierFlags: .command)
             app.typeKey("f", modifierFlags: .command)
@@ -322,10 +394,10 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(names(in: app), ["needle.txt"])
 
             app.typeKey("t", modifierFlags: .command)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertFalse(search.exists)
             submit(b, in: app)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             app.typeKey("f", modifierFlags: .command)
             app.typeText("report")
             XCTAssertTrue(row("report.txt", in: app).waitForExistence(timeout: 5))
@@ -339,9 +411,9 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(names(in: app), ["Bulk", "Nested", "Report.txt"])
             XCTAssertEqual(selectedNames(in: app), ["Report.txt"])
             app.typeKey(.leftArrow, modifierFlags: .option)
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             app.typeKey(.rightArrow, modifierFlags: .option)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
 
             tabButtons.matching(NSPredicate(format: "label == %@", "B")).firstMatch.click()
             assertText("report", in: search)
@@ -496,8 +568,7 @@ final class ExplorerUITests: XCTestCase {
             try destinationCollisionBytes.write(to: existingFile)
 
             app.buttons["A"].click()
-            let path = app.textFields["explorer-path"]
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             nameCell(file, in: app).click()
             XCUIElement.perform(withKeyModifiers: .command) {
                 nameCell(collision, in: app).click()
@@ -509,7 +580,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertFalse(banner.exists)
 
             submit(b, in: app)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             let selected = "File with spaces.txt"
             nameCell(selected, in: app).click()
             let topOfContents = app.outlines["folder-contents"].frame.minY
@@ -535,9 +606,9 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey(.upArrow, modifierFlags: [])
             XCTAssertEqual(selectedNames(in: app), [selected])
             app.typeKey(.leftArrow, modifierFlags: .option)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             app.typeKey(.rightArrow, modifierFlags: .option)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
         }
     }
 
@@ -556,7 +627,7 @@ final class ExplorerUITests: XCTestCase {
             try original.write(to: replaced)
 
             app.buttons["A"].click()
-            assertPath(source, in: app.textFields["explorer-path"])
+            assertCommittedPath(source, in: app)
             nameCell(names[0], in: app).click()
             XCUIElement.perform(withKeyModifiers: .command) {
                 nameCell(names[1], in: app).click()
@@ -564,7 +635,7 @@ final class ExplorerUITests: XCTestCase {
             }
             copyFiles(names.map { source.appending(path: $0) }, in: app)
             submit(destination, in: app)
-            assertPath(destination, in: app.textFields["explorer-path"])
+            assertCommittedPath(destination, in: app)
             app.typeKey("v", modifierFlags: .command)
 
             let first = app.staticTexts["Replace “\(names[0])”?"]
@@ -603,7 +674,7 @@ final class ExplorerUITests: XCTestCase {
             let contents = Data("original report".utf8)
             try contents.write(to: folder.appending(path: file))
             app.buttons["A"].click()
-            assertPath(folder, in: app.textFields["explorer-path"])
+            assertCommittedPath(folder, in: app)
             nameCell(file, in: app).click()
             let contentsTable = app.outlines["folder-contents"]
             let topOfContents = contentsTable.frame.minY
@@ -646,8 +717,7 @@ final class ExplorerUITests: XCTestCase {
             try existingBytes.write(to: existing)
 
             app.buttons["A"].click()
-            let path = app.textFields["explorer-path"]
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             nameCell(file, in: app).click()
             XCUIElement.perform(withKeyModifiers: .command) {
                 nameCell(collision, in: app).click()
@@ -658,7 +728,7 @@ final class ExplorerUITests: XCTestCase {
             assertPendingMove(true, for: collision, in: app)
 
             submit(b, in: app)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(row(file, in: app).waitForExistence(timeout: 5))
             let errors = app.staticTexts.matching(identifier: "operation-error-message")
@@ -671,13 +741,13 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: existing), existingBytes)
 
             app.buttons["A"].click()
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertFalse(row(file, in: app).exists)
             assertPendingMove(true, for: collision, in: app)
             try manager.removeItem(at: existing)
 
             submit(b, in: app)
-            assertPath(b, in: path)
+            assertCommittedPath(b, in: app)
             app.buttons["dismiss-operation-errors"].click()
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(row(collision, in: app).waitForExistence(timeout: 5))
@@ -696,7 +766,7 @@ final class ExplorerUITests: XCTestCase {
             let contents = Data("copied from Finder".utf8)
             try contents.write(to: inside)
             submit(destination, in: app)
-            assertPath(destination, in: app.textFields["explorer-path"])
+            assertCommittedPath(destination, in: app)
 
             let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
             let clipboard = NSPasteboard.general
@@ -723,18 +793,17 @@ final class ExplorerUITests: XCTestCase {
         try withExplorer { app, root in
             let a = root.appending(path: "A")
             let b = root.appending(path: "B")
-            let path = app.textFields["explorer-path"]
             submit(a, in: app)
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             XCTAssertEqual(selectedNames(in: app), ["Nested"])
 
             app.typeKey("l", modifierFlags: .command)
             app.typeKey("c", modifierFlags: .command)
             app.typeText(b.path)
-            assertPath(b, in: path)
+            assertPathDraft(b.path, in: app)
             app.typeKey("a", modifierFlags: .command)
             app.typeKey("v", modifierFlags: .command)
-            assertPath(a, in: path)
+            assertPathDraft(a.path, in: app)
             XCTAssertFalse(errorBanner(in: app).exists)
             XCTAssertEqual(selectedNames(in: app), ["Nested"])
         }
@@ -747,8 +816,7 @@ final class ExplorerUITests: XCTestCase {
             let bytes = Data("original file".utf8)
             try bytes.write(to: source)
             app.buttons["A"].click()
-            let path = app.textFields["explorer-path"]
-            assertPath(a, in: path)
+            assertCommittedPath(a, in: app)
             nameCell(source.lastPathComponent, in: app).click()
             app.typeKey("x", modifierFlags: .command)
             assertPendingMove(true, for: source.lastPathComponent, in: app)
@@ -758,7 +826,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(NSPasteboard.general.string(forType: .string), a.path)
             assertPendingMove(false, for: source.lastPathComponent, in: app)
             app.typeKey("v", modifierFlags: .command)
-            assertPath(a, in: path)
+            assertPathDraft(a.path, in: app)
             XCTAssertEqual(try Data(contentsOf: source), bytes)
             XCTAssertFalse(errorBanner(in: app).exists)
         }
@@ -789,7 +857,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertFalse(manager.fileExists(atPath: second.path))
             XCTAssertEqual(names(in: app), files)
             XCTAssertTrue(selectedNames(in: app).isEmpty)
-            assertPath(directory, in: app.textFields["explorer-path"])
+            assertCommittedPath(directory, in: app)
             XCTAssertFalse(errorBanner(in: app).exists)
             XCTAssertTrue(app.staticTexts["trash-status"].waitForNonExistence(timeout: 5))
         }
@@ -826,19 +894,18 @@ final class ExplorerUITests: XCTestCase {
             let directory = root.appending(path: "C")
             let source = directory.appending(path: "1.txt")
             let contents = try Data(contentsOf: source)
-            let path = app.textFields["explorer-path"]
             submit(directory, in: app)
             XCTAssertTrue(row("1.txt", in: app).waitForExistence(timeout: 5))
 
             app.typeKey("l", modifierFlags: .command)
             app.typeText("draft")
             app.typeKey(.delete, modifierFlags: [])
-            XCTAssertEqual(path.value as? String, "draf")
+            assertPathDraft("draf", in: app)
             app.typeKey(.delete, modifierFlags: .command)
             XCTAssertEqual(try Data(contentsOf: source), contents)
             XCTAssertEqual(selectedNames(in: app), ["1.txt"])
             app.typeKey(.escape, modifierFlags: [])
-            assertPath(directory, in: path)
+            assertCommittedPath(directory, in: app)
 
             app.typeKey(.F2, modifierFlags: [])
             let editor = app.textFields["rename-editor"]
@@ -849,7 +916,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(row("1.txt", in: app).waitForExistence(timeout: 5))
             XCTAssertEqual(try Data(contentsOf: source), contents)
             app.typeKey(.delete, modifierFlags: [])
-            assertPath(root, in: path)
+            assertCommittedPath(root, in: app)
             XCTAssertFalse(errorBanner(in: app).exists)
         }
     }
@@ -903,15 +970,29 @@ final class ExplorerUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: [])
     }
 
-    private func assertPath(_ directory: URL, in field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = ContinuousClock.now + .seconds(10)
-        var value = field.value as? String
-        while value != directory.path, ContinuousClock.now < deadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-            value = field.value as? String
-        }
-        if value != directory.path { value = field.value as? String }
-        XCTAssertEqual(value, directory.path, file: file, line: line)
+    private func committedAddress(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["explorer-address"].firstMatch
+    }
+
+    private func assertCommittedPath(_ directory: URL, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let address = committedAddress(in: app)
+        let predicate = NSPredicate { _, _ in address.exists && address.label == "Address \(directory.path)" }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, address.debugDescription, file: file, line: line)
+        XCTAssertFalse(app.textFields["explorer-path"].exists, file: file, line: line)
+    }
+
+    private func assertPathDraft(_ expected: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        assertPathValue(expected, in: app.textFields["explorer-path"], file: file, line: line)
+        XCTAssertFalse(committedAddress(in: app).exists, file: file, line: line)
+    }
+
+    private func assertPathValue(_ expected: String, in element: XCUIElement, file: StaticString, line: UInt) {
+        let predicate = NSPredicate { _, _ in element.exists && element.value as? String == expected }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, file: file, line: line)
+        XCTAssertTrue(element.exists, file: file, line: line)
+        XCTAssertEqual(element.value as? String, expected, file: file, line: line)
     }
 
     private func assertText(_ expected: String, in element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
@@ -954,9 +1035,12 @@ final class ExplorerUITests: XCTestCase {
         XCTAssertEqual(frame.minX, contents.minX, accuracy: 1, file: file, line: line)
         XCTAssertEqual(frame.maxX, contents.maxX, accuracy: 1, file: file, line: line)
         XCTAssertGreaterThanOrEqual(frame.minX, sidebar.maxX - 1, file: file, line: line)
-        let message = app.staticTexts.matching(identifier: "operation-error-message").firstMatch
-        XCTAssertGreaterThanOrEqual(message.frame.minY, app.buttons["Back"].frame.maxY, file: file, line: line)
-        XCTAssertLessThanOrEqual(frame.maxY, app.textFields["explorer-path"].frame.minY, file: file, line: line)
+        let tabs = app.descendants(matching: .any)["browser-tabs"].firstMatch
+        let address = committedAddress(in: app)
+        XCTAssertTrue(tabs.exists, file: file, line: line)
+        XCTAssertTrue(address.exists, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.minY, tabs.frame.maxY, file: file, line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, address.frame.minY, file: file, line: line)
         XCTAssertLessThanOrEqual(frame.maxY, contents.minY, file: file, line: line)
     }
 
