@@ -158,7 +158,9 @@ The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill se
 - [x] Add per-tab filename search scoped to the current folder and its descendants. Use case-insensitive matching and incremental results from a cancellable background scan. Skip hidden entries, package contents, and symlinked directories. Show each result's containing folder, report inaccessible subtrees, and reuse the details view. Target the original result URLs for item commands. Paste into the current directory shown in the path bar. Clear search with Escape and return to the normal listing. A new query, navigation, or tab close invalidates the previous scan.
 - [x] Unit check. Verify scope, hidden entries, package and symlink skipping, and case-insensitive matches. Assert that a superseded scan cannot publish late results.
 - [x] Live check. Put `Report.txt` and a nested `report-draft.txt` under A, plus `report.txt` under B. Browse A, press Command+F, and type `report`. Pass if only the two A matches appear with their respective containing folders. While a large scan is running, replace the query with one that has a single known match and verify that only the new result remains. Press Escape and verify the ordinary A listing and history are restored. Check that a second tab retains its own search.
-- [ ] Performance check. In the 10,000-entry fixture, time the first result from the final query keystroke with a match among the first 100 entries enumerated. With a late match or no match, time the first visible response for the new query, such as searching status. Also time search focus, replacement queries, and Escape. Fail if any measured response reaches 400 ms.
+- [x] Performance check. In the 10,000-entry fixture, time the first result from the final query keystroke with a match among the first 100 entries enumerated. With a late match or no match, time the first visible response for the new query, such as searching status. Also time search focus, replacement queries, and Escape. Fail if any measured response reaches 400 ms.
+
+[M7 performance verification](M7-PERFORMANCE.md) records all 100 visible responses.
 
 ## M7a. Search and location history
 
