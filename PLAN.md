@@ -114,7 +114,9 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 - [x] Warn before a regular file rename adds, changes, or removes its extension. Keep the original file until the user clicks OK. Cancel returns to the filename editor for correction.
 - [x] Unit check. Cover a valid rename, cancel, an existing sibling, invalid name, extension confirmation and cancellation, and case-only rename on case-insensitive APFS. Check that an error leaves both files intact.
 - [x] Live check. Use F2 on `report.txt`, enter `draft`, and press Return. Pass if `draft.txt` is selected in its sorted position and `report.txt` is gone. Repeat with Escape, then try the name of an existing sibling. Pass if Escape leaves the original and a collision produces an error without changing either file. Try a different extension and verify the original stays intact until OK and that Cancel keeps the editor available.
-- [ ] Performance check. In the 10,000-entry fixture, time F2 through editor focus, Escape through editor dismissal, and Return through the updated row, visible error, or operation status. Fail if any response reaches 400 ms. Aim for less than 100 ms for opening and dismissing the editor.
+- [x] Performance check. In the 10,000-entry fixture, time F2 through editor focus, Escape through editor dismissal, and Return through the updated row, visible error, or operation status. Fail if any response reaches 400 ms. Aim for less than 100 ms for opening and dismissing the editor.
+
+[M4 performance verification](M4-PERFORMANCE.md) records the 20 runs per rename interaction. All responses met the 400 ms ceiling. F2 and Escape exceeded the 100 ms median target.
 
 ## M4a. Copy replacement
 
