@@ -1,10 +1,19 @@
 import AppKit
+import Darwin
 import Foundation
 import Testing
 @testable import FileExplorer
 
 @MainActor
 struct FileOperationsTests {
+    @Test func progressUsesTheShortDelayOnlyAboveFiveHundredMegabytes() {
+        typealias Presentation = BrowserSession.TransferPresentation
+        #expect(Presentation.visibilityDelay(totalBytes: 500_000_001) == .milliseconds(500))
+        #expect(Presentation.visibilityDelay(totalBytes: 500_000_000) == .seconds(2))
+        #expect(Presentation.visibilityDelay(totalBytes: 499_999_999) == .seconds(2))
+        #expect(Presentation.visibilityDelay(totalBytes: nil) == .seconds(2))
+    }
+
     @Test func copyingAFileAndFolderPublishesTheirContentsAndKeepsTheSources() async throws {
         try await withFixture { root in
             let source = root.appending(path: "A")
@@ -55,6 +64,130 @@ struct FileOperationsTests {
             #expect(try Data(contentsOf: first) == edited)
             #expect(try Data(contentsOf: second) == original)
             #expect(try filenames(in: source) == ["report.txt", "report - copy.txt", "report - copy 2.txt"])
+        }
+    }
+
+    @Test func copyingADirectoryPreservesLinksAndMetadataAndReportsOnlyItsFileData() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A")
+            let destination = root.appending(path: "B")
+            let folder = source.appending(path: "Example.app", directoryHint: .isDirectory)
+            let file = folder.appending(path: "payload")
+            let link = folder.appending(path: "link")
+            let dangling = source.appending(path: "dangling")
+            let target = root.appending(path: "C/target")
+            let bytes = Data("data".utf8)
+            let attribute = Data("annotation".utf8)
+            let modified = Date(timeIntervalSince1970: 1_000_000)
+            let manager = FileManager.default
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+            try bytes.write(to: file)
+            try manager.createSymbolicLink(at: link, withDestinationURL: file)
+            try manager.createSymbolicLink(at: dangling, withDestinationURL: target)
+            try manager.setAttributes([.modificationDate: modified, .posixPermissions: 0o640], ofItemAtPath: file.path)
+            try #require(attribute.withUnsafeBytes {
+                setxattr(file.path, "local.fileexplorer.test", $0.baseAddress, $0.count, 0, 0) == 0
+            })
+
+            let batch = TransferBatch(operation: .copy, sources: [folder, dangling], destination: destination)
+            let events = await collect(FileOperations.transfer(TransferJob(batch)))
+
+            #expect(events.contains {
+                if case .prepared(totalBytes: 4, progress: .bytes(copied: 0, total: 4)) = $0 { return true }
+                return false
+            })
+            #expect(events.contains {
+                if case .progress(.bytes(copied: 4, total: 4)) = $0 { return true }
+                return false
+            })
+            let copied = destination.appending(path: "Example.app/payload")
+            let copiedAttributes = try manager.attributesOfItem(atPath: copied.path)
+            #expect(try Data(contentsOf: copied) == bytes)
+            #expect(copiedAttributes[.modificationDate] as? Date == modified)
+            #expect(copiedAttributes[.posixPermissions] as? Int == 0o640)
+            var copiedAttribute = Data(count: attribute.count)
+            let count = copiedAttribute.withUnsafeMutableBytes {
+                getxattr(copied.path, "local.fileexplorer.test", $0.baseAddress, $0.count, 0, 0)
+            }
+            #expect(count == attribute.count)
+            #expect(copiedAttribute == attribute)
+            #expect(try manager.destinationOfSymbolicLink(atPath: destination.appending(path: "Example.app/link").path) == file.path)
+            #expect(try manager.destinationOfSymbolicLink(atPath: destination.appending(path: "dangling").path) == target.path)
+        }
+    }
+
+    @Test func cancelingDuringACopyWritePreservesSourcesAndOtherQueuedWork() async throws {
+        try await withFixture { root in
+            let file = root.appending(path: "A/large.bin")
+            let next = root.appending(path: "A/next.txt")
+            let queued = root.appending(path: "C/queued.txt")
+            let destination = root.appending(path: "B")
+            let unrelated = destination.appending(path: ".file-explorer-copy-unrelated")
+            let fileBytes = Data(repeating: 0x52, count: 8 * 1024 * 1024)
+            let otherBytes = Data("fixture".utf8)
+            try fileBytes.write(to: file)
+            for item in [next, queued, unrelated] { try otherBytes.write(to: item) }
+
+            let gate = TransferGate()
+            let active = TransferJob(TransferBatch(operation: .copy, sources: [file, next], destination: destination))
+            let activeEvents = FileOperations.transfer(active, observe: { event in
+                if case .progress(.bytes) = event { gate.hold() }
+            })
+            defer { gate.release() }
+            try #require(await gate.waitUntilHeld())
+            let waiting = TransferJob(TransferBatch(operation: .copy, sources: [queued], destination: destination))
+            let waitingEvents = FileOperations.transfer(waiting)
+            #expect(!waiting.isActive)
+            let competitor = destination.appending(path: file.lastPathComponent)
+            try otherBytes.write(to: competitor)
+            let manager = FileManager.default
+            let staging = try manager.contentsOfDirectory(at: destination, includingPropertiesForKeys: [.isDirectoryKey])
+            let stagedDirectory = try #require(staging.first {
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            })
+            let stagedFile = try #require(manager.contentsOfDirectory(at: stagedDirectory, includingPropertiesForKeys: nil).first)
+            try #require(chflags(stagedFile.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = lchflags(stagedFile.path, 0) }
+
+            #expect(active.cancel())
+            gate.release()
+            let canceled = await collect(activeEvents)
+            let completed = await collect(waitingEvents)
+
+            #expect(canceled.contains {
+                guard case let .progress(.bytes(copied, total)) = $0 else { return false }
+                return copied > 0 && copied < total
+            })
+            #expect(results(in: canceled).isEmpty)
+            #expect(results(in: completed) == [TransferResult(source: queued, outcome: .transferred)])
+            #expect(try Data(contentsOf: file) == fileBytes)
+            #expect(try Data(contentsOf: next) == otherBytes)
+            #expect(try Data(contentsOf: competitor) == otherBytes)
+            #expect(try Data(contentsOf: unrelated) == otherBytes)
+            #expect(try Data(contentsOf: destination.appending(path: queued.lastPathComponent)) == otherBytes)
+            #expect(try filenames(in: destination) == [competitor.lastPathComponent, unrelated.lastPathComponent, queued.lastPathComponent])
+        }
+    }
+
+    @Test func cancelingImmediatelyAfterCopyPublicationKeepsThatCopyAndSkipsTheNextItem() async throws {
+        try await withFixture { root in
+            let first = root.appending(path: "A/first.txt")
+            let second = root.appending(path: "A/second.txt")
+            let destination = root.appending(path: "B")
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: first)
+            try bytes.write(to: second)
+            let job = TransferJob(TransferBatch(operation: .copy, sources: [first, second], destination: destination))
+
+            let events = await collect(FileOperations.transfer(job, observe: { event in
+                if case .itemFinished = event { job.cancel() }
+            }))
+
+            #expect(results(in: events) == [TransferResult(source: first, outcome: .transferred)])
+            #expect(try filenames(in: destination) == [first.lastPathComponent])
+            #expect(try Data(contentsOf: destination.appending(path: first.lastPathComponent)) == bytes)
+            #expect(try Data(contentsOf: first) == bytes)
+            #expect(try Data(contentsOf: second) == bytes)
         }
     }
 
@@ -177,7 +310,17 @@ struct FileOperationsTests {
             let bytes = Data("next".utf8)
             try bytes.write(to: file)
 
-            let results = await copyResults([missing, file], to: destination)
+            let batch = TransferBatch(operation: .copy, sources: [missing, file], destination: destination)
+            let events = await collect(FileOperations.transfer(TransferJob(batch)))
+            let results = results(in: events)
+            #expect(events.contains {
+                if case .prepared(totalBytes: nil, progress: .indeterminate) = $0 { return true }
+                return false
+            })
+            #expect(!events.contains {
+                if case .progress(.bytes) = $0 { return true }
+                return false
+            })
 
             try #require(results.count == 2)
             guard case let .failure(.filesystem(reason)) = results[0].outcome else {
@@ -512,6 +655,64 @@ struct FileOperationsTests {
         }
     }
 
+    @Test func cancelingADisplayedMoveKeepsCompletedItemsAndAllowsRetryingTheRestOfTheCut() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A")
+            let destination = root.appending(path: "B")
+            let first = source.appending(path: "first.txt")
+            let second = source.appending(path: "second.txt")
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: first)
+            try bytes.write(to: second)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let clipboard = FileClipboard(pasteboard: board)
+            let sourceSession = BrowserSession()
+            let gate = TransferGate()
+            defer { gate.release() }
+            let destinationSession = BrowserSession()
+            await sourceSession.visit(source).value
+            await destinationSession.visit(destination).value
+            try #require(clipboard.write([first, second], for: .move))
+            let paste = try #require(destinationSession.paste(from: clipboard) { job in
+                FileOperations.transfer(job, observe: { event in
+                    if case let .itemFinished(result) = event, result.source == first { gate.hold() }
+                })
+            })
+            try #require(await gate.waitUntilHeld())
+            #expect(destinationSession.transferPresentation == nil)
+            let deadline = ContinuousClock.now + .seconds(4)
+            while destinationSession.transferPresentation == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let presentation = try #require(destinationSession.transferPresentation)
+            #expect(presentation.progress == .items(moved: 1, total: 2))
+            destinationSession.cancelTransfer(UUID())
+            #expect(destinationSession.transferPresentation?.isCanceling == false)
+            destinationSession.cancelTransfer(presentation.jobID)
+            #expect(destinationSession.transferPresentation?.isCanceling == true)
+            gate.release()
+            await paste.value
+
+            #expect(destinationSession.transferPresentation == nil)
+            #expect(destinationSession.operationFailures.isEmpty)
+            #expect(sourceSession.rows.map(\.name) == ["second.txt"])
+            #expect(destinationSession.rows.map(\.name) == ["first.txt"])
+            #expect(clipboard.pendingURLs == [second])
+            #expect(try filenames(in: source) == ["second.txt"])
+            #expect(try filenames(in: destination) == ["first.txt"])
+            #expect(try Data(contentsOf: destination.appending(path: first.lastPathComponent)) == bytes)
+            #expect(try Data(contentsOf: second) == bytes)
+
+            let retry = try #require(destinationSession.paste(from: clipboard))
+            await retry.value
+            #expect(destinationSession.transferPresentation == nil)
+            #expect(clipboard.pendingURLs.isEmpty)
+            #expect(try filenames(in: source).isEmpty)
+            #expect(try filenames(in: destination) == ["first.txt", "second.txt"])
+        }
+    }
+
     private func copyResults(_ sources: [URL], to destination: URL) async -> [TransferResult] {
         await transferResults(.copy, sources, to: destination)
     }
@@ -522,12 +723,22 @@ struct FileOperationsTests {
         to destination: URL,
         onSameVolume: @escaping @Sendable (dev_t, dev_t) -> Bool = { $0 == $1 }
     ) async -> [TransferResult] {
-        var results: [TransferResult] = []
         let batch = TransferBatch(operation: operation, sources: sources, destination: destination)
-        for await result in FileOperations.transfer(batch, onSameVolume: onSameVolume) {
-            results.append(result)
+        let events = await collect(FileOperations.transfer(TransferJob(batch), onSameVolume: onSameVolume))
+        return results(in: events)
+    }
+
+    private func collect(_ stream: AsyncStream<TransferEvent>) async -> [TransferEvent] {
+        var events: [TransferEvent] = []
+        for await event in stream { events.append(event) }
+        return events
+    }
+
+    private func results(in events: [TransferEvent]) -> [TransferResult] {
+        events.compactMap {
+            if case let .itemFinished(result) = $0 { return result }
+            return nil
         }
-        return results
     }
 
     private func filenames(in directory: URL) throws -> Set<String> {
@@ -542,6 +753,28 @@ struct FileOperationsTests {
             try manager.createDirectory(at: root.appending(path: directory), withIntermediateDirectories: true)
         }
         try await test(root)
+    }
+}
+
+private struct TransferGate: Sendable {
+    private let entered = DispatchSemaphore(value: 0)
+    private let resume = DispatchSemaphore(value: 0)
+
+    func hold() {
+        entered.signal()
+        _ = resume.wait(timeout: .now() + .seconds(10))
+    }
+
+    func waitUntilHeld() async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: entered.wait(timeout: .now() + .seconds(10)) == .success)
+            }
+        }
+    }
+
+    func release() {
+        resume.signal()
     }
 }
 

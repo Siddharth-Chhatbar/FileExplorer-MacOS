@@ -48,6 +48,7 @@ struct EntrySort: SortComparator, Sendable {
 @Observable
 final class BrowserSession {
     typealias ReadDirectory = @Sendable (URL) async throws -> [FileEntry]
+    typealias RunTransfer = @Sendable (TransferJob) -> AsyncStream<TransferEvent>
 
     struct Snapshot {
         let directory: URL
@@ -63,6 +64,24 @@ final class BrowserSession {
         let id = UUID()
         let source: URL
         let kind: Kind
+    }
+
+    struct TransferPresentation {
+        let jobID: UUID
+        let operation: TransferOperation
+        var progress: TransferProgress
+        var isCanceling = false
+
+        static func visibilityDelay(totalBytes: Int64?) -> Duration {
+            if let totalBytes, totalBytes > 500_000_000 { return .milliseconds(500) }
+            return .seconds(2)
+        }
+    }
+
+    private struct ActiveTransfer {
+        let job: TransferJob
+        let startedAt: ContinuousClock.Instant
+        var progress: TransferProgress = .indeterminate
     }
 
     private enum Destination {
@@ -83,10 +102,13 @@ final class BrowserSession {
     private var cursor = 0
     @ObservationIgnored private var load: NavigationLoad?
     @ObservationIgnored private var refresh: Task<Void, Never>?
+    @ObservationIgnored private var activeTransfer: ActiveTransfer?
+    @ObservationIgnored private var revealTransfer: Task<Void, Never>?
     private(set) var snapshot: Snapshot?
     private(set) var error: String?
     private(set) var sort = EntrySort()
     private(set) var operationFailures: [OperationFailure] = []
+    private(set) var transferPresentation: TransferPresentation?
     var selection: Set<URL> = []
 
     var directory: URL? { snapshot?.directory }
@@ -149,6 +171,7 @@ final class BrowserSession {
         Self.openSessions.remove(self)
         cancelNavigation()
         refresh?.cancel()
+        clearTransferPresentation()
     }
 
     func reportClipboardFailure(for sources: [URL], operation: TransferOperation) {
@@ -156,7 +179,10 @@ final class BrowserSession {
     }
 
     @discardableResult
-    func paste(from clipboard: FileClipboard) -> Task<Void, Never>? {
+    func paste(
+        from clipboard: FileClipboard,
+        runTransfer: RunTransfer = { FileOperations.transfer($0) }
+    ) -> Task<Void, Never>? {
         guard let directory else { return nil }
         let paste = clipboard.beginPaste()
         let batch: TransferBatch
@@ -168,38 +194,88 @@ final class BrowserSession {
         }
         guard !batch.sources.isEmpty else { return nil }
 
-        let results = FileOperations.transfer(batch)
+        let job = TransferJob(batch)
+        let events = runTransfer(job)
         return Task { [weak self] in
             var succeeded: Set<URL> = []
-            for await result in results {
-                switch result.outcome {
-                case .transferred:
+            for await event in events {
+                if case let .itemFinished(result) = event, result.outcome == .transferred {
                     succeeded.insert(result.source)
-                case let .failure(reason):
-                    guard let self, Self.openSessions.contains(self) else { continue }
-                    operationFailures.append(OperationFailure(
-                        source: result.source,
-                        kind: .paste(operation: batch.operation, destination: directory, reason: reason)
-                    ))
                 }
+                self?.receive(event, for: job)
             }
 
-            switch paste {
-            case .copy:
-                await self?.refresh(afterChanging: [directory.path])?.value
-            case let .move(move):
+            if self?.activeTransfer?.job.id == job.id { self?.clearTransferPresentation() }
+            var changed: Set<URL> = [directory]
+            if case let .move(move) = paste {
                 clipboard.finish(move, succeeded: succeeded)
                 guard !succeeded.isEmpty else { return }
-                var changed = Set(succeeded.lazy.map { $0.deletingLastPathComponent() })
-                changed.insert(directory)
-                let openDirectories = Set(Self.openSessions.allObjects.flatMap { session in
-                    [session.directory, session.load?.directory].compactMap { $0 }
-                })
-                let changedPaths = await FileOperations.matchingDirectoryPaths(openDirectories, affected: changed)
-                let refreshes = Self.openSessions.allObjects.compactMap { $0.refresh(afterChanging: changedPaths) }
-                for refresh in refreshes { await refresh.value }
+                changed.formUnion(succeeded.lazy.map { $0.deletingLastPathComponent() })
             }
+            let openDirectories = Set(Self.openSessions.allObjects.flatMap { session in
+                [session.directory, session.load?.directory].compactMap { $0 }
+            })
+            let changedPaths = await FileOperations.matchingDirectoryPaths(openDirectories, affected: changed)
+            let refreshes = Self.openSessions.allObjects.compactMap { $0.refresh(afterChanging: changedPaths) }
+            for refresh in refreshes { await refresh.value }
         }
+    }
+
+    func cancelTransfer(_ jobID: UUID) {
+        guard transferPresentation?.jobID == jobID, let activeTransfer,
+              activeTransfer.job.id == jobID, activeTransfer.job.cancel() else { return }
+        transferPresentation?.isCanceling = true
+    }
+
+    private func receive(_ event: TransferEvent, for job: TransferJob) {
+        guard Self.openSessions.contains(self) else { return }
+        switch event {
+        case let .started(startedAt):
+            guard job.isActive else { return }
+            clearTransferPresentation()
+            activeTransfer = ActiveTransfer(job: job, startedAt: startedAt)
+            scheduleTransferPresentation(totalBytes: nil)
+        case let .prepared(totalBytes, progress):
+            guard activeTransfer?.job.id == job.id else { return }
+            updateTransferProgress(progress)
+            if transferPresentation == nil { scheduleTransferPresentation(totalBytes: totalBytes) }
+        case let .progress(progress):
+            guard activeTransfer?.job.id == job.id else { return }
+            updateTransferProgress(progress)
+        case let .itemFinished(result):
+            guard case let .failure(reason) = result.outcome else { return }
+            operationFailures.append(OperationFailure(
+                source: result.source,
+                kind: .paste(operation: job.batch.operation, destination: job.batch.destination, reason: reason)
+            ))
+        }
+    }
+
+    private func updateTransferProgress(_ progress: TransferProgress) {
+        activeTransfer?.progress = progress
+        if transferPresentation?.progress != progress { transferPresentation?.progress = progress }
+    }
+
+    private func scheduleTransferPresentation(totalBytes: Int64?) {
+        guard let activeTransfer else { return }
+        revealTransfer?.cancel()
+        let job = activeTransfer.job
+        let deadline = activeTransfer.startedAt + TransferPresentation.visibilityDelay(totalBytes: totalBytes)
+        revealTransfer = Task { [weak self] in
+            do {
+                try await ContinuousClock().sleep(until: deadline)
+            } catch { return }
+            guard let self, let activeTransfer = self.activeTransfer,
+                  activeTransfer.job.id == job.id, job.isActive else { return }
+            transferPresentation = TransferPresentation(jobID: job.id, operation: job.batch.operation, progress: activeTransfer.progress)
+        }
+    }
+
+    private func clearTransferPresentation() {
+        revealTransfer?.cancel()
+        revealTransfer = nil
+        activeTransfer = nil
+        if transferPresentation != nil { transferPresentation = nil }
     }
 
     func dismissOperationFailures() {

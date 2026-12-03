@@ -21,20 +21,22 @@ struct ExplorerView: View {
     private let environment = ProcessInfo.processInfo.environment
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !session.operationFailures.isEmpty {
-                operationErrors
-                Divider()
-            }
-            NavigationSplitView {
-                sidebar
-            } detail: {
-                VStack(spacing: 0) {
-                    pathBar
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            VStack(spacing: 0) {
+                if let transfer = session.transferPresentation {
+                    transferStrip(transfer)
                     Divider()
-                    DetailsTable(session: session, pendingCut: clipboard.pendingURLs, activate: activate)
-                        .focused($focus, equals: .details)
                 }
+                if !session.operationFailures.isEmpty {
+                    operationErrors
+                    Divider()
+                }
+                pathBar
+                Divider()
+                DetailsTable(session: session, pendingCut: clipboard.pendingURLs, activate: activate)
+                    .focused($focus, equals: .details)
             }
         }
         .toolbar {
@@ -117,6 +119,54 @@ struct ExplorerView: View {
         .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 280)
     }
 
+    private func transferStrip(_ transfer: BrowserSession.TransferPresentation) -> some View {
+        let status = transfer.isCanceling ? "Canceling…" : (transfer.operation == .move ? "Moving…" : "Copying…")
+        return HStack(spacing: 8) {
+            Text(status)
+                .accessibilityIdentifier("transfer-status")
+            transferIndicator(transfer.progress)
+                .accessibilityLabel(status)
+                .accessibilityIdentifier("transfer-progress")
+            Button("Cancel") {
+                session.cancelTransfer(transfer.jobID)
+                if focus != .path { focus = .details }
+            }
+            .disabled(transfer.isCanceling)
+            .accessibilityIdentifier("cancel-transfer")
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(.bar, ignoresSafeAreaEdges: [])
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("transfer-banner")
+    }
+
+    @ViewBuilder
+    private func transferIndicator(_ progress: TransferProgress) -> some View {
+        switch progress {
+        case .indeterminate:
+            ProgressView()
+                .progressViewStyle(.linear)
+                .frame(maxWidth: .infinity)
+        case let .bytes(copied, total):
+            ProgressView(value: Double(copied), total: Double(total)) {
+                EmptyView()
+            } currentValueLabel: {
+                Text("\(copied.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))")
+                    .monospacedDigit()
+            }
+        case let .items(moved, total):
+            ProgressView(value: Double(moved), total: Double(total)) {
+                EmptyView()
+            } currentValueLabel: {
+                Text("\(moved) of \(total) items")
+                    .monospacedDigit()
+            }
+        }
+    }
+
     private var operationErrors: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.circle.fill")
@@ -156,7 +206,7 @@ struct ExplorerView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        .background(.bar)
+        .background(.bar, ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("operation-error-banner")
     }

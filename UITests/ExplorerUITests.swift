@@ -123,7 +123,7 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
-    func testMixedPasteRefreshesTheListAndShowsOnlyTheCollisionAcrossTheWindow() throws {
+    func testMixedPasteRefreshesTheListAndShowsOnlyTheCollisionInTheDetailPane() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")
             let b = root.appending(path: "B")
@@ -161,7 +161,7 @@ final class ExplorerUITests: XCTestCase {
             let errors = app.staticTexts.matching(identifier: "operation-error-message")
             XCTAssertEqual(errors.count, 1)
             assertText("Skipped \(collision). That name already exists in B.", in: errors.firstMatch)
-            assertBannerSpansWindow(banner, in: app)
+            assertBannerFitsDetailPane(banner, in: app)
             XCTAssertEqual(try Data(contentsOf: b.appending(path: file)), fileBytes)
             XCTAssertEqual(try Data(contentsOf: a.appending(path: file)), fileBytes)
             XCTAssertEqual(try Data(contentsOf: a.appending(path: collision)), sourceCollisionBytes)
@@ -251,6 +251,7 @@ final class ExplorerUITests: XCTestCase {
             let errors = app.staticTexts.matching(identifier: "operation-error-message")
             XCTAssertEqual(errors.count, 1)
             assertText("Skipped \(collision). That name already exists in B.", in: errors.firstMatch)
+            assertBannerFitsDetailPane(errorBanner(in: app), in: app)
             XCTAssertFalse(manager.fileExists(atPath: original.path))
             XCTAssertEqual(try Data(contentsOf: moved), fileBytes)
             XCTAssertEqual(try Data(contentsOf: blocked), blockedBytes)
@@ -429,17 +430,17 @@ final class ExplorerUITests: XCTestCase {
         app.descendants(matching: .any)["operation-error-banner"].firstMatch
     }
 
-    private func assertBannerSpansWindow(_ banner: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    private func assertBannerFitsDetailPane(_ banner: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let frame = banner.frame
-        let window = app.windows.firstMatch.frame
-        let sidebar = app.descendants(matching: .any)["explorer-sidebar"].firstMatch
-        XCTAssertEqual(frame.minX, window.minX, accuracy: 1, file: file, line: line)
-        XCTAssertEqual(frame.maxX, window.maxX, accuracy: 1, file: file, line: line)
+        let contents = app.outlines["folder-contents"].frame
+        let sidebar = app.descendants(matching: .any)["explorer-sidebar"].firstMatch.frame
+        XCTAssertEqual(frame.minX, contents.minX, accuracy: 1, file: file, line: line)
+        XCTAssertEqual(frame.maxX, contents.maxX, accuracy: 1, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.minX, sidebar.maxX - 1, file: file, line: line)
         let message = app.staticTexts.matching(identifier: "operation-error-message").firstMatch
         XCTAssertGreaterThanOrEqual(message.frame.minY, app.buttons["Back"].frame.maxY, file: file, line: line)
-        XCTAssertLessThanOrEqual(frame.maxY, sidebar.frame.minY, file: file, line: line)
         XCTAssertLessThanOrEqual(frame.maxY, app.textFields["explorer-path"].frame.minY, file: file, line: line)
-        XCTAssertLessThanOrEqual(frame.maxY, app.outlines["folder-contents"].frame.minY, file: file, line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, contents.minY, file: file, line: line)
     }
 
     private func detailRows(in app: XCUIApplication) -> XCUIElementQuery {

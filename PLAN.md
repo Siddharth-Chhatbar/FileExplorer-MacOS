@@ -1,6 +1,6 @@
 # Native macOS file explorer plan
 
-Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, transfer progress and cancellation, rename, Trash, tabs, and search in that order.
+Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, transfer progress and cancellation, first-launch access setup, rename, Trash, tabs, search and search history, browse layouts, and Quick Look in that order.
 
 ## Landing order
 
@@ -12,10 +12,14 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | M2 Copy | M1 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `Tests/FileOperationsTests.swift`, `UITests/ExplorerUITests.swift` |
 | M3 Move | M2 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
 | M3a Transfer progress and cancellation | M3 | `App/FileOperations.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
-| M4 Rename | M3a | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
+| M3b First-launch filesystem access | M3a | `App/ExplorerApp.swift`, first-launch setup, Settings, UI tests |
+| M4 Rename | M3b | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
 | M5 Trash | M4 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
 | M6 Tabs | M5 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, session tests and UI tests |
 | M7 Search | M6 | `App/SearchReader.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `Tests/SearchReaderTests.swift`, UI tests |
+| M7a Search and location history | M7 | `App/BrowserSession.swift`, `App/ExplorerView.swift`, local history storage, Settings, unit and UI tests |
+| M8 Browse layouts | M7a | `App/DetailsTable.swift`, icon grid, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, UI tests |
+| M9 Quick Look | M8 | `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, Quick Look integration, UI tests |
 
 ## Architecture and interaction decisions
 
@@ -34,6 +38,7 @@ Follow the repository conventions in [AGENTS.md](AGENTS.md).
 | Back and Forward | Option+Left and Option+Right while browsing, or the mouse Back and Forward side buttons. Backspace also goes Back while the table has focus. |
 | Parent directory | Option+Up while browsing |
 | Activate one row | Return or double-click |
+| Preview the selected file | Space while browsing, once Quick Look ships |
 | Extend or toggle selection | Shift+Arrow or Shift-click for a range, Command-click to toggle, Command+A to select all |
 | Copy, cut, and paste | Command+C, Command+X, and Command+V as these commands ship |
 | Rename and Trash | F2 to rename, Command+Delete to move to Trash |
@@ -69,9 +74,9 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 
 ## M2. Copy
 
-- [x] Add file URL copy and paste. Accept Finder file URLs and copy selected files or folders into the active folder through one serial operation queue. Successful Copy updates the clipboard silently, and successful Paste appears in the file list on refresh. Give each failed or skipped item a named explanation in a dismissible strip below the toolbar that spans the sidebar and file list. Keep the file list usable while copying and while the strip is visible. When pasting into an item's current folder, publish a duplicate named `report - copy.txt`, `report - copy 2.txt`, and so on. Skip name collisions in another folder. Keep original items and existing destinations. Stage each copy in the destination directory and publish it under the final name only on success. Clean up only temporary items created by the operation. Keep filesystem work off the main actor and refresh the destination on completion.
+- [x] Add file URL copy and paste. Accept Finder file URLs and copy selected files or folders into the active folder through one serial operation queue. Successful Copy updates the clipboard silently, and successful Paste appears in the file list on refresh. Give each failed or skipped item a named explanation in a dismissible strip at the top of the detail pane, above the path bar. Keep the file list usable while copying and while the strip is visible. When pasting into an item's current folder, publish a duplicate named `report - copy.txt`, `report - copy 2.txt`, and so on. Skip name collisions in another folder. Keep original items and existing destinations. Stage each copy in the destination directory and publish it under the final name only on success. Clean up only temporary items created by the operation. Keep filesystem work off the main actor and refresh the destination on completion.
 - [x] Unit check. Copy a file and a nested folder into a temporary destination. Check contents and source preservation. Cover repeated same-folder copies, a destination symlink to the same folder, dotted folder and hidden file names, cross-folder collisions, a destination inside a selected source folder, and a missing source in a batch.
-- [x] Live check. Select two files in A, copy, and paste into B, where one of the names already exists with different bytes. Pass if Copy silently writes both file URLs to the pasteboard, the other file appears with matching contents, both originals remain, and the existing destination keeps its bytes. Verify that the error strip spans the window above the sidebar and file list and names only the skipped file with its reason. Verify keyboard navigation with the strip visible and after dismissal. Paste `report.txt` twice into its own folder. Pass if both duplicates appear with matching contents and the file list keeps its position without operation feedback. Copy a folder from Finder and paste it into B. Pass if its nested file appears without operation feedback.
+- [x] Live check. Select two files in A, copy, and paste into B, where one of the names already exists with different bytes. Pass if Copy silently writes both file URLs to the pasteboard, the other file appears with matching contents, both originals remain, and the existing destination keeps its bytes. Verify that the error strip spans the detail pane above the path and file list, leaves the sidebar clear, and names only the skipped file with its reason. Verify keyboard navigation with the strip visible and after dismissal. Paste `report.txt` twice into its own folder. Pass if both duplicates appear with matching contents and the file list keeps its position without operation feedback. Copy a folder from Finder and paste it into B. Pass if its nested file appears without operation feedback.
 - [x] Performance check. Time Paste through the visible error for a cross-folder name collision. Time keyboard navigation through the correct path and rows while a local 100 MB copy is active. Record when the published copy appears in the destination and verify its contents. Fail if the error or navigation response reaches 400 ms. Aim for less than 250 ms for the error strip.
 
 [M2 performance verification](M2-PERFORMANCE.md) records all 20 samples per scenario. Error feedback and navigation met their response limits. The 10,000-entry Back comparison passed against M1 at `752d697`. The 100 MB fixture copied byte-for-byte in every run.
@@ -87,11 +92,19 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 
 ## M3a. Transfer progress and cancellation
 
-- [ ] Show progress for the active Copy or Move in the full-width strip below the toolbar. Show it after 500 ms if the total size of the transfer exceeds 500 MB. Show it for any transfer still running after 2 seconds, including transfers with an unknown size. Use bytes transferred and total bytes when measurable. Use completed items for same-volume moves, and indeterminate progress when no useful total is available. Keep browsing and keyboard navigation usable. Clear progress on success and retain named errors in the error strip.
-- [ ] Put Cancel in the progress strip and apply it to the displayed transfer. Stop before the next item and let an in-progress copy stop during staging. Remove only staging created for the canceled item and preserve its source and any existing destination. If an item has crossed its atomic publish or move point, keep that completed item in place. An atomic same-volume move may finish before cancellation takes effect. Leave unstarted items at their sources. Keep unstarted cut items available for retry while their pasteboard generation is current. Refresh affected folders when cancellation settles.
-- [ ] Unit check. Cover the size and time thresholds, determinate and unknown totals, and cancellation during staging, between items, and at the atomic commit boundary. Assert that completed items stay complete, originals for unfinished items remain, and cancellation leaves other queued transfers alone.
-- [ ] Live check. Use generated files in temporary folders. Copy a file larger than 500 MB and cancel while the bar advances. Verify that the original remains intact and neither a partial file nor a staging item remains at the destination. Cancel a multi-item same-volume move after one item completes and verify the locations and pending cut state. Verify that a fast same-volume move finishes silently and that a slow transfer below the size threshold shows the strip.
-- [ ] Performance check. Time progress visibility from the point the transfer meets its display rule. Time Cancel through visible acknowledgment and record cleanup completion separately. Time keyboard navigation while the transfer is active. Apply the 400 ms response ceiling and record the 20 samples using the verification setup above.
+- [x] Show progress for the active Copy or Move in a strip spanning the detail pane above the path bar. Show it after 500 ms if the total size of the transfer exceeds 500 MB. Show it for any transfer still running after 2 seconds, including transfers with an unknown size. Use bytes transferred and total bytes when measurable. Use completed items for same-volume moves, and indeterminate progress when no useful total is available. Keep browsing and keyboard navigation usable. Clear progress on success and retain named errors in the error strip. Keep both strips inside the detail pane.
+- [x] Put Cancel in the progress strip and apply it to the displayed transfer. Stop before the next item and let an in-progress copy stop during staging. Remove only staging created for the canceled item and preserve its source and any existing destination. If an item has crossed its atomic publish or move point, keep that completed item in place. An atomic same-volume move may finish before cancellation takes effect. Leave unstarted items at their sources. Keep unstarted cut items available for retry while their pasteboard generation is current. Refresh affected folders when cancellation settles.
+- [x] Unit check. Cover the size and time thresholds, determinate and unknown totals, and cancellation during staging, between items, and at the atomic commit boundary. Assert that completed items stay complete, originals for unfinished items remain, and cancellation leaves other queued transfers alone.
+- [x] Live check. Use generated files in temporary folders. Copy a file larger than 500 MB and cancel while the bar advances. Verify that the original remains intact and neither a partial file nor a staging item remains at the destination. Cancel a multi-item same-volume move after one item completes and verify the locations and pending cut state. Verify that a fast same-volume move finishes silently and that a slow transfer below the size threshold shows the strip. Verify the progress and error strips span the detail pane above the path and rows and leave the sidebar clear.
+- [x] Performance check. Time progress visibility from the point the transfer meets its display rule. Time Cancel through visible acknowledgment and record cleanup completion separately. Time keyboard navigation while the transfer is active. Apply the 400 ms response ceiling and record the 20 samples using the verification setup above.
+
+[M3a performance verification](M3A-PERFORMANCE.md) records all 20 samples, the cleanup bounds, and the navigation comparison against M3. The live checks also confirmed that transfer progress and operation errors stay inside the detail pane.
+
+## M3b. First-launch filesystem access
+
+- [ ] On first launch, explain that Full Disk Access lets File Explorer browse locations protected by macOS privacy settings. Offer **Open System Settings** and **Continue Without Full Disk Access**. The user grants access in **System Settings → Privacy & Security → Full Disk Access**. The app's setup choice and macOS's permission grant are separate. Normal filesystem permissions still apply. [Apple's Full Disk Access guidance](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox#Request-full-disk-access-to-use-all-files-on-a-Mac)
+- [ ] Remember that setup was shown and keep the access instructions available in File Explorer Settings. Continue browsing accessible folders if the user skips setup or later revokes access. For a denied location, keep the current folder usable and explain the denial.
+- [ ] Live check. Use a fresh test preferences domain and generated temporary folders. Verify that setup appears once, the Settings action opens the expected pane, and skipping setup still allows browsing the fixture. Use a simulated access-denied result to verify recovery.
 
 ## M4. Rename
 
@@ -120,3 +133,21 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 - [ ] Unit check. Verify scope, hidden entries, package and symlink skipping, and case-insensitive matches. Assert that a superseded scan cannot publish late results.
 - [ ] Live check. Put `Report.txt` and a nested `report-draft.txt` under A, plus `report.txt` under B. Browse A, press Command+F, and type `report`. Pass if only the two A matches appear with their respective containing folders. While a large scan is running, replace the query with one that has a single known match and verify that only the new result remains. Press Escape and verify the ordinary A listing and history are restored. Check that a second tab retains its own search.
 - [ ] Performance check. In the 10,000-entry fixture, time the first result from the final query keystroke with a match among the first 100 entries enumerated. With a late match or no match, time the first visible response for the new query, such as searching status. Also time search focus, replacement queries, and Escape. Fail if any measured response reaches 400 ms.
+
+## M7a. Search and location history
+
+- [ ] Store recent submitted file-search queries and folder paths opened by submitting a location in the path bar. Keep both histories on this Mac across launches. Show recent queries in Search and recent locations in the path bar. Choosing an entry repeats the search or opens the folder.
+- [ ] Add **Clear History** in File Explorer Settings to remove both lists. Keep it separate from Back and Forward navigation.
+- [ ] Live check. Submit a mock file search and open a mock folder through the path bar. Relaunch and verify that both entries can be reused. Clear history, relaunch, and verify both lists stay empty.
+
+## M8. Browse layouts
+
+- [ ] Add a layout control with Details and Icon Grid. Keep Details as the default. In Icon Grid, show folders and files with their names and no detail columns. Offer Small, Medium, and Large icon sizes. Keep the current folder, sort order, and URL-based selection when switching layouts or sizes. Keep navigation, activation, and file operations available in both layouts.
+- [ ] Live check. Select multiple mock items in Details, switch to Large Icons, and verify the same items remain selected. Switch sizes, open a mock folder, and return to Details. Verify that the current folder and sort order carry across the change. Exercise pointer and keyboard selection in the grid.
+- [ ] Performance check. In the 10,000-entry mock fixture, time switching layouts and choosing icon sizes through the expected visible items. Apply the 400 ms response ceiling and record the 20 samples described in the verification setup.
+
+## M9. Quick Look
+
+- [ ] Open the selected file in macOS Quick Look when Space is pressed in a browsing view. Use the original file URL for search results. Keep Space available for text entry while editing the path or searching. Closing the preview returns keyboard focus to browsing and keeps the selection.
+- [ ] Live check. Preview a generated image and a generated PDF with Space in Details and Icon Grid. Close the preview and verify that the selected file stays selected and the next navigation key reaches the file list. Verify that Space still inserts a space in the path and search fields.
+- [ ] Performance check. Time Space through the preview opening for the same generated image and PDF fixtures. Apply the 400 ms response ceiling and record the 20 samples described in the verification setup.
