@@ -130,7 +130,7 @@ Each approval is for the captured source, destination folder, and existing file 
 
 - [x] Reproduce dragging the upper bar downward from a maximized or filled File Explorer window. Compare native full screen and windowed Fill. Verify the window frame restores and follows the drag consistently while the sidebar and file listing stay usable.
 
-The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill settled, mouse input in the top bar restored the 1800 × 1130 window to about 960 × 580 points, and the sidebar and folder rows stayed usable. Dragging before the Fill animation settled reproduced a full-size window that moved down before restoring. AppKit emitted the move and resize notifications during the transition. With native full screen active, the same drag kept the window in full screen. Exiting full screen restored the original frame. File Explorer uses the native window controls for both modes.
+The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill settled, mouse input in the top bar restored the 1800 × 1130 window to about 960 × 580 points, and the sidebar and folder rows stayed usable. Starting a drag before Fill settled once moved the window down while it retained the filled size. After Fill settled, a minimal SwiftUI control window also restored from 1800 × 1130 to 961 × 581 points through the same native drag. AppKit emitted the move and resize notifications during the transition. With native full screen active, the same drag kept the window in full screen. Exiting full screen restored the original frame. File Explorer uses the native window controls for both modes.
 
 ## M5. Trash
 
