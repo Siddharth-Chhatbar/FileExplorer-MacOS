@@ -146,7 +146,9 @@ The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill se
 - [x] Add a tab bar. Command+T opens a new tab at the active folder with independent history, sort, and selection. Command+W closes the active tab and closes the window when the last tab closes. Scope navigation and command routing to the active tab. Keep queued filesystem operations tied to the destination captured when invoked and refresh any affected open tabs.
 - [x] Unit check. Verify two sessions keep independent history and selection, and a background directory load cannot update a different tab. Close a tab during a load and verify its result is discarded.
 - [x] Live check. In tab 1, visit A then B and select a row. Open tab 2 and visit C. Change its sort. Switch to tab 1 and verify its selection in B. Go Back. Pass if tab 1 returns to A, tab 2 stays on C with its chosen sort, and Command+W closes only the active tab.
-- [ ] Performance check. Time opening, switching, and closing tabs through display of the correct active tab and its content. Fail if any response reaches 400 ms. Aim for less than 100 ms when switching between loaded tabs.
+- [x] Performance check. Time opening, switching, and closing tabs through display of the correct active tab and its content. Fail if any response reaches 400 ms. Aim for less than 100 ms when switching between loaded tabs.
+
+[M6 performance verification](M6-PERFORMANCE.md) records 20 runs for each tab interaction. Every response met the 400 ms ceiling. Both loaded-tab switches exceeded the 100 ms target.
 
 ## M7. Search
 
