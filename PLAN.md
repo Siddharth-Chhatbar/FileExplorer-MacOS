@@ -164,9 +164,9 @@ The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill se
 
 ## M7a. Search and location history
 
-- [ ] Store recent submitted file-search queries and folder paths opened by submitting a location in the path bar. Keep both histories on this Mac across launches. Show recent queries in Search and recent locations in the path bar. Choosing an entry repeats the search or opens the folder.
-- [ ] Add **Clear History** in File Explorer Settings to remove both lists. Keep it separate from Back and Forward navigation.
-- [ ] Live check. Submit a mock file search and open a mock folder through the path bar. Relaunch and verify that both entries can be reused. Clear history, relaunch, and verify both lists stay empty.
+- [x] Store recent submitted file-search queries and folder paths opened by submitting a location in the path bar. Keep both histories on this Mac across launches. Show recent queries in Search and recent locations in the path bar. Choosing an entry repeats the search or opens the folder.
+- [x] Add **Clear History** in File Explorer Settings to remove both lists. Keep it separate from Back and Forward navigation.
+- [x] Live check. Submit a mock file search and open a mock folder through the path bar. Relaunch and verify that both entries can be reused. Clear history, relaunch, and verify both lists stay empty.
 
 ## M7b. Editable breadcrumbs and browser chrome
 

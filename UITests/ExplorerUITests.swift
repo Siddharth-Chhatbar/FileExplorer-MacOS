@@ -3,6 +3,71 @@ import XCTest
 
 @MainActor
 final class ExplorerUITests: XCTestCase {
+    func testRecentSearchesAndLocationsCanBeReusedAfterRelaunchAndClearedInSettings() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "B")
+            let path = app.textFields["explorer-path"]
+            let search = app.textFields["explorer-search"]
+            let recentLocations = app.descendants(matching: .any)["recent-locations"].firstMatch
+            let recentSearches = app.descendants(matching: .any)["recent-searches"].firstMatch
+
+            assertPath(root, in: path)
+            submit(folder, in: app)
+            XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
+            app.typeKey("f", modifierFlags: .command)
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            app.typeText("spaces")
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
+
+            app.terminate()
+            app.launch()
+            assertPath(root, in: path)
+            recentLocations.click()
+            let savedLocation = recentLocations.menuItems.firstMatch
+            XCTAssertTrue(savedLocation.waitForExistence(timeout: 5))
+            XCTAssertTrue(savedLocation.isEnabled)
+            savedLocation.click()
+            XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
+            assertPath(folder, in: path)
+
+            app.typeKey("f", modifierFlags: .command)
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            recentSearches.click()
+            let savedSearch = recentSearches.menuItems.firstMatch
+            XCTAssertTrue(savedSearch.waitForExistence(timeout: 5))
+            XCTAssertTrue(savedSearch.isEnabled)
+            savedSearch.click()
+            assertText("spaces", in: search)
+            XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
+
+            app.typeKey(",", modifierFlags: .command)
+            let clear = app.buttons["clear-history"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 5))
+            clear.click()
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+            let back = app.buttons["Back"]
+            XCTAssertTrue(back.isEnabled)
+            back.click()
+            assertPath(root, in: path)
+
+            app.terminate()
+            app.launch()
+            assertPath(root, in: path)
+            recentLocations.click()
+            XCTAssertTrue(savedLocation.waitForExistence(timeout: 5))
+            XCTAssertFalse(savedLocation.isEnabled)
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeKey("f", modifierFlags: .command)
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            recentSearches.click()
+            XCTAssertTrue(savedSearch.waitForExistence(timeout: 5))
+            XCTAssertFalse(savedSearch.isEnabled)
+            app.typeKey(.escape, modifierFlags: [])
+        }
+    }
+
     func testFirstLaunchCanSkipAccessSetupAndFindItInSettingsAfterRelaunch() throws {
         try withExplorer(accessSetupAcknowledged: false) { app, root in
             let skip = app.buttons["continue-without-full-disk-access"]

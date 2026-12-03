@@ -6,12 +6,13 @@ struct ExplorerApp: App {
     @AppStorage("hasAcknowledgedAccessSetup", store: ExplorerApp.preferences)
     private var hasAcknowledgedAccessSetup = false
     @State private var hasOfferedAccessSetup = false
+    @State private var recentHistory = RecentHistory(preferences: ExplorerApp.preferences)
 
-    private static var preferences: UserDefaults {
+    private static let preferences: UserDefaults = {
         guard let suite = ProcessInfo.processInfo.environment["FILE_EXPLORER_PREFERENCES_SUITE"],
               let preferences = UserDefaults(suiteName: suite) else { return .standard }
         return preferences
-    }
+    }()
 
     init() {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -19,7 +20,7 @@ struct ExplorerApp: App {
 
     var body: some Scene {
         WindowGroup("File Explorer", id: "browser") {
-            ExplorerWindow(requestAccessSetup: requestAccessSetup) {
+            ExplorerWindow(recentHistory: recentHistory, requestAccessSetup: requestAccessSetup) {
                 hasAcknowledgedAccessSetup = true
             }
         }
@@ -30,7 +31,18 @@ struct ExplorerApp: App {
         }
 
         Settings {
-            FilesystemAccessView()
+            VStack(alignment: .leading, spacing: 16) {
+                FilesystemAccessView()
+                Divider()
+                HStack {
+                    Text("Recent Searches and Locations")
+                    Spacer()
+                    Button("Clear History") { recentHistory.clear() }
+                        .accessibilityIdentifier("clear-history")
+                }
+            }
+            .frame(width: 460)
+            .padding(24)
         }
         .restorationBehavior(.disabled)
     }
@@ -43,13 +55,14 @@ struct ExplorerApp: App {
 }
 
 private struct ExplorerWindow: View {
+    let recentHistory: RecentHistory
     let requestAccessSetup: () -> Bool
     let acknowledgeAccessSetup: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var presentsAccessSetup = false
 
     var body: some View {
-        ExplorerView(closeWindow: { dismiss() })
+        ExplorerView(recentHistory: recentHistory, closeWindow: { dismiss() })
             .frame(minWidth: 720, minHeight: 360)
             .onAppear {
                 if requestAccessSetup() { presentsAccessSetup = true }
@@ -59,6 +72,8 @@ private struct ExplorerWindow: View {
                     acknowledgeAccessSetup()
                     presentsAccessSetup = false
                 }
+                .frame(width: 460)
+                .padding(24)
                 .interactiveDismissDisabled()
             }
     }
@@ -96,8 +111,6 @@ private struct FilesystemAccessView: View {
             .padding(.top, 4)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 460)
-        .padding(24)
     }
 
     private func openSystemSettings() {

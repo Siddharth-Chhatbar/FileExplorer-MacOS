@@ -14,9 +14,10 @@ struct ExplorerView: View {
         let url: URL
     }
 
+    let recentHistory: RecentHistory
     let closeWindow: () -> Void
 
-    @State private var tabs = BrowserTabs()
+    @State private var tabs: BrowserTabs
     @State private var tabActivation = UUID()
     @State private var pathDraft: String?
     @FocusState private var focus: Control?
@@ -32,6 +33,12 @@ struct ExplorerView: View {
         environment["FILE_EXPLORER_INITIAL_DIRECTORY"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? home
+    }
+
+    init(recentHistory: RecentHistory, closeWindow: @escaping () -> Void) {
+        self.recentHistory = recentHistory
+        self.closeWindow = closeWindow
+        _tabs = State(initialValue: BrowserTabs { BrowserSession(recentHistory: recentHistory) })
     }
 
     var body: some View {
@@ -213,18 +220,24 @@ struct ExplorerView: View {
     private var pathBar: some View {
         let session = self.session
         return VStack(alignment: .leading, spacing: 6) {
-            TextField("Path", text: Binding(get: { displayedPath }, set: {
-                if session === self.session { pathDraft = $0 }
-            }))
-                .accessibilityIdentifier("explorer-path")
-                .textFieldStyle(.roundedBorder)
-                .focused($focus, equals: .path)
-                .onSubmit {
-                    if session === self.session { follow(session.visit(path: displayedPath)) }
+            HStack(spacing: 8) {
+                TextField("Path", text: Binding(get: { displayedPath }, set: {
+                    if session === self.session { pathDraft = $0 }
+                }))
+                    .accessibilityIdentifier("explorer-path")
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focus, equals: .path)
+                    .onSubmit {
+                        if session === self.session { follow(session.visit(path: displayedPath)) }
+                    }
+                    .onExitCommand {
+                        if session === self.session { restorePath() }
+                    }
+                recentMenu("Recent Locations", entries: recentHistory.locations, emptyTitle: "No recent locations", identifier: "recent-locations") { path in
+                    guard session === self.session else { return }
+                    follow(session.visit(path: path))
                 }
-                .onExitCommand {
-                    if session === self.session { restorePath() }
-                }
+            }
             if let error = session.error {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Label(error.description, systemImage: "exclamationmark.circle")
@@ -256,12 +269,13 @@ struct ExplorerView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focus, equals: .search(session.id))
                 .onSubmit {
-                    guard session === self.session else { return }
-                    session.submitSearch()
-                    focus = detailsFocus
+                    submitSearch(in: session)
                 }
                 .onExitCommand {
                     if session === self.session { perform(.clearSearch) }
+                }
+                recentMenu("Recent Searches", entries: recentHistory.searches, emptyTitle: "No recent searches", identifier: "recent-searches") { query in
+                    submitSearch(in: session, repeating: query)
                 }
                 Button { perform(.clearSearch) } label: {
                     Label(ExplorerAction.clearSearch.title, systemImage: ExplorerAction.clearSearch.icon)
@@ -300,6 +314,34 @@ struct ExplorerView: View {
         .padding(.vertical, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-bar")
+    }
+
+    private func recentMenu(
+        _ title: LocalizedStringKey, entries: [String], emptyTitle: LocalizedStringKey,
+        identifier: String, select: @escaping (String) -> Void
+    ) -> some View {
+        Menu {
+            if entries.isEmpty {
+                Button(emptyTitle) {}.disabled(true)
+            }
+            ForEach(entries, id: \.self) { entry in
+                Button { select(entry) } label: { Text(verbatim: entry) }
+            }
+        } label: {
+            Label(title, systemImage: "clock.arrow.circlepath")
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func submitSearch(in session: BrowserSession, repeating query: String? = nil) {
+        guard session === self.session else { return }
+        session.submitSearch(repeating: query)
+        focus = detailsFocus
     }
 
     private var sidebar: some View {

@@ -5,6 +5,92 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func onlySubmittedQueriesAndSuccessfullyOpenedTypedPathsPersist() async throws {
+        try await withFixture { root in
+            let suite = "local.fileexplorer.tests.\(UUID().uuidString)"
+            let preferences = try #require(UserDefaults(suiteName: suite))
+            defer { preferences.removePersistentDomain(forName: suite) }
+            let history = RecentHistory(preferences: preferences)
+            let session = BrowserSession(recentHistory: history)
+            defer { session.cancelReads() }
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            try Data().write(to: a.appending(path: "report.txt"))
+
+            await session.visit(root).value
+            await session.visit(c).value
+            await session.visit(path: a.path)?.value
+            await session.visit(path: b.path)?.value
+            await session.visit(path: a.path)?.value
+            await session.visit(path: root.appending(path: "Missing").path)?.value
+            #expect(session.error != nil)
+            #expect(history.locations == [a.path, b.path])
+
+            session.beginSearch()
+            session.submitSearch()
+            await session.updateSearch("rep")?.value
+            #expect(history.searches.isEmpty)
+            await session.updateSearch("report")?.value
+            session.submitSearch()
+            #expect(session.selectedEntry?.name == "report.txt")
+            await session.updateSearch("no matches")?.value
+            session.submitSearch()
+            session.endSearch()
+            session.beginSearch()
+            session.submitSearch(repeating: "report")
+            #expect(session.search?.query == "report")
+
+            let reloaded = RecentHistory(preferences: try #require(UserDefaults(suiteName: suite)))
+            #expect(reloaded.locations == [a.path, b.path])
+            #expect(reloaded.searches == ["report", "no matches"])
+
+            history.clear()
+            #expect(history.locations.isEmpty)
+            #expect(history.searches.isEmpty)
+            #expect(session.search?.query == "report")
+            await session.back()?.value
+            #expect(session.directory == b)
+            await session.forward()?.value
+            #expect(session.directory == a)
+            let cleared = RecentHistory(preferences: try #require(UserDefaults(suiteName: suite)))
+            #expect(cleared.locations.isEmpty)
+            #expect(cleared.searches.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aPendingTypedLocationStaysOutOfHistoryAfterClearOrCancellation(cancel: Bool) async throws {
+        try await withFixture { root in
+            let suite = "local.fileexplorer.tests.\(UUID().uuidString)"
+            let preferences = try #require(UserDefaults(suiteName: suite))
+            defer { preferences.removePersistentDomain(forName: suite) }
+            let history = RecentHistory(preferences: preferences)
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let entries = try await DirectoryReader.read(a)
+            let gate = DirectoryReadGate()
+            let session = BrowserSession(readDirectory: { url in
+                if url == a { return await gate.hold(entries) }
+                return try await DirectoryReader.read(url)
+            }, recentHistory: history)
+            defer { session.cancelReads() }
+            await session.visit(root).value
+
+            let request = try #require(session.visit(path: a.path))
+            await gate.waitForRead()
+            if cancel {
+                session.cancelNavigation()
+            } else {
+                history.clear()
+            }
+            await gate.release()
+            await request.value
+
+            #expect(session.directory == (cancel ? root : a))
+            #expect(history.locations.isEmpty)
+        }
+    }
+
     @Test func aReplacementSearchRejectsLateResultsAndEscapeRestoresTheDirectorySelectionAndHistory() async throws {
         try await withFixture { root in
             let a = root.appending(path: "A", directoryHint: .isDirectory)

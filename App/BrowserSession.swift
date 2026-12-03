@@ -222,6 +222,7 @@ final class BrowserSession: Identifiable {
 
     private let readDirectory: ReadDirectory
     private let scanSearch: ScanSearch
+    private let recentHistory: RecentHistory?
     private var history: [URL] = []
     private var cursor = 0
     @ObservationIgnored private var load: NavigationLoad?
@@ -281,10 +282,12 @@ final class BrowserSession: Identifiable {
 
     init(
         readDirectory: @escaping ReadDirectory = DirectoryReader.read,
-        scanSearch: @escaping ScanSearch = SearchReader.scan
+        scanSearch: @escaping ScanSearch = SearchReader.scan,
+        recentHistory: RecentHistory? = nil
     ) {
         self.scanSearch = scanSearch
         self.readDirectory = readDirectory
+        self.recentHistory = recentHistory
     }
 
     func beginSearch() {
@@ -300,9 +303,16 @@ final class BrowserSession: Identifiable {
         return startSearch(query, restoring: [])
     }
 
-    func submitSearch() {
-        guard let search, searchSelection.isEmpty, let first = search.rows.first else { return }
-        selection = [first.url]
+    func submitSearch(repeating query: String? = nil) {
+        if let query, search != nil {
+            cancelRename()
+            _ = startSearch(query, restoring: [])
+        }
+        guard let search else { return }
+        recentHistory?.recordSearch(search.query)
+        if searchSelection.isEmpty, let first = search.rows.first {
+            selection = [first.url]
+        }
     }
 
     func endSearch() {
@@ -361,7 +371,8 @@ final class BrowserSession: Identifiable {
             error = .message("Enter an absolute path or a path starting with ~.")
             return nil
         }
-        return visit(URL(fileURLWithPath: expanded, isDirectory: true))
+        let directory = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+        return navigate(to: .visit(directory), historyGeneration: recentHistory?.clearGeneration)
     }
 
     @discardableResult
@@ -617,7 +628,7 @@ final class BrowserSession: Identifiable {
         }
     }
 
-    private func navigate(to destination: Destination) -> Task<Void, Never> {
+    private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
         Self.openSessions.add(self)
         cancelNavigation()
         endSearch()
@@ -639,6 +650,9 @@ final class BrowserSession: Identifiable {
                         continue
                     }
                     completeNavigation(to: destination, url: url, rows: sorted, sortedBy: requestedSort)
+                    if let historyGeneration {
+                        recentHistory?.recordLocation(url, after: historyGeneration)
+                    }
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.load = nil
