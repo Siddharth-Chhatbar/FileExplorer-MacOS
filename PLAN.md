@@ -137,7 +137,9 @@ The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill se
 - [x] Route Command+Delete and the Move to Trash menu item through `FileManager.trashItem`. Report failures per item and keep failed items visible. Clear only selections for items that left the directory. Verify a symlink moves as an entry, with its target left in place.
 - [x] Unit check. Cover mixed success, missing input, and unavailable Trash using an injected failure at the filesystem boundary. Assert that a failed item stays in the snapshot and is still actionable after refresh.
 - [x] Live check. Create two uniquely named disposable files, multi-select them, and invoke Command+Delete. Pass if both disappear from the current folder and appear in the system Trash with their contents. Use Finder's Put Back and refresh the app to verify recovery. With the path field focused, press plain Delete and verify it edits text without changing the fixture.
-- [ ] Performance check. Time a 100-file Trash request through its first operation status. Fail if the response reaches 400 ms. Aim for less than 250 ms.
+- [x] Performance check. Time a 100-file Trash request through its first operation status. Fail if the response reaches 400 ms. Aim for less than 250 ms.
+
+[M5 performance verification](M5-PERFORMANCE.md) records the 20 runs and the Finder Put Back result. The slowest visible status was 120.0 ms.
 
 ## M6. Tabs
 
