@@ -5,6 +5,15 @@ enum EntryColumn: Sendable {
     case name, modified, kind, size
 }
 
+enum BrowseLayout: Hashable {
+    enum IconSize: CaseIterable {
+        case small, medium, large
+    }
+
+    case details
+    case icons(IconSize)
+}
+
 struct EntrySort: SortComparator, Sendable {
     var column: EntryColumn = .name
     var order: SortOrder = .forward
@@ -234,6 +243,7 @@ final class BrowserSession: Identifiable {
     private(set) var search: Search?
     private(set) var error: NavigationError?
     private(set) var sort = EntrySort()
+    var browseLayout: BrowseLayout = .details
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
     private(set) var renameDraft: RenameDraft?
@@ -260,6 +270,7 @@ final class BrowserSession: Identifiable {
     }
     var directory: URL? { snapshot?.directory }
     var rows: [FileEntry] { search?.rows ?? snapshot?.rows ?? [] }
+    var visibleLayout: BrowseLayout { search == nil ? browseLayout : .details }
     var canGoBack: Bool { cursor > 0 }
     var canGoForward: Bool { cursor + 1 < history.count }
     var parent: URL? {

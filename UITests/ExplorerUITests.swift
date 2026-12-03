@@ -207,6 +207,116 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testBrowseLayoutsPreserveSelectionSortAndKeyboardActionsAndRestoreGridAfterSearch() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "C")
+            let nested = folder.appending(path: "Nested")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            try Data().write(to: nested.appending(path: "A.txt"))
+            try Data().write(to: nested.appending(path: "Z.txt"))
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+
+            let layoutMenu = app.descendants(matching: .any)["browse-layout"].firstMatch
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let details = app.outlines["folder-contents"]
+            @MainActor func chooseLayout(_ title: String) {
+                layoutMenu.click()
+                layoutMenu.menuItems[title].click()
+            }
+            @MainActor func icon(_ name: String) -> XCUIElement {
+                grid.descendants(matching: .any)[name].firstMatch
+            }
+            @MainActor func clickIcon(_ name: String) {
+                icon(name).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            }
+            @MainActor func selectedIcons() -> Set<String> {
+                Set((files + ["Nested", "Renamed.txt"]).filter { name in
+                    let tile = icon(name)
+                    return tile.exists && (tile.isSelected || tile.value as? String == "Selected")
+                })
+            }
+
+            XCTAssertTrue(details.exists)
+            XCTAssertFalse(grid.exists)
+            nameHeader(in: app).click()
+            XCTAssertEqual(names(in: app), ["Nested"] + Array(files.reversed()))
+            nameCell("4.txt", in: app).click()
+            XCUIElement.perform(withKeyModifiers: .command) { nameCell("2.txt", in: app).click() }
+            XCTAssertEqual(selectedNames(in: app), ["4.txt", "2.txt"])
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeText(folder.path + "/draft")
+            chooseLayout("Large Icons")
+            XCTAssertTrue(icon("Nested").waitForExistence(timeout: 5))
+            XCTAssertFalse(details.exists)
+            XCTAssertEqual(selectedIcons(), ["4.txt", "2.txt"])
+            assertPathDraft(folder.path + "/draft", in: app)
+            app.typeKey(.leftArrow, modifierFlags: [])
+            app.typeText("X")
+            assertPathDraft(folder.path + "/drafXt", in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            assertCommittedPath(folder, in: app)
+            chooseLayout("Medium Icons")
+            XCTAssertEqual(selectedIcons(), ["4.txt", "2.txt"])
+            app.typeKey(.rightArrow, modifierFlags: [])
+            XCTAssertEqual(selectedIcons(), ["3.txt"])
+            chooseLayout("Small Icons")
+            XCTAssertEqual(selectedIcons(), ["3.txt"])
+
+            clickIcon("4.txt")
+            XCUIElement.perform(withKeyModifiers: .command) { clickIcon("2.txt") }
+            XCTAssertEqual(selectedIcons(), ["4.txt", "2.txt"])
+            XCUIElement.perform(withKeyModifiers: .command) { clickIcon("2.txt") }
+            XCTAssertEqual(selectedIcons(), ["4.txt"])
+            XCUIElement.perform(withKeyModifiers: .shift) { clickIcon("2.txt") }
+            XCTAssertEqual(selectedIcons(), ["4.txt", "3.txt", "2.txt"])
+            app.typeKey(.leftArrow, modifierFlags: .shift)
+            XCTAssertEqual(selectedIcons(), ["4.txt", "3.txt"])
+            app.typeKey("a", modifierFlags: .command)
+            XCTAssertEqual(selectedIcons(), Set(files + ["Nested"]))
+
+            clickIcon("3.txt")
+            app.typeKey(.F2, modifierFlags: [])
+            let rename = app.textFields["rename-editor"]
+            XCTAssertTrue(rename.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.textFields.matching(identifier: "rename-editor").count, 1)
+            app.typeText("Renamed")
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(icon("Renamed.txt").waitForExistence(timeout: 5))
+            XCTAssertEqual(selectedIcons(), ["Renamed.txt"])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "Renamed.txt").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: "3.txt").path))
+
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("Renamed")
+            let result = row("Renamed.txt", in: app)
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            assertText(folder.path, in: result.staticTexts["search-containing-folder"])
+            XCTAssertFalse(grid.exists)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(icon("Renamed.txt").waitForExistence(timeout: 5))
+            XCTAssertEqual(selectedIcons(), ["Renamed.txt"])
+
+            clickIcon("Nested")
+            app.typeKey(.return, modifierFlags: [])
+            assertCommittedPath(nested, in: app)
+            XCTAssertTrue(icon("Z.txt").waitForExistence(timeout: 5))
+            app.typeKey(.delete, modifierFlags: [])
+            assertCommittedPath(folder, in: app)
+            icon("Nested").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleClick()
+            assertCommittedPath(nested, in: app)
+
+            chooseLayout("Details")
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+            XCTAssertFalse(grid.exists)
+            assertCommittedPath(nested, in: app)
+            XCTAssertEqual(names(in: app), ["Z.txt", "A.txt"])
+            app.typeKey(.downArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), ["A.txt"])
+        }
+    }
+
     func testDoubleClickOpensTheClickedFolder() throws {
         try withExplorer { app, root in
             assertCommittedPath(root, in: app)

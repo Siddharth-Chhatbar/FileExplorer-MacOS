@@ -4,13 +4,14 @@ import SwiftUI
 struct DetailsTable: View {
     @Bindable var session: BrowserSession
     let pendingCut: Set<URL>
+    let isVisible: Bool
     let activate: (FileEntry) -> Void
 
     var body: some View {
         ScrollViewReader { scroll in
             table
                 .onChange(of: session.renameDraft?.source) { _, source in
-                    if let source { scroll.scrollTo(source) }
+                    if isVisible, let source { scroll.scrollTo(source) }
                 }
         }
     }
@@ -62,9 +63,9 @@ struct DetailsTable: View {
 
     @ViewBuilder
     private func nameCell(for entry: FileEntry) -> some View {
-        if let draft = session.renameDraft, draft.source == entry.url {
+        if isVisible, let draft = session.renameDraft, draft.source == entry.url {
             HStack(spacing: 5) {
-                icon(for: entry)
+                FileEntryIcon(entry: entry)
                     .accessibilityHidden(true)
                 RenameField(draft: draft, submit: { session.submitRename(draft) }, cancel: session.cancelRename)
                     .id(ObjectIdentifier(draft))
@@ -74,17 +75,12 @@ struct DetailsTable: View {
             Label {
                 Text(entry.name)
             } icon: {
-                icon(for: entry)
+                FileEntryIcon(entry: entry)
             }
             .opacity(opacity(for: entry))
             .accessibilityValue(pendingCut.contains(entry.url) ? "Pending move" : "")
             .accessibilityIdentifier(entry.name)
         }
-    }
-
-    private func icon(for entry: FileEntry) -> some View {
-        Image(systemName: entry.isFolder ? "folder.fill" : "doc")
-            .foregroundStyle(entry.isFolder ? Color.accentColor : Color.secondary)
     }
 
     private func opacity(for entry: FileEntry) -> Double {
@@ -105,7 +101,16 @@ struct DetailsTable: View {
     }
 }
 
-private struct RenameField: NSViewRepresentable {
+struct FileEntryIcon: View {
+    let entry: FileEntry
+
+    var body: some View {
+        Image(systemName: entry.isFolder ? "folder.fill" : "doc")
+            .foregroundStyle(entry.isFolder ? Color.accentColor : Color.secondary)
+    }
+}
+
+struct RenameField: NSViewRepresentable {
     let draft: BrowserSession.RenameDraft
     let submit: () -> Void
     let cancel: () -> Void

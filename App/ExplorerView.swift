@@ -20,6 +20,8 @@ struct ExplorerView: View {
     @State private var tabActivation = UUID()
     @State private var pathDraft: String?
     @State private var pathFocusRequest = UUID()
+    @State private var gridFocusRequest: UUID?
+    @State private var gridIsFocused = false
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -29,6 +31,7 @@ struct ExplorerView: View {
     private var session: BrowserSession { tabs.active }
     private var searchFocus: Control { .search(session.id) }
     private var detailsFocus: Control { .details(session.id) }
+    private var browserIsFocused: Bool { session.visibleLayout == .details ? focus == detailsFocus : gridIsFocused }
     private var initialDirectory: URL {
         environment["FILE_EXPLORER_INITIAL_DIRECTORY"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
@@ -57,30 +60,27 @@ struct ExplorerView: View {
                     searchFeedback(search)
                     Divider()
                 }
-                DetailsTable(session: session, pendingCut: clipboard.pendingURLs) { entry in
-                    if session === self.session { activate(entry) }
+                folderContents(for: session)
+            }
+            .alert(
+                "Change file extension?",
+                isPresented: Binding(get: { session.renameDraft?.extensionChange != nil }, set: { _ in }),
+                presenting: session.renameDraft?.extensionChange
+            ) { change in
+                Button("Cancel", role: .cancel) { session.cancelExtensionChange(change) }
+                Button("OK") { session.confirmExtensionChange(change) }
+            } message: { change in
+                Text("Renaming this file to “\(change.name)” may change which apps can open it.")
+            }
+            .background {
+                CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
+                    session.resolveCopyReplacement(request, replace: replace)
+                    if session === self.session, !isEditingText, session.renameDraft == nil { focusBrowser() }
                 }
-                .focused($focus, equals: .details(session.id))
             }
         }
         .toolbar(removing: .title)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
-        .alert(
-            "Change file extension?",
-            isPresented: Binding(get: { session.renameDraft?.extensionChange != nil }, set: { _ in }),
-            presenting: session.renameDraft?.extensionChange
-        ) { change in
-            Button("Cancel", role: .cancel) { session.cancelExtensionChange(change) }
-            Button("OK") { session.confirmExtensionChange(change) }
-        } message: { change in
-            Text("Renaming this file to “\(change.name)” may change which apps can open it.")
-        }
-        .background {
-            CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
-                session.resolveCopyReplacement(request, replace: replace)
-                if session === self.session, !isEditingText, session.renameDraft == nil { focus = detailsFocus }
-            }
-        }
         .background(BrowserInputAliases { action, eventType in
             if ExplorerAction.tabActions.contains(action) || action == .editPath {
                 performMenuAction(action)
@@ -98,7 +98,7 @@ struct ExplorerView: View {
                 return true
             }
             if eventType == .keyDown {
-                guard !isEditingText, action != .back || focus == detailsFocus else { return false }
+                guard !isEditingText, action != .back || browserIsFocused else { return false }
                 if (action == .rename || action == .trash || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
@@ -115,7 +115,7 @@ struct ExplorerView: View {
             if focus == detailsFocus || focus == searchFocus { pathDraft = nil }
         }
         .onChange(of: session.renameDraft?.source) { previous, current in
-            if session === self.session, previous != nil, current == nil, !isEditingText { focus = detailsFocus }
+            if session === self.session, previous != nil, current == nil, !isEditingText { focusBrowser() }
         }
         .onChange(of: session.selection) { _, selection in
             if session === self.session, let draft = session.renameDraft, selection != [draft.source] {
@@ -123,6 +123,43 @@ struct ExplorerView: View {
             }
         }
         .onDisappear { tabs.closeAll() }
+    }
+
+    private func folderContents(for session: BrowserSession) -> some View {
+        let layout = session.visibleLayout
+        let showDetails = layout == .details
+        let pendingCut = clipboard.pendingURLs
+        return ZStack {
+            DetailsTable(session: session, pendingCut: pendingCut, isVisible: showDetails) { entry in
+                if session === self.session { activate(entry) }
+            }
+            .focused($focus, equals: .details(session.id))
+            .opacity(showDetails ? 1 : 0)
+            .disabled(!showDetails)
+            .allowsHitTesting(showDetails)
+            .accessibilityHidden(!showDetails)
+
+            if case let .icons(size) = layout {
+                IconGrid(
+                    session: session, size: size, pendingCut: pendingCut, focusRequest: gridFocusRequest,
+                    mayTakeFocus: {
+                        session === self.session && session.visibleLayout != .details && !isEditingText && session.renameDraft == nil
+                    },
+                    focusChanged: { focused in
+                        if session === self.session { gridIsFocused = focused }
+                    },
+                    takeFocus: {
+                        guard session === self.session else { return }
+                        session.cancelRename()
+                        focusBrowser()
+                    },
+                    activate: {
+                        if session === self.session { perform(.open) }
+                    }
+                )
+                .id(session.id)
+            }
+        }
     }
 
     private var browserControls: some View {
@@ -242,11 +279,46 @@ struct ExplorerView: View {
             chromeButton(.rename)
             chromeButton(.trash)
             Spacer(minLength: 0)
+            layoutMenu
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-actions")
+    }
+
+    private var layoutMenu: some View {
+        Menu {
+            Picker("View", selection: Binding(get: { session.visibleLayout }, set: setLayout)) {
+                Text("Details")
+                    .tag(BrowseLayout.details)
+                    .accessibilityIdentifier("layout-details")
+                Text("Small Icons")
+                    .tag(BrowseLayout.icons(.small))
+                    .accessibilityIdentifier("layout-small")
+                Text("Medium Icons")
+                    .tag(BrowseLayout.icons(.medium))
+                    .accessibilityIdentifier("layout-medium")
+                Text("Large Icons")
+                    .tag(BrowseLayout.icons(.large))
+                    .accessibilityIdentifier("layout-large")
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("View", systemImage: session.visibleLayout == .details ? "list.bullet" : "square.grid.2x2")
+        }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .fixedSize()
+        .help("View")
+        .accessibilityIdentifier("browse-layout")
+        .disabled(session.search != nil || session.renameDraft != nil)
+    }
+
+    private func setLayout(_ layout: BrowseLayout) {
+        guard session.search == nil, session.renameDraft == nil else { return }
+        session.browseLayout = layout
+        if !isEditingText { focusBrowser() }
     }
 
     private var addressBar: some View {
@@ -382,7 +454,7 @@ struct ExplorerView: View {
     private func submitSearch(in session: BrowserSession, repeating query: String? = nil) {
         guard session === self.session else { return }
         session.submitSearch(repeating: query)
-        focus = detailsFocus
+        focusBrowser()
     }
 
     private var sidebar: some View {
@@ -419,7 +491,7 @@ struct ExplorerView: View {
                 .accessibilityIdentifier("transfer-progress")
             Button("Cancel") {
                 session.cancelTransfer(transfer.jobID)
-                if !isEditingText, session.renameDraft == nil { focus = detailsFocus }
+                if !isEditingText, session.renameDraft == nil { focusBrowser() }
             }
             .disabled(transfer.isCanceling)
             .accessibilityIdentifier("cancel-transfer")
@@ -497,7 +569,7 @@ struct ExplorerView: View {
 
             Button {
                 session.dismissOperationFailures()
-                if !isEditingText, session.renameDraft == nil { focus = detailsFocus }
+                if !isEditingText, session.renameDraft == nil { focusBrowser() }
             } label: {
                 Image(systemName: "xmark")
                     .frame(width: 20, height: 20)
@@ -601,7 +673,7 @@ struct ExplorerView: View {
             return ExplorerAction.tabActions.union(editingActions)
         }
         return Set(ExplorerAction.allCases.filter { action in
-            available(action) && (action != .open || focus == detailsFocus)
+            available(action) && (action != .open || browserIsFocused)
         })
     }
 
@@ -644,21 +716,24 @@ struct ExplorerView: View {
             if let parent = session.parent { follow(session.visit(parent)) }
         case .editPath:
             session.cancelRename()
+            gridFocusRequest = nil
             focus = nil
             if pathDraft == nil { pathDraft = session.directory?.path ?? "" }
             pathFocusRequest = UUID()
         case .find:
             guard available(.find) else { return }
+            gridFocusRequest = nil
             pathDraft = nil
             session.beginSearch()
             focus = searchFocus
         case .clearSearch:
             session.endSearch()
-            focus = detailsFocus
+            focusBrowser()
         case .open:
             if let entry = session.selectedEntry { activate(entry) }
         case .rename:
             guard available(.rename) else { return }
+            gridFocusRequest = nil
             pathDraft = nil
             focus = nil
             session.beginRename()
@@ -692,7 +767,7 @@ struct ExplorerView: View {
         if previous.renameDraft?.isSubmitting == false { previous.cancelRename() }
         tabActivation = UUID()
         pathDraft = nil
-        focus = detailsFocus
+        focusBrowser()
     }
 
     private func activate(_ entry: FileEntry) {
@@ -706,8 +781,19 @@ struct ExplorerView: View {
 
     private func restorePath() {
         session.cancelNavigation()
+        focusBrowser()
+    }
+
+    private func focusBrowser() {
         pathDraft = nil
-        focus = detailsFocus
+        if session.visibleLayout == .details {
+            gridFocusRequest = nil
+            gridIsFocused = false
+            focus = detailsFocus
+        } else {
+            focus = nil
+            gridFocusRequest = UUID()
+        }
     }
 
     private func follow(_ request: Task<Void, Never>?) {
@@ -719,8 +805,7 @@ struct ExplorerView: View {
             await request.value
             guard tabActivation == activation, pathFocusRequest == editRequest, !request.isCancelled,
                   session.error == nil, session.directory != nil else { return }
-            pathDraft = nil
-            focus = detailsFocus
+            focusBrowser()
         }
     }
 }
