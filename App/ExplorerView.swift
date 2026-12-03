@@ -16,6 +16,7 @@ struct ExplorerView: View {
     @State private var pathDraft: String?
     @FocusState private var focus: Control?
 
+    private let clipboard = FileClipboard.shared
     private let home = FileManager.default.homeDirectoryForCurrentUser
     private let environment = ProcessInfo.processInfo.environment
 
@@ -31,7 +32,7 @@ struct ExplorerView: View {
                 VStack(spacing: 0) {
                     pathBar
                     Divider()
-                    DetailsTable(session: session, activate: activate)
+                    DetailsTable(session: session, pendingCut: clipboard.pendingURLs, activate: activate)
                         .focused($focus, equals: .details)
                 }
             }
@@ -43,6 +44,7 @@ struct ExplorerView: View {
                 toolbarButton(.parent)
             }
             ToolbarItemGroup {
+                toolbarButton(.cutFiles)
                 toolbarButton(.copyFiles)
                 toolbarButton(.pasteFiles)
             }
@@ -162,14 +164,18 @@ struct ExplorerView: View {
     private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
         let name = failure.source.lastPathComponent
         switch failure.kind {
-        case .clipboard:
-            return "Couldn’t copy \(name) to the clipboard. The clipboard rejected the file."
-        case let .paste(destination, .nameCollision):
+        case let .clipboard(operation):
+            let verb = operation == .move ? "cut" : "copy"
+            return "Couldn’t \(verb) \(name) to the clipboard. The clipboard rejected the file."
+        case let .paste(_, destination, .nameCollision):
             return "Skipped \(name). That name already exists in \(destination.lastPathComponent)."
-        case let .paste(destination, .destinationInsideSource):
+        case let .paste(_, destination, .destinationInsideSource):
             return "Skipped \(name). \(destination.lastPathComponent) is inside that folder."
-        case let .paste(destination, .filesystem(reason)):
-            return "Couldn’t copy \(name) to \(destination.lastPathComponent). \(reason)"
+        case let .paste(_, destination, .crossVolume):
+            return "Skipped \(name). Moving to \(destination.lastPathComponent) requires the same volume."
+        case let .paste(operation, destination, .filesystem(reason)):
+            let verb = operation == .move ? "move" : "copy"
+            return "Couldn’t \(verb) \(name) to \(destination.lastPathComponent). \(reason)"
         }
     }
 
@@ -210,7 +216,7 @@ struct ExplorerView: View {
         case .parent: session.parent != nil
         case .editPath: true
         case .open: session.selectedEntry != nil
-        case .copyFiles: !session.selection.isEmpty
+        case .copyFiles, .cutFiles: !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
         }
     }
@@ -239,11 +245,14 @@ struct ExplorerView: View {
             }
         case .open:
             if let entry = session.selectedEntry { activate(entry) }
-        case .copyFiles:
+        case .copyFiles, .cutFiles:
             let urls = session.selectedURLs
-            if !urls.isEmpty, !FileClipboard.copy(urls) { session.reportClipboardFailure(for: urls) }
+            let operation: TransferOperation = action == .cutFiles ? .move : .copy
+            if !urls.isEmpty, !clipboard.write(urls, for: operation) {
+                session.reportClipboardFailure(for: urls, operation: operation)
+            }
         case .pasteFiles:
-            session.paste(FileClipboard.sources())
+            session.paste(from: clipboard)
         }
     }
 

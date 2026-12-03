@@ -1,6 +1,6 @@
 # Native macOS file explorer plan
 
-Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, rename, Trash, tabs, and search in that order.
+Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, transfer progress and cancellation, rename, Trash, tabs, and search in that order.
 
 ## Landing order
 
@@ -10,8 +10,9 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | --- | --- | --- |
 | M1 Read-only explorer | Initial commit | `FileExplorer.xcodeproj`, `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DirectoryReader.swift`, `App/DetailsTable.swift`, `Tests/BrowserSessionTests.swift`, `UITests/ExplorerUITests.swift` |
 | M2 Copy | M1 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `Tests/FileOperationsTests.swift`, `UITests/ExplorerUITests.swift` |
-| M3 Move | M2 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
-| M4 Rename | M3 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
+| M3 Move | M2 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
+| M3a Transfer progress and cancellation | M3 | `App/FileOperations.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
+| M4 Rename | M3a | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
 | M5 Trash | M4 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
 | M6 Tabs | M5 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, session tests and UI tests |
 | M7 Search | M6 | `App/SearchReader.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `Tests/SearchReaderTests.swift`, UI tests |
@@ -77,10 +78,20 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 
 ## M3. Move
 
-- [ ] Add Cut and Paste for same-volume transfers, using the copy queue and per-item reporting. Dim pending cut rows and tie the pending cut to the current pasteboard generation. Clear successful items from the pending list and keep failed items available for retry while the pasteboard stays current. Detect cross-volume moves and explain the restriction before writing. Cross-volume support can follow after its own copy-and-remove failure tests.
-- [ ] Unit check. Assert that a successful move replaces the source with the destination and that a collision or rejected cross-volume transfer leaves the source and destination intact. Cover a destination inside a selected folder and pasteboard replacement before Paste.
-- [ ] Live check. Cut two files in A and paste into B with one matching name already present. Pass if the successful item appears only in B, the blocked item remains in A, the pre-existing file is intact, and the app names the blocked item. Remove the collision using a separate fixture setup action and retry. Pass if only the remaining item moves.
-- [ ] Performance check. Time Cut through its pending state and Paste through the first status when moving 100 small files on the same local volume. Fail if either response reaches 400 ms. Aim for less than 250 ms for the operation status.
+- [x] Add Cut and Paste for same-volume transfers, using the copy queue and per-item reporting. Dim pending cut rows and tie the pending cut to the current pasteboard generation. Clear successful items from the pending list and keep failed items available for retry while the pasteboard stays current. Detect cross-volume moves and explain the restriction before writing. Cross-volume support can follow after its own copy-and-remove failure tests.
+- [x] Unit check. Assert that a successful move replaces the source with the destination and that a collision or rejected cross-volume transfer leaves the source and destination intact. Cover a destination inside a selected folder and pasteboard replacement before Paste.
+- [x] Live check. Cut two files in A and paste into B with one matching name already present. Pass if the successful item appears only in B, the blocked item remains in A, the pre-existing file is intact, and the app names the blocked item. Remove the collision using a separate fixture setup action and retry. Pass if only the remaining item moves.
+- [x] Performance check. Time Cut through the dimmed rows and Paste through visible destination rows when moving 100 small files on the same local volume. Fail if either response reaches 400 ms. Aim for less than 250 ms for the Paste response.
+
+[M3 performance verification](M3-PERFORMANCE.md) records all 20 samples for the 100-file move and the navigation comparison against M2. The move checks met the 400 ms ceiling, and the navigation median stayed within the allowed change.
+
+## M3a. Transfer progress and cancellation
+
+- [ ] Show progress for the active Copy or Move in the full-width strip below the toolbar. Show it after 500 ms if the total size of the transfer exceeds 500 MB. Show it for any transfer still running after 2 seconds, including transfers with an unknown size. Use bytes transferred and total bytes when measurable. Use completed items for same-volume moves, and indeterminate progress when no useful total is available. Keep browsing and keyboard navigation usable. Clear progress on success and retain named errors in the error strip.
+- [ ] Put Cancel in the progress strip and apply it to the displayed transfer. Stop before the next item and let an in-progress copy stop during staging. Remove only staging created for the canceled item and preserve its source and any existing destination. If an item has crossed its atomic publish or move point, keep that completed item in place. An atomic same-volume move may finish before cancellation takes effect. Leave unstarted items at their sources. Keep unstarted cut items available for retry while their pasteboard generation is current. Refresh affected folders when cancellation settles.
+- [ ] Unit check. Cover the size and time thresholds, determinate and unknown totals, and cancellation during staging, between items, and at the atomic commit boundary. Assert that completed items stay complete, originals for unfinished items remain, and cancellation leaves other queued transfers alone.
+- [ ] Live check. Use generated files in temporary folders. Copy a file larger than 500 MB and cancel while the bar advances. Verify that the original remains intact and neither a partial file nor a staging item remains at the destination. Cancel a multi-item same-volume move after one item completes and verify the locations and pending cut state. Verify that a fast same-volume move finishes silently and that a slow transfer below the size threshold shows the strip.
+- [ ] Performance check. Time progress visibility from the point the transfer meets its display rule. Time Cancel through visible acknowledgment and record cleanup completion separately. Time keyboard navigation while the transfer is active. Apply the 400 ms response ceiling and record the 20 samples using the verification setup above.
 
 ## M4. Rename
 

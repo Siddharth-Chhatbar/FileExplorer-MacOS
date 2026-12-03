@@ -214,6 +214,66 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testCutDimsBothFilesAndPasteRetriesOnlyTheBlockedMove() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let b = root.appending(path: "B")
+            let file = "alpha.txt"
+            let collision = "collision.txt"
+            let original = a.appending(path: file)
+            let moved = b.appending(path: file)
+            let blocked = a.appending(path: collision)
+            let existing = b.appending(path: collision)
+            let fileBytes = Data("file to move".utf8)
+            let blockedBytes = Data("blocked source".utf8)
+            let existingBytes = Data("existing destination".utf8)
+            let manager = FileManager.default
+            try fileBytes.write(to: original)
+            try blockedBytes.write(to: blocked)
+            try existingBytes.write(to: existing)
+
+            app.buttons["A"].click()
+            let path = app.textFields["explorer-path"]
+            assertPath(a, in: path)
+            nameCell(file, in: app).click()
+            XCUIElement.perform(withKeyModifiers: .command) {
+                nameCell(collision, in: app).click()
+            }
+            XCTAssertEqual(selectedNames(in: app), [file, collision])
+            app.typeKey("x", modifierFlags: .command)
+            assertPendingMove(true, for: file, in: app)
+            assertPendingMove(true, for: collision, in: app)
+
+            submit(b, in: app)
+            assertPath(b, in: path)
+            app.typeKey("v", modifierFlags: .command)
+            XCTAssertTrue(row(file, in: app).waitForExistence(timeout: 5))
+            let errors = app.staticTexts.matching(identifier: "operation-error-message")
+            XCTAssertEqual(errors.count, 1)
+            assertText("Skipped \(collision). That name already exists in B.", in: errors.firstMatch)
+            XCTAssertFalse(manager.fileExists(atPath: original.path))
+            XCTAssertEqual(try Data(contentsOf: moved), fileBytes)
+            XCTAssertEqual(try Data(contentsOf: blocked), blockedBytes)
+            XCTAssertEqual(try Data(contentsOf: existing), existingBytes)
+
+            app.buttons["A"].click()
+            assertPath(a, in: path)
+            XCTAssertFalse(row(file, in: app).exists)
+            assertPendingMove(true, for: collision, in: app)
+            try manager.removeItem(at: existing)
+
+            submit(b, in: app)
+            assertPath(b, in: path)
+            app.buttons["dismiss-operation-errors"].click()
+            app.typeKey("v", modifierFlags: .command)
+            XCTAssertTrue(row(collision, in: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(manager.fileExists(atPath: blocked.path))
+            XCTAssertEqual(try Data(contentsOf: moved), fileBytes)
+            XCTAssertEqual(try Data(contentsOf: existing), blockedBytes)
+        }
+    }
+
     func testFinderFolderCopyCanBePastedWithItsNestedContents() throws {
         try withExplorer { app, root in
             let destination = root.appending(path: "B")
@@ -263,6 +323,30 @@ final class ExplorerUITests: XCTestCase {
             assertPath(a, in: path)
             XCTAssertFalse(errorBanner(in: app).exists)
             XCTAssertEqual(selectedNames(in: app), ["Nested"])
+        }
+    }
+
+    func testCuttingPathTextClearsThePendingFileWithoutMovingIt() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let source = a.appending(path: "original.txt")
+            let bytes = Data("original file".utf8)
+            try bytes.write(to: source)
+            app.buttons["A"].click()
+            let path = app.textFields["explorer-path"]
+            assertPath(a, in: path)
+            nameCell(source.lastPathComponent, in: app).click()
+            app.typeKey("x", modifierFlags: .command)
+            assertPendingMove(true, for: source.lastPathComponent, in: app)
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeKey("x", modifierFlags: .command)
+            XCTAssertEqual(NSPasteboard.general.string(forType: .string), a.path)
+            assertPendingMove(false, for: source.lastPathComponent, in: app)
+            app.typeKey("v", modifierFlags: .command)
+            assertPath(a, in: path)
+            XCTAssertEqual(try Data(contentsOf: source), bytes)
+            XCTAssertFalse(errorBanner(in: app).exists)
         }
     }
 
@@ -321,6 +405,14 @@ final class ExplorerUITests: XCTestCase {
             file: file,
             line: line
         )
+    }
+
+    private func assertPendingMove(_ expected: Bool, for name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let cell = row(name, in: app).cells.firstMatch.staticTexts[name]
+        XCTAssertTrue(cell.exists, file: file, line: line)
+        let pending = NSPredicate(format: expected ? "value == %@" : "value != %@", "Pending move")
+        let expectation = XCTNSPredicateExpectation(predicate: pending, object: cell)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 3), .completed, file: file, line: line)
     }
 
     private func copyFiles(_ urls: [URL], in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

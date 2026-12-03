@@ -56,8 +56,8 @@ final class BrowserSession {
 
     struct OperationFailure: Identifiable {
         enum Kind: Equatable {
-            case clipboard
-            case paste(destination: URL, reason: CopyFailure)
+            case clipboard(operation: TransferOperation)
+            case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
         }
 
         let id = UUID()
@@ -75,6 +75,8 @@ final class BrowserSession {
         let task: Task<Void, Never>
         var needsReload = false
     }
+
+    private static let openSessions = NSHashTable<BrowserSession>.weakObjects()
 
     private let readDirectory: ReadDirectory
     private var history: [URL] = []
@@ -144,28 +146,59 @@ final class BrowserSession {
     }
 
     func cancelReads() {
+        Self.openSessions.remove(self)
         cancelNavigation()
         refresh?.cancel()
     }
 
-    func reportClipboardFailure(for sources: [URL]) {
-        operationFailures.append(contentsOf: sources.map { OperationFailure(source: $0, kind: .clipboard) })
+    func reportClipboardFailure(for sources: [URL], operation: TransferOperation) {
+        operationFailures.append(contentsOf: sources.map { OperationFailure(source: $0, kind: .clipboard(operation: operation)) })
     }
 
     @discardableResult
-    func paste(_ sources: [URL]) -> Task<Void, Never>? {
-        guard let directory, !sources.isEmpty else { return nil }
-        let results = FileOperations.copy(CopyBatch(sources: sources, destination: directory))
+    func paste(from clipboard: FileClipboard) -> Task<Void, Never>? {
+        guard let directory else { return nil }
+        let paste = clipboard.beginPaste()
+        let batch: TransferBatch
+        switch paste {
+        case let .copy(sources):
+            batch = TransferBatch(operation: .copy, sources: sources, destination: directory)
+        case let .move(move):
+            batch = TransferBatch(operation: .move, sources: move.sources, destination: directory)
+        }
+        guard !batch.sources.isEmpty else { return nil }
+
+        let results = FileOperations.transfer(batch)
         return Task { [weak self] in
+            var succeeded: Set<URL> = []
             for await result in results {
-                if case let .failure(reason) = result.outcome {
-                    self?.operationFailures.append(OperationFailure(
+                switch result.outcome {
+                case .transferred:
+                    succeeded.insert(result.source)
+                case let .failure(reason):
+                    guard let self, Self.openSessions.contains(self) else { continue }
+                    operationFailures.append(OperationFailure(
                         source: result.source,
-                        kind: .paste(destination: directory, reason: reason)
+                        kind: .paste(operation: batch.operation, destination: directory, reason: reason)
                     ))
                 }
             }
-            await self?.refreshAfterCopy(in: directory)?.value
+
+            switch paste {
+            case .copy:
+                await self?.refresh(afterChanging: [directory.path])?.value
+            case let .move(move):
+                clipboard.finish(move, succeeded: succeeded)
+                guard !succeeded.isEmpty else { return }
+                var changed = Set(succeeded.lazy.map { $0.deletingLastPathComponent() })
+                changed.insert(directory)
+                let openDirectories = Set(Self.openSessions.allObjects.flatMap { session in
+                    [session.directory, session.load?.directory].compactMap { $0 }
+                })
+                let changedPaths = await FileOperations.matchingDirectoryPaths(openDirectories, affected: changed)
+                let refreshes = Self.openSessions.allObjects.compactMap { $0.refresh(afterChanging: changedPaths) }
+                for refresh in refreshes { await refresh.value }
+            }
         }
     }
 
@@ -182,6 +215,7 @@ final class BrowserSession {
     }
 
     private func navigate(to destination: Destination) -> Task<Void, Never> {
+        Self.openSessions.add(self)
         cancelNavigation()
         let url: URL
         switch destination {
@@ -231,9 +265,12 @@ final class BrowserSession {
         selection = rows.first.map { [$0.url] } ?? []
     }
 
-    private func refreshAfterCopy(in destination: URL) -> Task<Void, Never>? {
-        if load?.directory == destination { load?.needsReload = true }
-        guard directory == destination else { return nil }
+    private func refresh(afterChanging affectedPaths: Set<String>) -> Task<Void, Never>? {
+        guard Self.openSessions.contains(self) else { return nil }
+        if let pendingDirectory = load?.directory, affectedPaths.contains(pendingDirectory.path) {
+            load?.needsReload = true
+        }
+        guard let destination = directory, affectedPaths.contains(destination.path) else { return nil }
 
         refresh?.cancel()
         let requestedSort = sort

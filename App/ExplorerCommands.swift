@@ -1,11 +1,12 @@
 import AppKit
 import Carbon.HIToolbox
+import Observation
 import SwiftUI
 
 enum ExplorerAction: CaseIterable {
-    case back, forward, parent, editPath, open, copyFiles, pasteFiles
+    case back, forward, parent, editPath, open, copyFiles, cutFiles, pasteFiles
 
-    static let clipboardActions: [Self] = [.copyFiles, .pasteFiles]
+    static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
 
     var title: String {
         switch self {
@@ -15,6 +16,7 @@ enum ExplorerAction: CaseIterable {
         case .editPath: "Edit Path"
         case .open: "Open"
         case .copyFiles: "Copy Files"
+        case .cutFiles: "Cut Files"
         case .pasteFiles: "Paste Files"
         }
     }
@@ -27,6 +29,7 @@ enum ExplorerAction: CaseIterable {
         case .editPath: "location"
         case .open: "arrow.up.right"
         case .copyFiles: "doc.on.doc"
+        case .cutFiles: "scissors"
         case .pasteFiles: "clipboard"
         }
     }
@@ -39,6 +42,7 @@ enum ExplorerAction: CaseIterable {
         case .editPath: KeyboardShortcut("l", modifiers: .command)
         case .open: KeyboardShortcut(.return, modifiers: [])
         case .copyFiles: KeyboardShortcut("c", modifiers: .command)
+        case .cutFiles: KeyboardShortcut("x", modifiers: .command)
         case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
         }
     }
@@ -76,20 +80,91 @@ struct ExplorerCommands: Commands {
 }
 
 @MainActor
-enum FileClipboard {
-    static func copy(_ urls: [URL]) -> Bool {
-        guard !urls.isEmpty else { return false }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        return pasteboard.writeObjects(urls.map { $0 as NSURL })
+@Observable
+final class FileClipboard {
+    struct Move {
+        let generation: Int
+        let sources: [URL]
     }
 
-    static func sources() -> [URL] {
-        let items = NSPasteboard.general.readObjects(
+    enum Paste {
+        case copy([URL])
+        case move(Move)
+    }
+
+    private struct PendingCut {
+        let generation: Int
+        var sources: [URL]
+        var inFlight: Set<URL> = []
+    }
+
+    static let shared = FileClipboard(pasteboard: .general)
+
+    private let pasteboard: NSPasteboard
+    private var pendingCut: PendingCut?
+    @ObservationIgnored private var observation: Task<Void, Never>?
+
+    var pendingURLs: Set<URL> { Set(pendingCut?.sources ?? []) }
+
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
+    func write(_ urls: [URL], for operation: TransferOperation) -> Bool {
+        guard !urls.isEmpty else { return false }
+        clearPendingCut()
+        let generation = pasteboard.clearContents()
+        guard pasteboard.writeObjects(urls.map { $0 as NSURL }) else { return false }
+        if operation == .move, generation == pasteboard.changeCount {
+            var seen: Set<URL> = []
+            pendingCut = PendingCut(generation: generation, sources: urls.filter { seen.insert($0).inserted })
+            observation = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled, let self, pendingCut != nil else { return }
+                    checkGeneration()
+                }
+            }
+        }
+        return true
+    }
+
+    func beginPaste() -> Paste {
+        checkGeneration()
+        if let pendingCut {
+            let sources = pendingCut.sources.filter { !pendingCut.inFlight.contains($0) }
+            self.pendingCut?.inFlight.formUnion(sources)
+            return .move(Move(generation: pendingCut.generation, sources: sources))
+        }
+
+        let items = pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         )
-        return items?.compactMap { ($0 as? NSURL).map { $0 as URL } } ?? []
+        return .copy(items?.compactMap { ($0 as? NSURL).map { $0 as URL } } ?? [])
+    }
+
+    func finish(_ move: Move, succeeded: Set<URL>) {
+        checkGeneration()
+        guard pendingCut?.generation == move.generation else { return }
+        pendingCut?.sources.removeAll { succeeded.contains($0) }
+        pendingCut?.inFlight.subtract(move.sources)
+        if pendingCut?.sources.isEmpty == true {
+            observation?.cancel()
+            observation = nil
+        }
+    }
+
+    private func checkGeneration() {
+        if let pendingCut, pendingCut.generation != pasteboard.changeCount {
+            clearPendingCut()
+        }
+    }
+
+    private func clearPendingCut() {
+        observation?.cancel()
+        observation = nil
+        pendingCut = nil
     }
 }
 
@@ -128,6 +203,8 @@ struct BrowserInputAliases: NSViewRepresentable {
                 action = .back
             } else if modifiers == .command, key == "c" {
                 action = .copyFiles
+            } else if modifiers == .command, key == "x" {
+                action = .cutFiles
             } else if modifiers == .command, key == "v" {
                 action = .pasteFiles
             } else {
