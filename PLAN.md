@@ -65,6 +65,8 @@ For local browsing and sorting, time the correct rows and path on screen. For lo
 
 M1 establishes the first runnable baseline. For M2 onward, record the predecessor's navigation median before branching and fail if it regresses by more than 25% or 50 ms, whichever allows the larger change. The 400 ms ceiling still applies to every sample.
 
+[Back navigation comparisons](NAVIGATION-PERFORMANCE.md) records the predecessor checks from M3a onward.
+
 ## M1. Read-only explorer
 
 - [x] Build the native window, directory reader, history, path editor, and details view. Expose Name, Date Modified, Type, and Size as sortable columns.
