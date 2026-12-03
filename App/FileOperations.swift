@@ -107,6 +107,11 @@ enum RenameFailure: Error, Equatable, Sendable {
     }
 }
 
+struct TrashResult: Equatable, Sendable {
+    let source: URL
+    let failure: String?
+}
+
 enum TransferOutcome: Equatable, Sendable {
     case transferred
     case replacementRequired(CopyReplacement)
@@ -183,6 +188,27 @@ struct TransferJob: Sendable {
 
 enum FileOperations {
     private static let queue = DispatchQueue(label: "local.fileexplorer.transfer", qos: .userInitiated)
+
+    static func trash(
+        _ sources: [URL],
+        moveItem: @escaping @Sendable (URL) throws -> Void = {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    ) async -> [TrashResult] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let results = sources.map { source in
+                    do {
+                        try moveItem(source)
+                        return TrashResult(source: source, failure: nil)
+                    } catch {
+                        return TrashResult(source: source, failure: error.localizedDescription)
+                    }
+                }
+                continuation.resume(returning: results)
+            }
+        }
+    }
 
     static func rename(_ source: URL, to name: String) async -> Result<URL, RenameFailure> {
         await withCheckedContinuation { continuation in

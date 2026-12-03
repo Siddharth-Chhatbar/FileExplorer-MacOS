@@ -571,7 +571,105 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testCommandDeleteMovesOnlyTheSelectedFilesToTrash() throws {
+        try withExplorer { app, root in
+            let manager = FileManager.default
+            let directory = root.appending(path: "C")
+            let prefix = "trash-\(UUID())"
+            let first = directory.appending(path: "\(prefix)-1.txt")
+            let second = directory.appending(path: "\(prefix)-2.txt")
+            let contents = Data("Trash fixture".utf8)
+            try contents.write(to: first)
+            try contents.write(to: second)
+            defer { removeTrashedFixtures([first, second], from: root) }
+
+            submit(directory, in: app)
+            XCTAssertTrue(row(first.lastPathComponent, in: app).waitForExistence(timeout: 5))
+            nameCell(first.lastPathComponent, in: app).click()
+            app.typeKey(.downArrow, modifierFlags: .shift)
+            XCTAssertEqual(selectedNames(in: app), [first.lastPathComponent, second.lastPathComponent])
+            app.typeKey(.delete, modifierFlags: .command)
+
+            XCTAssertTrue(row(first.lastPathComponent, in: app).waitForNonExistence(timeout: 5))
+            XCTAssertFalse(row(second.lastPathComponent, in: app).exists)
+            XCTAssertFalse(manager.fileExists(atPath: first.path))
+            XCTAssertFalse(manager.fileExists(atPath: second.path))
+            XCTAssertEqual(names(in: app), files)
+            XCTAssertTrue(selectedNames(in: app).isEmpty)
+            assertPath(directory, in: app.textFields["explorer-path"])
+            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertTrue(app.staticTexts["trash-status"].waitForNonExistence(timeout: 5))
+        }
+    }
+
+    func testMoveToTrashMenuMovesASymlinkAndLeavesItsTargetInPlace() throws {
+        try withExplorer { app, root in
+            let manager = FileManager.default
+            let directory = root.appending(path: "B")
+            let target = root.appending(path: "A/Nested", directoryHint: .isDirectory)
+            let contents = try Data(contentsOf: target.appending(path: "inside.txt"))
+            let link = directory.appending(path: "trash-link-\(UUID())")
+            try manager.createSymbolicLink(at: link, withDestinationURL: target)
+            defer { removeTrashedFixtures([link], from: root) }
+
+            submit(directory, in: app)
+            XCTAssertTrue(row(link.lastPathComponent, in: app).waitForExistence(timeout: 5))
+            nameCell(link.lastPathComponent, in: app).click()
+            let navigate = app.menuBars.menuBarItems["Navigate"]
+            navigate.click()
+            let trash = navigate.menuItems["Move to Trash"]
+            XCTAssertTrue(trash.isEnabled)
+            trash.click()
+
+            XCTAssertTrue(row(link.lastPathComponent, in: app).waitForNonExistence(timeout: 5))
+            XCTAssertThrowsError(try manager.destinationOfSymbolicLink(atPath: link.path))
+            XCTAssertEqual(try Data(contentsOf: target.appending(path: "inside.txt")), contents)
+            XCTAssertFalse(errorBanner(in: app).exists)
+        }
+    }
+
+    func testDeleteKeysBelongToTheActivePathAndRenameEditors() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            let source = directory.appending(path: "1.txt")
+            let contents = try Data(contentsOf: source)
+            let path = app.textFields["explorer-path"]
+            submit(directory, in: app)
+            XCTAssertTrue(row("1.txt", in: app).waitForExistence(timeout: 5))
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeText("draft")
+            app.typeKey(.delete, modifierFlags: [])
+            XCTAssertEqual(path.value as? String, "draf")
+            app.typeKey(.delete, modifierFlags: .command)
+            XCTAssertEqual(try Data(contentsOf: source), contents)
+            XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+            app.typeKey(.escape, modifierFlags: [])
+            assertPath(directory, in: path)
+
+            app.typeKey(.F2, modifierFlags: [])
+            let editor = app.textFields["rename-editor"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            app.typeKey(.delete, modifierFlags: .command)
+            XCTAssertTrue(editor.exists)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(row("1.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(try Data(contentsOf: source), contents)
+            app.typeKey(.delete, modifierFlags: [])
+            assertPath(root, in: path)
+            XCTAssertFalse(errorBanner(in: app).exists)
+        }
+    }
+
     private let files = (1...5).map { "\($0).txt" }
+
+    private func removeTrashedFixtures(_ sources: [URL], from root: URL) {
+        let manager = FileManager.default
+        guard let trash = try? manager.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: root, create: false) else { return }
+        for source in sources {
+            try? manager.removeItem(at: trash.appending(path: source.lastPathComponent))
+        }
+    }
 
     private func withExplorer(accessSetupAcknowledged: Bool = true, _ test: (XCUIApplication, URL) throws -> Void) throws {
         let manager = FileManager.default

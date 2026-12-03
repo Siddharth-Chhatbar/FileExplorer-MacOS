@@ -6,6 +6,91 @@ import Testing
 
 @MainActor
 struct FileOperationsTests {
+    @Test func trashReportsEachFailureAndContinuesToMoveOtherItems() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A")
+            let trash = root.appending(path: "B")
+            let blocked = source.appending(path: "blocked.txt")
+            let missing = source.appending(path: "missing.txt")
+            let movable = source.appending(path: "movable.txt")
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: blocked)
+            try bytes.write(to: movable)
+            let unavailable = POSIXError(.ENOTSUP)
+
+            let results = await FileOperations.trash([blocked, missing, movable]) { item in
+                if item == blocked { throw unavailable }
+                try FileManager.default.moveItem(at: item, to: trash.appending(path: item.lastPathComponent))
+            }
+
+            #expect(results.map(\.source) == [blocked, missing, movable])
+            #expect(results.first?.failure == unavailable.localizedDescription)
+            #expect(results.first { $0.source == missing }?.failure != nil)
+            #expect(results.last?.failure == nil)
+            #expect(try filenames(in: source) == ["blocked.txt"])
+            #expect(try Data(contentsOf: blocked) == bytes)
+            #expect(try Data(contentsOf: trash.appending(path: "movable.txt")) == bytes)
+        }
+    }
+
+    @Test func refreshingAfterTrashKeepsFailedRowsSelectedAndAvailableForRetry() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A")
+            let trash = root.appending(path: "B")
+            let alias = root.appending(path: "alias", directoryHint: .isDirectory)
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: source.appending(path: "blocked.txt"))
+            try bytes.write(to: source.appending(path: "movable.txt"))
+            try bytes.write(to: source.appending(path: "unselected.txt"))
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
+            let session = BrowserSession()
+            let otherWindow = BrowserSession { url in
+                try await DirectoryReader.read(url.resolvingSymlinksInPath())
+            }
+            await session.visit(source).value
+            await otherWindow.visit(alias).value
+            let blocked = try #require(session.rows.first { $0.name == "blocked.txt" }?.url)
+            let movable = try #require(session.rows.first { $0.name == "movable.txt" }?.url)
+            session.selection = [blocked, movable]
+            let unavailable = CocoaError(.fileWriteNoPermission)
+
+            let operation = try #require(session.moveSelectionToTrash { sources in
+                await FileOperations.trash(sources) { item in
+                    if item == blocked { throw unavailable }
+                    try FileManager.default.moveItem(at: item, to: trash.appending(path: item.lastPathComponent))
+                }
+            })
+            #expect(session.isTrashing)
+            #expect(!session.canMoveSelectionToTrash)
+            await operation.value
+
+            #expect(!session.isTrashing)
+            #expect(session.rows.map(\.name) == ["blocked.txt", "unselected.txt"])
+            #expect(otherWindow.rows.map(\.name) == ["blocked.txt", "unselected.txt"])
+            #expect(session.selection == [blocked])
+            #expect(session.canMoveSelectionToTrash)
+            #expect(session.operationFailures.count == 1)
+            #expect(session.operationFailures.first?.source == blocked)
+            #expect(session.operationFailures.first?.kind == .trash(reason: unavailable.localizedDescription))
+            #expect(try Data(contentsOf: blocked) == bytes)
+
+            session.dismissOperationFailures()
+            let retry = try #require(session.moveSelectionToTrash { sources in
+                await FileOperations.trash(sources) { item in
+                    try FileManager.default.moveItem(at: item, to: trash.appending(path: item.lastPathComponent))
+                }
+            })
+            await retry.value
+
+            #expect(!session.isTrashing)
+            #expect(session.operationFailures.isEmpty)
+            #expect(session.rows.map(\.name) == ["unselected.txt"])
+            #expect(otherWindow.rows.map(\.name) == ["unselected.txt"])
+            #expect(session.selection.isEmpty)
+            #expect(try filenames(in: trash) == ["blocked.txt", "movable.txt"])
+        }
+    }
+
     @Test func renamingAFileAndFolderPreservesTheirContents() async throws {
         try await withFixture { root in
             let directory = root.appending(path: "A", directoryHint: .isDirectory)

@@ -25,6 +25,10 @@ struct ExplorerView: View {
             sidebar
         } detail: {
             VStack(spacing: 0) {
+                if session.isTrashing {
+                    trashStatus
+                    Divider()
+                }
                 if let transfer = session.transferPresentation {
                     transferStrip(transfer)
                     Divider()
@@ -75,7 +79,7 @@ struct ExplorerView: View {
         .background(BrowserInputAliases { action, eventType in
             if eventType == .keyDown {
                 guard focus != .path, action != .back || focus == .details else { return false }
-                if (action == .rename || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
+                if (action == .rename || action == .trash || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
             }
@@ -181,6 +185,23 @@ struct ExplorerView: View {
         .background(.bar, ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transfer-banner")
+    }
+
+    private var trashStatus: some View {
+        HStack(spacing: 8) {
+            Text("Moving to Trash…")
+                .accessibilityIdentifier("trash-status")
+            ProgressView()
+                .progressViewStyle(.linear)
+                .accessibilityLabel("Moving to Trash")
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(.bar, ignoresSafeAreaEdges: [])
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("trash-banner")
     }
 
     @ViewBuilder
@@ -295,6 +316,8 @@ struct ExplorerView: View {
             return "Couldn’t \(verb) \(name) to \(destination.lastPathComponent). \(reason)"
         case let .renameRefresh(destination, reason):
             return "Renamed “\(name)” to “\(destination.lastPathComponent)”, but couldn’t refresh this folder. \(reason)"
+        case let .trash(reason):
+            return "Couldn’t move “\(name)” to Trash. \(reason)"
         }
     }
 
@@ -336,6 +359,7 @@ struct ExplorerView: View {
         case .editPath: true
         case .open: session.selectedEntry != nil
         case .rename: session.renameDraft == nil && session.selectedEntry != nil
+        case .trash: session.canMoveSelectionToTrash
         case .copyFiles, .cutFiles: !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
         }
@@ -370,6 +394,8 @@ struct ExplorerView: View {
             guard available(.rename) else { return }
             focus = nil
             session.beginRename()
+        case .trash:
+            session.moveSelectionToTrash()
         case .copyFiles, .cutFiles:
             let urls = session.selectedURLs
             let operation: TransferOperation = action == .cutFiles ? .move : .copy

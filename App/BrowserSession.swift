@@ -49,6 +49,7 @@ struct EntrySort: SortComparator, Sendable {
 final class BrowserSession {
     typealias ReadDirectory = @Sendable (URL) async throws -> [FileEntry]
     typealias RunTransfer = @Sendable (TransferJob) -> AsyncStream<TransferEvent>
+    typealias RunTrash = @Sendable ([URL]) async -> [TrashResult]
 
     struct Snapshot {
         let directory: URL
@@ -60,6 +61,7 @@ final class BrowserSession {
             case clipboard(operation: TransferOperation)
             case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
             case renameRefresh(destination: URL, reason: String)
+            case trash(reason: String)
         }
 
         let id = UUID()
@@ -201,6 +203,7 @@ final class BrowserSession {
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
     private(set) var renameDraft: RenameDraft?
+    private(set) var isTrashing = false
     private var runningTransfers = 0
     private var pendingCopyReplacements: [PendingCopyReplacement] = []
     var selection: Set<URL> = []
@@ -224,6 +227,10 @@ final class BrowserSession {
 
     var selectedURLs: [URL] {
         rows.compactMap { selection.contains($0.url) ? $0.url : nil }
+    }
+
+    var canMoveSelectionToTrash: Bool {
+        !isTrashing && renameDraft == nil && !selection.isEmpty
     }
 
     init(readDirectory: @escaping ReadDirectory = DirectoryReader.read) {
@@ -330,6 +337,27 @@ final class BrowserSession {
     }
 
     @discardableResult
+    func moveSelectionToTrash(
+        runTrash: @escaping RunTrash = { await FileOperations.trash($0) }
+    ) -> Task<Void, Never>? {
+        guard canMoveSelectionToTrash else { return nil }
+        let sources = selectedURLs
+        guard !sources.isEmpty else { return nil }
+        isTrashing = true
+        return Task { [weak self] in
+            defer { self?.isTrashing = false }
+            let results = await runTrash(sources)
+            if let self, Self.openSessions.contains(self) {
+                operationFailures.append(contentsOf: results.compactMap { result in
+                    result.failure.map { OperationFailure(source: result.source, kind: .trash(reason: $0)) }
+                })
+            }
+            let affected = Set(sources.lazy.map { $0.deletingLastPathComponent() })
+            await Self.refreshOpenSessions(afterChanging: affected)
+        }
+    }
+
+    @discardableResult
     func paste(
         from clipboard: FileClipboard,
         runTransfer: @escaping RunTransfer = { FileOperations.transfer($0) }
@@ -381,13 +409,17 @@ final class BrowserSession {
                 guard !succeeded.isEmpty else { return }
                 changed.formUnion(succeeded.lazy.map { $0.deletingLastPathComponent() })
             }
-            let openDirectories = Set(Self.openSessions.allObjects.flatMap { session in
-                [session.directory, session.load?.directory].compactMap { $0 }
-            })
-            let changedPaths = await FileOperations.matchingDirectoryPaths(openDirectories, affected: changed)
-            let refreshes = Self.openSessions.allObjects.compactMap { $0.refresh(afterChanging: changedPaths) }
-            for refresh in refreshes { await refresh.value }
+            await Self.refreshOpenSessions(afterChanging: changed)
         }
+    }
+
+    private static func refreshOpenSessions(afterChanging directories: Set<URL>) async {
+        let openDirectories = Set(openSessions.allObjects.flatMap { session in
+            [session.directory, session.load?.directory].compactMap { $0 }
+        })
+        let changedPaths = await FileOperations.matchingDirectoryPaths(openDirectories, affected: directories)
+        let refreshes = openSessions.allObjects.compactMap { $0.refresh(afterChanging: changedPaths) }
+        for refresh in refreshes { await refresh.value }
     }
 
     func cancelTransfer(_ jobID: UUID) {
