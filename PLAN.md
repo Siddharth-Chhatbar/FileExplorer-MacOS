@@ -185,7 +185,9 @@ The desktop check verified the new chrome at the minimum width. A separate test 
 
 - [x] Add a layout control with Details and Icon Grid. Keep Details as the default. In Icon Grid, show folders and files with their names and no detail columns. Offer Small, Medium, and Large icon sizes. Keep the current folder, sort order, and URL-based selection when switching layouts or sizes. Keep navigation, activation, and file operations available in both layouts.
 - [x] Live check. Select multiple mock items in Details, switch to Large Icons, and verify the same items remain selected. Switch sizes, open a mock folder, and return to Details. Verify that the current folder and sort order carry across the change. Exercise pointer and keyboard selection in the grid.
-- [ ] Performance check. In the 10,000-entry mock fixture, time switching layouts and choosing icon sizes through the expected visible items. Apply the 400 ms response ceiling and record the 20 samples described in the verification setup.
+- [x] Performance check. In the 10,000-entry mock fixture, time switching layouts and choosing icon sizes through the expected visible items. Apply the 400 ms response ceiling and record the 20 samples described in the verification setup.
+
+[M8 performance verification](M8-PERFORMANCE.md) records all 80 layout responses.
 
 ## M9. Quick Look
 
