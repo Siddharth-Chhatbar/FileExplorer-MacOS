@@ -1,0 +1,427 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		000000000000000000000001 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				MACOSX_DEPLOYMENT_TARGET = "15.0";
+				SDKROOT = "macosx";
+				SWIFT_VERSION = "6.0";
+				ENABLE_TESTABILITY = "YES";
+				CLANG_ENABLE_MODULES = "YES";
+				CODE_SIGN_STYLE = "Automatic";
+				DEBUG_INFORMATION_FORMAT = "dwarf";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = "Debug";
+		};
+		000000000000000000000002 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				MACOSX_DEPLOYMENT_TARGET = "15.0";
+				SDKROOT = "macosx";
+				SWIFT_VERSION = "6.0";
+				ENABLE_TESTABILITY = "YES";
+				CLANG_ENABLE_MODULES = "YES";
+				CODE_SIGN_STYLE = "Automatic";
+			};
+			name = "Release";
+		};
+		000000000000000000000003 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = (
+				"000000000000000000000001",
+				"000000000000000000000002",
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		000000000000000000000004 = {
+			isa = "PBXProject";
+			attributes = {
+				LastUpgradeCheck = "2720";
+				TargetAttributes = {
+					000000000000000000000022 = {
+						TestTargetID = "000000000000000000000019";
+					};
+					00000000000000000000002B = {
+						TestTargetID = "000000000000000000000019";
+					};
+				};
+			};
+			buildConfigurationList = "000000000000000000000003";
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "en";
+			knownRegions = (
+				"en",
+				"Base",
+			);
+			projectDirPath = "";
+			projectRoot = "";
+			mainGroup = "000000000000000000000005";
+			productRefGroup = "000000000000000000000006";
+			targets = (
+				"000000000000000000000019",
+				"000000000000000000000022",
+				"00000000000000000000002B",
+			);
+		};
+		000000000000000000000005 = {
+			isa = "PBXGroup";
+			children = (
+				"00000000000000000000000E",
+				"00000000000000000000001C",
+				"000000000000000000000025",
+				"000000000000000000000006",
+			);
+			sourceTree = "<group>";
+		};
+		000000000000000000000006 = {
+			isa = "PBXGroup";
+			children = (
+				"000000000000000000000007",
+				"00000000000000000000001A",
+				"000000000000000000000023",
+			);
+			name = "Products";
+			sourceTree = "<group>";
+		};
+		000000000000000000000007 = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.application";
+			includeInIndex = 0;
+			path = "FileExplorer.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		000000000000000000000008 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "ExplorerApp.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000009 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "ExplorerView.swift";
+			sourceTree = "<group>";
+		};
+		00000000000000000000000A = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "ExplorerCommands.swift";
+			sourceTree = "<group>";
+		};
+		00000000000000000000000B = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "BrowserSession.swift";
+			sourceTree = "<group>";
+		};
+		00000000000000000000000C = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "DirectoryReader.swift";
+			sourceTree = "<group>";
+		};
+		00000000000000000000000D = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "DetailsTable.swift";
+			sourceTree = "<group>";
+		};
+		00000000000000000000000E = {
+			isa = "PBXGroup";
+			children = (
+				"000000000000000000000008",
+				"000000000000000000000009",
+				"00000000000000000000000A",
+				"00000000000000000000000B",
+				"00000000000000000000000C",
+				"00000000000000000000000D",
+			);
+			path = "App";
+			sourceTree = "<group>";
+		};
+		00000000000000000000000F = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000008";
+		};
+		000000000000000000000010 = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000009";
+		};
+		000000000000000000000011 = {
+			isa = "PBXBuildFile";
+			fileRef = "00000000000000000000000A";
+		};
+		000000000000000000000012 = {
+			isa = "PBXBuildFile";
+			fileRef = "00000000000000000000000B";
+		};
+		000000000000000000000013 = {
+			isa = "PBXBuildFile";
+			fileRef = "00000000000000000000000C";
+		};
+		000000000000000000000014 = {
+			isa = "PBXBuildFile";
+			fileRef = "00000000000000000000000D";
+		};
+		000000000000000000000015 = {
+			isa = "PBXSourcesBuildPhase";
+			buildActionMask = 2147483647;
+			files = (
+				"00000000000000000000000F",
+				"000000000000000000000010",
+				"000000000000000000000011",
+				"000000000000000000000012",
+				"000000000000000000000013",
+				"000000000000000000000014",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000016 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "local.fileexplorer.fileexplorer";
+				GENERATE_INFOPLIST_FILE = "YES";
+				INFOPLIST_KEY_CFBundleDisplayName = "File Explorer";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				MARKETING_VERSION = "1.0";
+				CURRENT_PROJECT_VERSION = "1";
+				CODE_SIGN_IDENTITY = "-";
+				DEBUG_INFORMATION_FORMAT = "dwarf";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = "Debug";
+		};
+		000000000000000000000017 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "local.fileexplorer.fileexplorer";
+				GENERATE_INFOPLIST_FILE = "YES";
+				INFOPLIST_KEY_CFBundleDisplayName = "File Explorer";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				MARKETING_VERSION = "1.0";
+				CURRENT_PROJECT_VERSION = "1";
+				CODE_SIGN_IDENTITY = "-";
+			};
+			name = "Release";
+		};
+		000000000000000000000018 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = (
+				"000000000000000000000016",
+				"000000000000000000000017",
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		000000000000000000000019 = {
+			isa = "PBXNativeTarget";
+			buildConfigurationList = "000000000000000000000018";
+			buildPhases = (
+				"000000000000000000000015",
+			);
+			buildRules = ();
+			dependencies = ();
+			name = "FileExplorer";
+			productName = "FileExplorer";
+			productReference = "000000000000000000000007";
+			productType = "com.apple.product-type.application";
+		};
+		00000000000000000000001A = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.cfbundle";
+			includeInIndex = 0;
+			path = "FileExplorerTests.xctest";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		00000000000000000000001B = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "BrowserSessionTests.swift";
+			sourceTree = "<group>";
+		};
+		00000000000000000000001C = {
+			isa = "PBXGroup";
+			children = (
+				"00000000000000000000001B",
+			);
+			path = "Tests";
+			sourceTree = "<group>";
+		};
+		00000000000000000000001D = {
+			isa = "PBXBuildFile";
+			fileRef = "00000000000000000000001B";
+		};
+		00000000000000000000001E = {
+			isa = "PBXSourcesBuildPhase";
+			buildActionMask = 2147483647;
+			files = (
+				"00000000000000000000001D",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000001F = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "local.fileexplorer.fileexplorertests";
+				GENERATE_INFOPLIST_FILE = "YES";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FileExplorer.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FileExplorer";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				DEBUG_INFORMATION_FORMAT = "dwarf";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = "Debug";
+		};
+		000000000000000000000020 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "local.fileexplorer.fileexplorertests";
+				GENERATE_INFOPLIST_FILE = "YES";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FileExplorer.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FileExplorer";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+			};
+			name = "Release";
+		};
+		000000000000000000000021 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = (
+				"00000000000000000000001F",
+				"000000000000000000000020",
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		000000000000000000000022 = {
+			isa = "PBXNativeTarget";
+			buildConfigurationList = "000000000000000000000021";
+			buildPhases = (
+				"00000000000000000000001E",
+			);
+			buildRules = ();
+			dependencies = (
+				"00000000000000000000002D",
+			);
+			name = "FileExplorerTests";
+			productName = "FileExplorerTests";
+			productReference = "00000000000000000000001A";
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		000000000000000000000023 = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.cfbundle";
+			includeInIndex = 0;
+			path = "FileExplorerUITests.xctest";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		000000000000000000000024 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "ExplorerUITests.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000025 = {
+			isa = "PBXGroup";
+			children = (
+				"000000000000000000000024",
+			);
+			path = "UITests";
+			sourceTree = "<group>";
+		};
+		000000000000000000000026 = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000024";
+		};
+		000000000000000000000027 = {
+			isa = "PBXSourcesBuildPhase";
+			buildActionMask = 2147483647;
+			files = (
+				"000000000000000000000026",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000028 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "local.fileexplorer.fileexploreruitests";
+				GENERATE_INFOPLIST_FILE = "YES";
+				TEST_TARGET_NAME = "FileExplorer";
+				CODE_SIGN_IDENTITY = "-";
+				DEBUG_INFORMATION_FORMAT = "dwarf";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = "Debug";
+		};
+		000000000000000000000029 = {
+			isa = "XCBuildConfiguration";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "local.fileexplorer.fileexploreruitests";
+				GENERATE_INFOPLIST_FILE = "YES";
+				TEST_TARGET_NAME = "FileExplorer";
+				CODE_SIGN_IDENTITY = "-";
+			};
+			name = "Release";
+		};
+		00000000000000000000002A = {
+			isa = "XCConfigurationList";
+			buildConfigurations = (
+				"000000000000000000000028",
+				"000000000000000000000029",
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		00000000000000000000002B = {
+			isa = "PBXNativeTarget";
+			buildConfigurationList = "00000000000000000000002A";
+			buildPhases = (
+				"000000000000000000000027",
+			);
+			buildRules = ();
+			dependencies = (
+				"00000000000000000000002F",
+			);
+			name = "FileExplorerUITests";
+			productName = "FileExplorerUITests";
+			productReference = "000000000000000000000023";
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		00000000000000000000002C = {
+			isa = "PBXContainerItemProxy";
+			containerPortal = "000000000000000000000004";
+			proxyType = 1;
+			remoteGlobalIDString = "000000000000000000000019";
+			remoteInfo = "FileExplorer";
+		};
+		00000000000000000000002D = {
+			isa = "PBXTargetDependency";
+			target = "000000000000000000000019";
+			targetProxy = "00000000000000000000002C";
+		};
+		00000000000000000000002E = {
+			isa = "PBXContainerItemProxy";
+			containerPortal = "000000000000000000000004";
+			proxyType = 1;
+			remoteGlobalIDString = "000000000000000000000019";
+			remoteInfo = "FileExplorer";
+		};
+		00000000000000000000002F = {
+			isa = "PBXTargetDependency";
+			target = "000000000000000000000019";
+			targetProxy = "00000000000000000000002E";
+		};
+	};
+	rootObject = "000000000000000000000004";
+}

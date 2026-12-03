@@ -1,0 +1,25 @@
+# File Explorer contributor guide
+
+[PLAN.md](PLAN.md) defines milestone scope, architecture, keyboard behavior, and acceptance checks. Use it to find the files each milestone owns.
+
+## Code conventions
+
+- Keep application and test source free of explanatory comments. Express intent through identifiers, types, and function boundaries. Put architectural rationale and operating instructions in Markdown. Keep directives required by the toolchain.
+- Keep SwiftUI views responsible for presentation and focus. Route toolbar, menu, and keyboard actions through the same commands. Keep browser state in its session and filesystem work at the filesystem boundary, off the main actor.
+- Use file URLs for row identity and operation targets. Preserve selection across sorting, and reject stale asynchronous results after navigation or a tab closes.
+- Reuse existing code and keep changes scoped to the behavior requested. Name tests for observable behavior, including focus, selection, and filesystem effects.
+
+## Build and verify
+
+- Open `FileExplorer.xcodeproj` and run the shared `FileExplorer` scheme on My Mac. The deployment target is macOS 15. Use a logged-in macOS desktop session for the UI tests.
+- Run these commands from the repository root.
+
+  ```sh
+  xcodebuild -project FileExplorer.xcodeproj -scheme FileExplorer -destination 'platform=macOS' -derivedDataPath .build build
+  xcodebuild -project FileExplorer.xcodeproj -scheme FileExplorer -destination 'platform=macOS' -derivedDataPath .build test
+  ```
+
+- Use `FILE_EXPLORER_INITIAL_DIRECTORY` and `FILE_EXPLORER_SIDEBAR_DIRECTORY` as scheme environment variables to open a disposable fixture and add a sidebar entry. The UI tests set these variables and create their own fixtures.
+- Run the tests affected by a change and exercise its milestone's pass/fail scenarios in the running macOS app. Use disposable directories for filesystem operation checks.
+- Apply the interaction timing rules in [PLAN.md](PLAN.md#verification-setup). Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
+- Update this guide in the same change when an entry point, verification command, or file ownership rule changes.

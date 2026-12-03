@@ -1,0 +1,109 @@
+# Native macOS file explorer plan
+
+Build a Swift and SwiftUI app with Windows File Explorer-style navigation and macOS controls. The first release browses folders with a sidebar, editable path bar, Back and Forward, and a sortable details table with multi-selection. Subsequent releases add copy, move, rename, Trash, tabs, and search in that order.
+
+## Landing order
+
+Each row is a milestone and a proposed PR. Start M1 from `main` once it has an initial commit. Start each later PR from the `main` that contains its predecessor. This serial order keeps each release usable and gives each PR a runnable comparison build. Review the interaction in the running app before merging each PR.
+
+| PR | Depends on | Proposed files or areas |
+| --- | --- | --- |
+| M1 Read-only explorer | Initial commit | `FileExplorer.xcodeproj`, `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DirectoryReader.swift`, `App/DetailsTable.swift`, `Tests/BrowserSessionTests.swift`, `UITests/ExplorerUITests.swift` |
+| M2 Copy | M1 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `Tests/FileOperationsTests.swift`, `UITests/ExplorerUITests.swift` |
+| M3 Move | M2 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
+| M4 Rename | M3 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
+| M5 Trash | M4 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
+| M6 Tabs | M5 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, session tests and UI tests |
+| M7 Search | M6 | `App/SearchReader.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `Tests/SearchReaderTests.swift`, UI tests |
+
+## Architecture and interaction decisions
+
+Follow the repository conventions in [AGENTS.md](AGENTS.md).
+
+- Use an Xcode macOS app target with SwiftUI for the window, sidebar, toolbar, menus, and details table. Start with a proposed macOS 15 deployment target and rerun M1 on the oldest supported version. Use the local development build's normal user permissions. If App Store distribution becomes a requirement, design access around user-selected roots and security-scoped bookmarks. [Apple's App Sandbox file-access guide](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
+- Represent each row as a `FileEntry` with a file URL as its identity and cached name, kind, size, and modification date. Keep sorted rows and selection keyed by URL so sorting never reassigns selection by row index. Treat a rename or move within the visible folder as an explicit identity change.
+- Give each window one `BrowserSession` in M1. It owns the committed directory URL, history and cursor, rows, selection, and sort. Keep path drafts and control focus in the view. M6 gives each tab its own session. Read directory metadata off the main actor. Publish a snapshot only for the latest navigation request. A failed load leaves the committed path, rows, and history intact.
+- Route toolbar buttons, menus, and shortcuts to the same commands. Give the focused text editor first claim on editing chords and cursor keys. Use window-local keyboard handling.
+- Keep hidden entries out of the initial listing. Sort folders first, then by the selected column with a stable name and URL tie-breaker. Show blank size for folders and sort file size numerically. Treat packages as files when browsing. Open a single file in its default app through an explicit activation.
+- In the sidebar, provide Home and common locations such as Desktop, Documents, and Downloads. Paths accept absolute POSIX paths and `~`. Return loads a valid directory, Escape restores the committed path, and an invalid or inaccessible path produces an inline error. A successful visit starts with the first row selected if the folder has any rows. Back and Forward restore the visited directory. A successful new visit after Back clears the forward history.
+
+| Action | Shortcut |
+| --- | --- |
+| Edit the path and select its text | Command+L everywhere, Option+D while browsing |
+| Back and Forward | Option+Left and Option+Right while browsing, or the mouse Back and Forward side buttons. Backspace also goes Back while the table has focus. |
+| Parent directory | Option+Up while browsing |
+| Activate one row | Return or double-click |
+| Extend or toggle selection | Shift+Arrow or Shift-click for a range, Command-click to toggle, Command+A to select all |
+| Copy, cut, and paste | Command+C, Command+X, and Command+V as these commands ship |
+| Rename and Trash | F2 to rename, Command+Delete to move to Trash |
+| Tabs and search | Command+T to open a tab, Command+W to close it, Command+F to focus search |
+
+The navigation aliases follow Windows File Explorer. The selection and clipboard modifiers follow macOS. Menu items expose the shortcuts, including Rename for keyboards that reserve F2 for media controls. [Microsoft's File Explorer shortcuts](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
+
+## Native table decision
+
+A disposable SwiftUI app ran on macOS 27.2.1 with five sample rows. It sent key events to its own window. Shift+Down twice extended selection from row 2 through row 4. Shift+Up shrank it to rows 2 and 3. Reversing the sort binding preserved those row IDs. Return reached the table handler during table focus and committed the field value during path editing. In the first run, Down after path submission cleared the old selection. In the second run, replacing the rows and selecting the first new row on submit let Down move from the first new row to the second.
+
+Start with SwiftUI `Table`, `Set<URL>` selection, and a sort binding. Verify pointer selection, header sorting, real Option-key shortcuts, keyboard focus, and VoiceOver on the oldest supported macOS in M1. If the SwiftUI table fails the interaction checks and scoped focus or command handling cannot fix it, compare an `NSTableView` in `NSViewRepresentable` with the same scenarios. Keep the window and command model in SwiftUI. [Apple's SwiftUI Table documentation](https://developer.apple.com/documentation/swiftui/table)
+
+## Verification setup
+
+Use temporary test directories with known contents. Keep a small fixture with a root and sibling folders A, B, and C. Include a nested folder in A, five visible numbered files with different sizes and dates in C, a filename with spaces, a hidden file, and a symlink. Use a test launch configuration to add A to the sidebar. Add a second fixture with 10,000 entries on a local SSD. Record the OS, hardware, filesystem, and Xcode version. Use the real app via Run in Xcode and use XCUITest or manual keyboard and pointer input for live checks. Confirm file effects directly inside the disposable fixture. A milestone fails if any stated pass condition fails.
+
+Every tested interaction must produce its expected visible response in less than 400 ms. A sample at 400 ms fails. Aim for less than 100 ms for local UI changes such as focus, selection, path editing, and tab switching. Measure from the keypress or click to the visible change in the running app. Use Instruments or signposts for timing and Cua Driver or XCUITest for functional checks. Record every sample and report the median and slowest sample across 20 runs on the same Mac and fixture. Include the first run after launch. Keep timings for loaded and unloaded states distinct.
+
+For local browsing and sorting, time the correct rows and path on screen. For longer filesystem operations, time the first status that identifies the operation and shows it is in progress or complete. Record completion separately and verify correctness when the work finishes. For search, include any debounce in the time to first result when an early match is known. Also check keyboard and sidebar responses while a scan or filesystem operation is active.
+
+M1 establishes the first runnable baseline. For M2 onward, record the predecessor's navigation median before branching and fail if it regresses by more than 25% or 50 ms, whichever allows the larger change. The 400 ms ceiling still applies to every sample.
+
+## M1. Read-only explorer
+
+- [x] Build the native window, directory reader, history, path editor, and details view. Expose Name, Date Modified, Type, and Size as sortable columns.
+- [x] Unit check. Visit A, B, and C. Back to B, then visit A. Assert that Forward is unavailable. Assert that a rejected load keeps the prior snapshot and that a delayed response from A cannot replace a newer response from B. Cover numeric size sorting, deterministic ties, and URL-based selection.
+- [x] Live check. Click A in the sidebar fixture, open its nested folder with Return, and use Option+Left and Option+Right. Pass if the path and rows agree on each step and the buttons disable at history ends. Go Back, enter C with Command+L and Return, and verify that Forward disables. Submit a missing folder and verify the inline error, prior rows, and history. Press Escape and verify that the path reverts and focus returns to the table. Pass if the next Down key moves selection in C. Use Option+Up to visit the parent, then Backspace in the table to return to C.
+- [x] Live check. Open C with five visible rows in name order. Select row 2, press Shift+Down twice and Shift+Up once, and verify rows 2 and 3 remain selected. Command-click row 5, then click the Name header twice. Pass if the header reverses order and selection still contains the same files. In the path field, verify Command+A selects text, Arrow keys move the caret, and Return submits the path. Use VoiceOver to confirm it announces the sidebar, path, column headers, and selected rows.
+- [ ] Performance check. Measure sidebar navigation, Back, Forward, Parent, and path submission through display of the correct rows in the 10,000-entry local fixture. Also time validation errors, sorting, selection, focus changes, path typing, and Escape. Fail if any interaction reaches 400 ms. Aim for less than 100 ms for local UI changes and sorting.
+
+M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 MacBook Pro (Mac17,2) with an internal APFS SSD. The automated path-editor check uses Command+L because this Mac assigns Option+D to Discord. The deployment target is macOS 15. Runtime testing on macOS 15 and VoiceOver announcements remain open. The session test checks sorting with 10,000 files. Live automation for that fixture intermittently timed out reading the accessibility tree. The Instruments diagnostic trace did not identify a presented frame for the directory change, so the 20-run timing gate remains open.
+
+## M2. Copy
+
+- [ ] Add file URL copy and paste. Show a brief status when Copy updates the pasteboard. Accept Finder file URLs and copy selected files or folders into the active folder through one serial operation queue. Report progress and outcomes per item. Skip name collisions with a visible explanation. Keep original items and existing destinations. Stage each copy in the destination directory and publish it under the final name only on success. Clean up only temporary items created by the operation. Keep filesystem work off the main actor and refresh the destination on completion.
+- [ ] Unit check. Copy a file and a nested folder into a temporary destination. Check contents and source preservation. Cover same-folder collisions, a destination inside a selected source folder, a missing source, and one failure in a batch.
+- [ ] Live check. Select two files in A, copy, and paste into B, where one of the names already exists with different bytes. Pass if the other file appears with matching contents, both originals remain, the existing destination keeps its bytes, and the app identifies the skipped file. Copy a folder from Finder and paste it into B. Pass if its nested file appears.
+- [ ] Performance check. Time Copy through its visible confirmation and Paste through the first operation status for a local 100 MB copy. Time keyboard navigation while the queue works. Fail if any response reaches 400 ms. Aim for less than 250 ms for the operation status.
+
+## M3. Move
+
+- [ ] Add Cut and Paste for same-volume transfers, using the copy queue and per-item reporting. Dim pending cut rows and tie the pending cut to the current pasteboard generation. Clear successful items from the pending list and keep failed items available for retry while the pasteboard stays current. Detect cross-volume moves and explain the restriction before writing. Cross-volume support can follow after its own copy-and-remove failure tests.
+- [ ] Unit check. Assert that a successful move replaces the source with the destination and that a collision or rejected cross-volume transfer leaves the source and destination intact. Cover a destination inside a selected folder and pasteboard replacement before Paste.
+- [ ] Live check. Cut two files in A and paste into B with one matching name already present. Pass if the successful item appears only in B, the blocked item remains in A, the pre-existing file is intact, and the app names the blocked item. Remove the collision using a separate fixture setup action and retry. Pass if only the remaining item moves.
+- [ ] Performance check. Time Cut through its pending state and Paste through the first status when moving 100 small files on the same local volume. Fail if either response reaches 400 ms. Aim for less than 250 ms for the operation status.
+
+## M4. Rename
+
+- [ ] Enable F2 and the Rename menu item for exactly one row. Edit the name in the details view. Select the basename of a regular file by default and preserve the full name on Escape. Validate an empty name, path separator, reserved dot names, and an existing sibling. Use the volume's name semantics for case-only changes. Update selection to the renamed URL after success and keep focus in the table.
+- [ ] Unit check. Cover a valid rename, cancel, an existing sibling, invalid name, and case-only rename on case-insensitive APFS. Check that an error leaves both files intact.
+- [ ] Live check. Use F2 on `report.txt`, enter `draft`, and press Return. Pass if `draft.txt` is selected in its sorted position and `report.txt` is gone. Repeat with Escape, then try the name of an existing sibling. Pass if Escape leaves the original and a collision produces an error without changing either file.
+- [ ] Performance check. In the 10,000-entry fixture, time F2 through editor focus, Escape through editor dismissal, and Return through the updated row, visible error, or operation status. Fail if any response reaches 400 ms. Aim for less than 100 ms for opening and dismissing the editor.
+
+## M5. Trash
+
+- [ ] Route Command+Delete and the Move to Trash menu item through `FileManager.trashItem`. Report failures per item and keep failed items visible. Clear only selections for items that left the directory. Verify a symlink moves as an entry, with its target left in place.
+- [ ] Unit check. Cover mixed success, missing input, and unavailable Trash using an injected failure at the filesystem boundary. Assert that a failed item stays in the snapshot and is still actionable after refresh.
+- [ ] Live check. Create two uniquely named disposable files, multi-select them, and invoke Command+Delete. Pass if both disappear from the current folder and appear in the system Trash with their contents. Use Finder's Put Back and refresh the app to verify recovery. With the path field focused, press plain Delete and verify it edits text without changing the fixture.
+- [ ] Performance check. Time a 100-file Trash request through its first operation status. Fail if the response reaches 400 ms. Aim for less than 250 ms.
+
+## M6. Tabs
+
+- [ ] Add a tab bar. Command+T opens a new tab at the active folder with independent history, sort, and selection. Command+W closes the active tab and closes the window when the last tab closes. Scope navigation and command routing to the active tab. Keep queued filesystem operations tied to the destination captured when invoked and refresh any affected open tabs.
+- [ ] Unit check. Verify two sessions keep independent history and selection, and a background directory load cannot update a different tab. Close a tab during a load and verify its result is discarded.
+- [ ] Live check. In tab 1, visit A then B and select a row. Open tab 2 and visit C. Change its sort. Switch to tab 1 and verify its selection in B. Go Back. Pass if tab 1 returns to A, tab 2 stays on C with its chosen sort, and Command+W closes only the active tab.
+- [ ] Performance check. Time opening, switching, and closing tabs through display of the correct active tab and its content. Fail if any response reaches 400 ms. Aim for less than 100 ms when switching between loaded tabs.
+
+## M7. Search
+
+- [ ] Add per-tab filename search scoped to the current folder and its descendants. Use case-insensitive matching and incremental results from a cancellable background scan. Skip hidden entries, package contents, and symlinked directories. Show each result's containing folder, report inaccessible subtrees, and reuse the details view. Target the original result URLs for item commands. Paste into the current directory shown in the path bar. Clear search with Escape and return to the normal listing. A new query, navigation, or tab close invalidates the previous scan.
+- [ ] Unit check. Verify scope, hidden entries, package and symlink skipping, and case-insensitive matches. Assert that a superseded scan cannot publish late results.
+- [ ] Live check. Put `Report.txt` and a nested `report-draft.txt` under A, plus `report.txt` under B. Browse A, press Command+F, and type `report`. Pass if only the two A matches appear with their respective containing folders. While a large scan is running, replace the query with one that has a single known match and verify that only the new result remains. Press Escape and verify the ordinary A listing and history are restored. Check that a second tab retains its own search.
+- [ ] Performance check. In the 10,000-entry fixture, time the first result from the final query keystroke with a match among the first 100 entries enumerated. With a late match or no match, time the first visible response for the new query, such as searching status. Also time search focus, replacement queries, and Escape. Fail if any measured response reaches 400 ms.
