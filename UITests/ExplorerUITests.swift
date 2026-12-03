@@ -317,6 +317,84 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testQuickLookPreservesFileSelectionAndReturnsKeyboardFocusInDetailsAndIconGrid() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "Preview Fixtures", directoryHint: .isDirectory)
+            let nested = folder.appending(path: "Nested", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            let image = "A Preview.png"
+            let pdf = "B Preview.pdf"
+            let nestedPDF = "Nested Preview.pdf"
+            try writePreviewFixtures(image: folder.appending(path: image), pdf: folder.appending(path: pdf))
+            try FileManager.default.copyItem(at: folder.appending(path: pdf), to: nested.appending(path: nestedPDF))
+
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            XCTAssertTrue(row(image, in: app).waitForExistence(timeout: 5))
+
+            let preview = app.windows["quick-look-preview"]
+            nameCell(image, in: app).click()
+            openQuickLook(for: image, panel: preview, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(selectedNames(in: app), [image])
+
+            app.typeKey(.downArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), [pdf])
+            openQuickLook(for: pdf, panel: preview, in: app)
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(selectedNames(in: app), [pdf])
+
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layout.click()
+            layout.menuItems["Medium Icons"].click()
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let imageIcon = grid.descendants(matching: .any)[image].firstMatch
+            let pdfIcon = grid.descendants(matching: .any)[pdf].firstMatch
+            XCTAssertTrue(pdfIcon.waitForExistence(timeout: 5))
+            pdfIcon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            openQuickLook(for: pdf, panel: preview, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(pdfIcon.isSelected || pdfIcon.value as? String == "Selected")
+
+            app.typeKey(.leftArrow, modifierFlags: [])
+            XCTAssertTrue(imageIcon.isSelected || imageIcon.value as? String == "Selected")
+            openQuickLook(for: image, panel: preview, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(imageIcon.isSelected || imageIcon.value as? String == "Selected")
+            app.typeKey(.rightArrow, modifierFlags: [])
+            XCTAssertTrue(pdfIcon.isSelected || pdfIcon.value as? String == "Selected")
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeText("draft")
+            app.typeKey(.space, modifierFlags: [])
+            app.typeText("path")
+            assertPathDraft("draft path", in: app)
+            XCTAssertFalse(preview.exists)
+            app.typeKey(.escape, modifierFlags: [])
+
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("Nested")
+            app.typeKey(.space, modifierFlags: [])
+            app.typeText("Preview")
+            let search = app.textFields["explorer-search"]
+            assertText("Nested Preview", in: search)
+            XCTAssertFalse(preview.exists)
+            let result = row(nestedPDF, in: app)
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            assertText(nested.path, in: result.staticTexts["search-containing-folder"])
+            nameCell(nestedPDF, in: app).click()
+            openQuickLook(for: nestedPDF, panel: preview, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(search.exists)
+            XCTAssertEqual(selectedNames(in: app), [nestedPDF])
+        }
+    }
+
     func testDoubleClickOpensTheClickedFolder() throws {
         try withExplorer { app, root in
             assertCommittedPath(root, in: app)
@@ -1032,6 +1110,33 @@ final class ExplorerUITests: XCTestCase {
     }
 
     private let files = (1...5).map { "\($0).txt" }
+
+    private func writePreviewFixtures(image: URL, pdf: URL) throws {
+        let bitmap = try XCTUnwrap(CGContext(
+            data: nil, width: 96, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        bitmap.setFillColor(red: 0.1, green: 0.5, blue: 0.8, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
+        let representation = NSBitmapImageRep(cgImage: try XCTUnwrap(bitmap.makeImage()))
+        try XCTUnwrap(representation.representation(using: .png, properties: [:])).write(to: image)
+
+        var page = CGRect(x: 0, y: 0, width: 120, height: 160)
+        let document = try XCTUnwrap(CGContext(pdf as CFURL, mediaBox: &page, nil))
+        document.beginPDFPage(nil)
+        document.setFillColor(red: 0.7, green: 0.1, blue: 0.2, alpha: 1)
+        document.fill(page.insetBy(dx: 12, dy: 12))
+        document.endPDFPage()
+        document.closePDF()
+    }
+
+    private func openQuickLook(for filename: String, panel: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), file: file, line: line)
+        let title = NSPredicate { _, _ in panel.label.contains(filename) || panel.staticTexts[filename].exists }
+        let expectation = XCTNSPredicateExpectation(predicate: title, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, panel.debugDescription, file: file, line: line)
+    }
 
     private func removeTrashedFixtures(_ sources: [URL], from root: URL) {
         let manager = FileManager.default

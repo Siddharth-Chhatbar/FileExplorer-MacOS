@@ -4,9 +4,9 @@ import Observation
 import SwiftUI
 
 enum ExplorerAction: CaseIterable {
-    case back, forward, parent, editPath, find, clearSearch, open, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
+    case back, forward, parent, editPath, find, clearSearch, open, quickLook, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
 
-    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .rename, .trash]
+    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash]
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
 
@@ -19,6 +19,7 @@ enum ExplorerAction: CaseIterable {
         case .find: "Find"
         case .clearSearch: "Close Search"
         case .open: "Open"
+        case .quickLook: "Quick Look"
         case .rename: "Rename"
         case .trash: "Move to Trash"
         case .copyFiles: "Copy Files"
@@ -38,6 +39,7 @@ enum ExplorerAction: CaseIterable {
         case .find: "magnifyingglass"
         case .clearSearch: "xmark.circle.fill"
         case .open: "arrow.up.right"
+        case .quickLook: "eye"
         case .rename: "pencil"
         case .trash: "trash"
         case .copyFiles: "doc.on.doc"
@@ -57,6 +59,7 @@ enum ExplorerAction: CaseIterable {
         case .find: KeyboardShortcut("f", modifiers: .command)
         case .clearSearch: KeyboardShortcut(.escape, modifiers: [])
         case .open: KeyboardShortcut(.return, modifiers: [])
+        case .quickLook: KeyboardShortcut(.space, modifiers: [])
         case .rename: KeyboardShortcut(KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)), modifiers: [])
         case .trash: KeyboardShortcut(.delete, modifiers: .command)
         case .copyFiles: KeyboardShortcut("c", modifiers: .command)
@@ -206,7 +209,13 @@ struct BrowserInputAliases: NSViewRepresentable {
         case forward = 4
     }
 
-    let handle: (ExplorerAction, NSEvent.EventType) -> Bool
+    private let quickLook: QuickLookPreview?
+    private let handle: (ExplorerAction, NSEvent.EventType) -> Bool
+
+    init(quickLook: QuickLookPreview? = nil, handle: @escaping (ExplorerAction, NSEvent.EventType) -> Bool) {
+        self.quickLook = quickLook
+        self.handle = handle
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -215,7 +224,8 @@ struct BrowserInputAliases: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         let coordinator = context.coordinator
-        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseUp]) { [weak view, weak coordinator] event in
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseUp]) { [weak view, weak coordinator, weak quickLook] event in
+            if quickLook?.handleKey(event) == true { return nil }
             guard let window = view?.window, event.window === window else { return event }
             if event.type == .otherMouseUp {
                 guard let button = SideButton(rawValue: event.buttonNumber) else { return event }
@@ -244,6 +254,9 @@ struct BrowserInputAliases: NSViewRepresentable {
             let action: ExplorerAction
             if modifiers == .option, key == "d" {
                 action = .editPath
+            } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Space) {
+                guard !event.isARepeat else { return event }
+                action = .quickLook
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_F2) {
                 action = .rename
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {

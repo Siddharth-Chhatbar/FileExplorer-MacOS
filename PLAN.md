@@ -22,7 +22,7 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | M7a Search and location history | M7 | `App/BrowserSession.swift`, `App/ExplorerView.swift`, local history storage, Settings, unit and UI tests |
 | M7b Editable breadcrumbs | M7a | Browser chrome and address editing in `App/ExplorerView.swift`, path shortcuts in `App/ExplorerCommands.swift`, UI tests |
 | M8 Browse layouts | M7b | `App/DetailsTable.swift`, icon grid, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, UI tests |
-| M9 Quick Look | M8 | `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, Quick Look integration, UI tests |
+| M9 Quick Look | M8 | `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/QuickLookPreview.swift`, UI tests |
 
 ## Architecture and interaction decisions
 
@@ -191,6 +191,12 @@ The desktop check verified the new chrome at the minimum width. A separate test 
 
 ## M9. Quick Look
 
-- [ ] Open the selected file in macOS Quick Look when Space is pressed in a browsing view. Use the original file URL for search results. Keep Space available for text entry while editing the path or searching. Closing the preview returns keyboard focus to browsing and keeps the selection.
-- [ ] Live check. Preview a generated image and a generated PDF with Space in Details and Icon Grid. Close the preview and verify that the selected file stays selected and the next navigation key reaches the file list. Verify that Space still inserts a space in the path and search fields.
+- [x] Open the selected file in macOS Quick Look when Space is pressed in a browsing view. Use the original file URL for search results. Keep Space available for text entry while editing the path or searching. Closing the preview returns keyboard focus to browsing and keeps the selection.
+- [x] Live check. Preview a generated image and a generated PDF with Space in Details and Icon Grid. Close the preview and verify that the selected file stays selected and the next navigation key reaches the file list. Verify that Space still inserts a space in the path and search fields.
 - [ ] Performance check. Time Space through the preview opening for the same generated image and PDF fixtures. Apply the 400 ms response ceiling and record the 20 samples described in the verification setup.
+
+
+## M9a. Responsive titlebar tabs
+
+- [ ] Move the tab switcher into the titlebar space beside the native controls. Fill the available width, keep tab actions visible, and let crowded tabs scroll as the window changes size.
+- [ ] Live check. Verify the tab strip expands in a wide window and remains usable at the minimum width. Switch among tabs, exercise sidebar visibility, and verify native window dragging.

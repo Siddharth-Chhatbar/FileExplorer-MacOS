@@ -22,6 +22,7 @@ struct ExplorerView: View {
     @State private var pathFocusRequest = UUID()
     @State private var gridFocusRequest: UUID?
     @State private var gridIsFocused = false
+    @State private var quickLook = QuickLookPreview()
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -81,7 +82,7 @@ struct ExplorerView: View {
         }
         .toolbar(removing: .title)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
-        .background(BrowserInputAliases { action, eventType in
+        .background(BrowserInputAliases(quickLook: quickLook) { action, eventType in
             if ExplorerAction.tabActions.contains(action) || action == .editPath {
                 performMenuAction(action)
                 return true
@@ -94,6 +95,11 @@ struct ExplorerView: View {
             if action == .clearSearch {
                 guard available(action), !isEditingText || focus == searchFocus,
                       session.renameDraft == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+                perform(action)
+                return true
+            }
+            if action == .quickLook {
+                guard available(action) else { return false }
                 perform(action)
                 return true
             }
@@ -122,7 +128,12 @@ struct ExplorerView: View {
                 session.cancelRename()
             }
         }
-        .onDisappear { tabs.closeAll() }
+        .onChange(of: session.id) { quickLook.dismiss() }
+        .onChange(of: session.directory) { quickLook.dismiss() }
+        .onDisappear {
+            quickLook.dismiss()
+            tabs.closeAll()
+        }
     }
 
     private func folderContents(for session: BrowserSession) -> some View {
@@ -688,6 +699,8 @@ struct ExplorerView: View {
         case .find: session.directory != nil
         case .clearSearch: session.search != nil
         case .open: session.selectedEntry != nil
+        case .quickLook:
+            browserIsFocused && !isEditingText && session.renameDraft == nil && previewURL != nil
         case .rename: session.renameDraft == nil && session.selectedEntry != nil
         case .trash: session.canMoveSelectionToTrash
         case .copyFiles, .cutFiles: !session.selection.isEmpty
@@ -731,6 +744,10 @@ struct ExplorerView: View {
             focusBrowser()
         case .open:
             if let entry = session.selectedEntry { activate(entry) }
+        case .quickLook:
+            guard available(action), let previewURL, let window = NSApp.keyWindow,
+                  window.attachedSheet == nil, window.sheetParent == nil else { return }
+            quickLook.show(previewURL, in: window)
         case .rename:
             guard available(.rename) else { return }
             gridFocusRequest = nil
@@ -768,6 +785,11 @@ struct ExplorerView: View {
         tabActivation = UUID()
         pathDraft = nil
         focusBrowser()
+    }
+
+    private var previewURL: URL? {
+        guard let entry = session.selectedEntry, !entry.isFolder else { return nil }
+        return entry.url
     }
 
     private func activate(_ entry: FileEntry) {
