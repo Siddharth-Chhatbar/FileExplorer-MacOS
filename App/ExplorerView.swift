@@ -151,7 +151,7 @@ struct ExplorerView: View {
             if sidebarIsVisible {
                 sidebar.frame(minWidth: 150, idealWidth: 185, maxWidth: 280)
             }
-            browserDetail
+            browserDetail.frame(minWidth: 360)
         }
     }
 

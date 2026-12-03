@@ -406,6 +406,8 @@ final class ExplorerUITests: XCTestCase {
 
     func testBreadcrumbsOpenVisibleAndHiddenAncestorsAndKeepTheCommittedFolderAfterInvalidEditing() throws {
         try withExplorer { app, root in
+            let window = app.windows.firstMatch
+            if window.frame.width < 960 { resize(window, to: 960) }
             let hidden = root.appending(path: "Hidden Fixture")
             let deep = (1...12).reduce(hidden) { $0.appending(path: "Level \($1)") }
             let nearby = deep.appending(path: "Near")
@@ -426,11 +428,7 @@ final class ExplorerUITests: XCTestCase {
             let back = app.buttons["Back"]
             back.click()
             assertCommittedPath(leaf, in: app)
-            let window = app.windows.firstMatch
-            let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
-                .withOffset(CGVector(dx: -2, dy: -2))
-            let minimumWidth = corner.withOffset(CGVector(dx: 700 - window.frame.width, dy: 0))
-            corner.click(forDuration: 0.1, thenDragTo: minimumWidth)
+            resize(window, to: 650)
             XCTAssertLessThanOrEqual(window.frame.width, 730)
             assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
             XCTAssertFalse(app.buttons["Go to Hidden Fixture"].exists)
@@ -471,7 +469,10 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("l", modifierFlags: .command)
             app.typeText(missing.path)
             app.typeKey(.return, modifierFlags: [])
-            XCTAssertTrue(app.descendants(matching: .any)["path-error"].firstMatch.waitForExistence(timeout: 5))
+            let pathError = app.descendants(matching: .any)["path-error"].firstMatch
+            XCTAssertTrue(pathError.waitForExistence(timeout: 5))
+            XCTAssertTrue(window.frame.contains(pathError.frame))
+            XCTAssertEqual(tabs.frame.midY, window.buttons["_XCUI:CloseWindow"].frame.midY, accuracy: 8)
             assertPathDraft(missing.path, in: app)
             XCTAssertTrue(row("File with spaces.txt", in: app).exists)
             app.typeKey(.escape, modifierFlags: [])
@@ -562,12 +563,7 @@ final class ExplorerUITests: XCTestCase {
             assertCommittedPath(root, in: app)
             if !sidebar.exists { sidebarToggle.click() }
             XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
-            let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
-                .withOffset(CGVector(dx: -2, dy: -2))
-            if window.frame.width < 960 {
-                let wider = corner.withOffset(CGVector(dx: 960 - window.frame.width, dy: 0))
-                corner.click(forDuration: 0.1, thenDragTo: wider)
-            }
+            if window.frame.width < 960 { resize(window, to: 960) }
             newTab.click()
             submit(a, in: app)
             for _ in 0..<8 { app.typeKey("t", modifierFlags: .command) }
@@ -579,8 +575,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(strip.frame.midY, window.buttons["_XCUI:CloseWindow"].frame.midY, accuracy: 8)
             XCTAssertLessThan(strip.frame.midY, sidebar.frame.minY)
 
-            let minimumWidth = corner.withOffset(CGVector(dx: 650 - wideWidth, dy: 0))
-            corner.click(forDuration: 0.1, thenDragTo: minimumWidth)
+            resize(window, to: 650)
             XCTAssertLessThanOrEqual(window.frame.width, 730)
             let narrowNewTabX = newTab.frame.midX - window.frame.minX
             XCTAssertEqual(wideNewTabX - narrowNewTabX, wideWidth - window.frame.width, accuracy: 4)
@@ -1243,6 +1238,13 @@ final class ExplorerUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: [])
     }
 
+    private func resize(_ window: XCUIElement, to width: CGFloat) {
+        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
+            .withOffset(CGVector(dx: -2, dy: -2))
+        let target = corner.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
+        corner.click(forDuration: 0.1, thenDragTo: target)
+    }
+
     private func committedAddress(in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)["explorer-address"].firstMatch
     }
@@ -1303,7 +1305,7 @@ final class ExplorerUITests: XCTestCase {
 
     private func assertBannerFitsDetailPane(_ banner: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let frame = banner.frame
-        let contents = app.outlines["folder-contents"].frame
+        let contents = app.outlines["folder-contents"].frame.intersection(app.windows.firstMatch.frame)
         let sidebar = app.descendants(matching: .any)["explorer-sidebar"].firstMatch.frame
         XCTAssertEqual(frame.minX, contents.minX, accuracy: 1, file: file, line: line)
         XCTAssertEqual(frame.maxX, contents.maxX, accuracy: 1, file: file, line: line)
