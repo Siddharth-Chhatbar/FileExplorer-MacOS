@@ -156,6 +156,136 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testF2RenamesTheBasenameAndKeepsTheNewRowSelectedInSortedOrder() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            let source = directory.appending(path: "report.txt")
+            let renamed = directory.appending(path: "draft.txt")
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+            submit(directory, in: app)
+            XCTAssertTrue(row("report.txt", in: app).waitForExistence(timeout: 5))
+
+            nameCell("report.txt", in: app).click()
+            app.typeKey(.F2, modifierFlags: [])
+            let editor = app.textFields["rename-editor"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            assertText("report.txt", in: editor)
+            app.typeText("draft")
+            assertText("draft.txt", in: editor)
+            app.typeKey(.return, modifierFlags: [])
+
+            XCTAssertTrue(row("draft.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(row("report.txt", in: app).exists)
+            XCTAssertEqual(names(in: app), files + ["draft.txt"])
+            XCTAssertEqual(selectedNames(in: app), ["draft.txt"])
+            XCTAssertEqual(try Data(contentsOf: renamed), bytes)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+            app.typeKey(.upArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), ["5.txt"])
+        }
+    }
+
+    func testRenameMenuRequiresOneRowAndEscapeRestoresTableFocusWithoutWriting() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            let source = directory.appending(path: "3.txt")
+            let original = try Data(contentsOf: source)
+            submit(directory, in: app)
+            XCTAssertTrue(row("3.txt", in: app).waitForExistence(timeout: 5))
+            let navigate = app.menuBars.menuBarItems["Navigate"]
+            let rename = navigate.menuItems["Rename"]
+            let editor = app.textFields["rename-editor"]
+
+            nameCell("3.txt", in: app).click()
+            app.typeKey(.downArrow, modifierFlags: .shift)
+            XCTAssertEqual(selectedNames(in: app), ["3.txt", "4.txt"])
+            app.typeKey(.F2, modifierFlags: [])
+            XCTAssertFalse(editor.exists)
+            navigate.click()
+            XCTAssertFalse(rename.isEnabled)
+            app.typeKey(.escape, modifierFlags: [])
+
+            nameCell("2.txt", in: app).click()
+            nameCell("3.txt", in: app).click()
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+            navigate.click()
+            XCTAssertTrue(rename.isEnabled)
+            rename.click()
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            app.typeText("discarded")
+            app.typeKey(.escape, modifierFlags: [])
+
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(try Data(contentsOf: source), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "discarded.txt").path))
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+            app.typeKey(.downArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), ["4.txt"])
+        }
+    }
+
+    func testRenameFailureKeepsTheEditorFocusedAndExtensionChangeRequiresConfirmation() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            let source = directory.appending(path: "3.txt")
+            let sibling = directory.appending(path: "5.txt")
+            let destination = directory.appending(path: "draft.md")
+            let original = try Data(contentsOf: source)
+            let siblingBytes = try Data(contentsOf: sibling)
+            submit(directory, in: app)
+            XCTAssertTrue(row("3.txt", in: app).waitForExistence(timeout: 5))
+            nameCell("3.txt", in: app).click()
+            app.typeKey(.F2, modifierFlags: [])
+            let editor = app.textFields["rename-editor"]
+            let error = app.descendants(matching: .any)["rename-error"].firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+
+            app.typeText("5")
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(error.waitForExistence(timeout: 5))
+            assertText("Couldn’t rename “3.txt”. That name already exists in this folder.", in: error)
+            XCTAssertEqual(try Data(contentsOf: source), original)
+            XCTAssertEqual(try Data(contentsOf: sibling), siblingBytes)
+
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText("bad/name")
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(error.waitForExistence(timeout: 5))
+            assertText("Names can’t contain a slash", in: error)
+            XCTAssertEqual(try Data(contentsOf: source), original)
+
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText("canceled.md")
+            app.typeKey(.return, modifierFlags: [])
+            let warning = app.staticTexts["Change file extension?"]
+            XCTAssertTrue(warning.waitForExistence(timeout: 5))
+            XCTAssertEqual(try Data(contentsOf: source), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "canceled.md").path))
+
+            app.buttons["Cancel"].click()
+            XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+            assertText("canceled.md", in: editor)
+            XCTAssertEqual(try Data(contentsOf: source), original)
+
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText("draft.md")
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(warning.waitForExistence(timeout: 5))
+            XCTAssertEqual(try Data(contentsOf: source), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+            app.buttons["OK"].click()
+
+            XCTAssertTrue(row("draft.md", in: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(editor.exists)
+            XCTAssertFalse(error.exists)
+            XCTAssertEqual(selectedNames(in: app), ["draft.md"])
+            XCTAssertEqual(try Data(contentsOf: destination), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+            XCTAssertEqual(try Data(contentsOf: sibling), siblingBytes)
+        }
+    }
+
     func testMixedPasteRefreshesTheListAndShowsOnlyTheCollisionInTheDetailPane() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")

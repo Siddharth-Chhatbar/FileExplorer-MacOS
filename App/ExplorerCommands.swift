@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 enum ExplorerAction: CaseIterable {
-    case back, forward, parent, editPath, open, copyFiles, cutFiles, pasteFiles
+    case back, forward, parent, editPath, open, rename, copyFiles, cutFiles, pasteFiles
 
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
 
@@ -15,6 +15,7 @@ enum ExplorerAction: CaseIterable {
         case .parent: "Enclosing Folder"
         case .editPath: "Edit Path"
         case .open: "Open"
+        case .rename: "Rename"
         case .copyFiles: "Copy Files"
         case .cutFiles: "Cut Files"
         case .pasteFiles: "Paste Files"
@@ -28,6 +29,7 @@ enum ExplorerAction: CaseIterable {
         case .parent: "arrow.up"
         case .editPath: "location"
         case .open: "arrow.up.right"
+        case .rename: "pencil"
         case .copyFiles: "doc.on.doc"
         case .cutFiles: "scissors"
         case .pasteFiles: "clipboard"
@@ -41,6 +43,7 @@ enum ExplorerAction: CaseIterable {
         case .parent: KeyboardShortcut(.upArrow, modifiers: .option)
         case .editPath: KeyboardShortcut("l", modifiers: .command)
         case .open: KeyboardShortcut(.return, modifiers: [])
+        case .rename: KeyboardShortcut(KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)), modifiers: [])
         case .copyFiles: KeyboardShortcut("c", modifiers: .command)
         case .cutFiles: KeyboardShortcut("x", modifiers: .command)
         case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
@@ -199,6 +202,8 @@ struct BrowserInputAliases: NSViewRepresentable {
             let key = event.charactersIgnoringModifiers?.lowercased()
             if modifiers == .option, key == "d" {
                 action = .editPath
+            } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_F2) {
+                action = .rename
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {
                 action = .back
             } else if modifiers == .command, key == "c" {

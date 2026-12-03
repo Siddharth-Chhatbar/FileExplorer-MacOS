@@ -33,6 +33,10 @@ struct ExplorerView: View {
                     operationErrors
                     Divider()
                 }
+                if let draft = session.renameDraft, draft.isSubmitting || draft.failure != nil {
+                    renameFeedback(draft)
+                    Divider()
+                }
                 pathBar
                 Divider()
                 DetailsTable(session: session, pendingCut: clipboard.pendingURLs, activate: activate)
@@ -52,10 +56,20 @@ struct ExplorerView: View {
             }
         }
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
+        .alert(
+            "Change file extension?",
+            isPresented: Binding(get: { session.renameDraft?.extensionChange != nil }, set: { _ in }),
+            presenting: session.renameDraft?.extensionChange
+        ) { change in
+            Button("Cancel", role: .cancel) { session.cancelExtensionChange(change) }
+            Button("OK") { session.confirmExtensionChange(change) }
+        } message: { change in
+            Text("Renaming this file to “\(change.name)” may change which apps can open it.")
+        }
         .background(BrowserInputAliases { action, eventType in
             if eventType == .keyDown {
                 guard focus != .path, action != .back || focus == .details else { return false }
-                if ExplorerAction.clipboardActions.contains(action), !available(action) { return false }
+                if (action == .rename || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
             }
@@ -68,6 +82,17 @@ struct ExplorerView: View {
                 URL(fileURLWithPath: $0, isDirectory: true)
             } ?? home
             follow(session.visit(initial))
+        }
+        .onChange(of: focus) { _, focus in
+            if focus == .path { session.cancelRename() }
+        }
+        .onChange(of: session.renameDraft?.source) { previous, current in
+            if previous != nil, current == nil, focus != .path { focus = .details }
+        }
+        .onChange(of: session.selection) { _, selection in
+            if let draft = session.renameDraft, selection != [draft.source] {
+                session.cancelRename()
+            }
         }
         .onDisappear { session.cancelReads() }
     }
@@ -138,7 +163,7 @@ struct ExplorerView: View {
                 .accessibilityIdentifier("transfer-progress")
             Button("Cancel") {
                 session.cancelTransfer(transfer.jobID)
-                if focus != .path { focus = .details }
+                if focus != .path, session.renameDraft == nil { focus = .details }
             }
             .disabled(transfer.isCanceling)
             .accessibilityIdentifier("cancel-transfer")
@@ -199,7 +224,7 @@ struct ExplorerView: View {
 
             Button {
                 session.dismissOperationFailures()
-                if focus != .path { focus = .details }
+                if focus != .path, session.renameDraft == nil { focus = .details }
             } label: {
                 Image(systemName: "xmark")
                     .frame(width: 20, height: 20)
@@ -220,6 +245,27 @@ struct ExplorerView: View {
         .accessibilityIdentifier("operation-error-banner")
     }
 
+    @ViewBuilder
+    private func renameFeedback(_ draft: BrowserSession.RenameDraft) -> some View {
+        let name = draft.source.lastPathComponent
+        Group {
+            if let failure = draft.failure {
+                Label("Couldn’t rename “\(name)”. \(failure.description)", systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("rename-error")
+            } else {
+                Text("Renaming “\(name)”…")
+                    .accessibilityIdentifier("rename-status")
+            }
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar, ignoresSafeAreaEdges: [])
+    }
+
     private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
         let name = failure.source.lastPathComponent
         switch failure.kind {
@@ -235,6 +281,8 @@ struct ExplorerView: View {
         case let .paste(operation, destination, .filesystem(reason)):
             let verb = operation == .move ? "move" : "copy"
             return "Couldn’t \(verb) \(name) to \(destination.lastPathComponent). \(reason)"
+        case let .renameRefresh(destination, reason):
+            return "Renamed “\(name)” to “\(destination.lastPathComponent)”, but couldn’t refresh this folder. \(reason)"
         }
     }
 
@@ -262,7 +310,7 @@ struct ExplorerView: View {
     }
 
     private var menuActions: Set<ExplorerAction> {
-        if focus == .path { return [.editPath] }
+        if focus == .path || session.renameDraft != nil { return [.editPath] }
         return Set(ExplorerAction.allCases.filter { action in
             available(action) && (action != .open || focus == .details)
         })
@@ -275,6 +323,7 @@ struct ExplorerView: View {
         case .parent: session.parent != nil
         case .editPath: true
         case .open: session.selectedEntry != nil
+        case .rename: session.renameDraft == nil && session.selectedEntry != nil
         case .copyFiles, .cutFiles: !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
         }
@@ -295,6 +344,7 @@ struct ExplorerView: View {
             if let parent = session.parent { follow(session.visit(parent)) }
         case .editPath:
             let window = NSApp.keyWindow
+            session.cancelRename()
             focus = .path
             Task { @MainActor in
                 if focus == .path, window?.isKeyWindow == true,
@@ -304,6 +354,10 @@ struct ExplorerView: View {
             }
         case .open:
             if let entry = session.selectedEntry { activate(entry) }
+        case .rename:
+            guard available(.rename) else { return }
+            focus = nil
+            session.beginRename()
         case .copyFiles, .cutFiles:
             let urls = session.selectedURLs
             let operation: TransferOperation = action == .cutFiles ? .move : .copy
@@ -316,6 +370,7 @@ struct ExplorerView: View {
     }
 
     private func activate(_ entry: FileEntry) {
+        guard session.renameDraft == nil else { return }
         if entry.isFolder {
             follow(session.visit(entry.url))
         } else {

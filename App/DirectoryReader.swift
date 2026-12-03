@@ -5,6 +5,7 @@ struct FileEntry: Identifiable, Sendable {
     let url: URL
     let name: String
     let isFolder: Bool
+    let isRegularFile: Bool
     let kind: String
     let size: Int?
     let modified: Date?
@@ -26,7 +27,7 @@ enum DirectoryReader {
 
     private static func entries(in directory: URL) throws -> [FileEntry] {
         let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey,
+            .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
             .contentModificationDateKey
         ]
         let urls = try FileManager.default.contentsOfDirectory(
@@ -62,6 +63,7 @@ enum DirectoryReader {
                 url: url,
                 name: url.lastPathComponent,
                 isFolder: isFolder,
+                isRegularFile: metadata?.isRegularFile == true && metadata?.isSymbolicLink != true,
                 kind: kind,
                 size: isFolder ? nil : metadata?.fileSize,
                 modified: metadata?.contentModificationDate

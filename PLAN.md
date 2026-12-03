@@ -14,7 +14,9 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | M3a Transfer progress and cancellation | M3 | `App/FileOperations.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
 | M3b First-launch filesystem access | M3a | `App/ExplorerApp.swift`, first-launch setup, Settings, UI tests |
 | M4 Rename | M3b | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, operation tests and UI tests |
-| M5 Trash | M4 | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
+| M4a Copy replacement | M4 | `App/FileOperations.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
+| M4b Filled-window drag | M4a | Window and toolbar presentation, UI tests |
+| M5 Trash | M4b | `App/FileOperations.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, `App/ExplorerView.swift`, operation tests and UI tests |
 | M6 Tabs | M5 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/BrowserSession.swift`, session tests and UI tests |
 | M7 Search | M6 | `App/SearchReader.swift`, `App/BrowserSession.swift`, `App/DetailsTable.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `Tests/SearchReaderTests.swift`, UI tests |
 | M7a Search and location history | M7 | `App/BrowserSession.swift`, `App/ExplorerView.swift`, local history storage, Settings, unit and UI tests |
@@ -108,10 +110,21 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 
 ## M4. Rename
 
-- [ ] Enable F2 and the Rename menu item for exactly one row. Edit the name in the details view. Select the basename of a regular file by default and preserve the full name on Escape. Validate an empty name, path separator, reserved dot names, and an existing sibling. Use the volume's name semantics for case-only changes. Update selection to the renamed URL after success and keep focus in the table.
-- [ ] Unit check. Cover a valid rename, cancel, an existing sibling, invalid name, and case-only rename on case-insensitive APFS. Check that an error leaves both files intact.
-- [ ] Live check. Use F2 on `report.txt`, enter `draft`, and press Return. Pass if `draft.txt` is selected in its sorted position and `report.txt` is gone. Repeat with Escape, then try the name of an existing sibling. Pass if Escape leaves the original and a collision produces an error without changing either file.
+- [x] Enable F2 and the Rename menu item for exactly one row. Edit the name in the details view. Select the basename of a regular file by default and preserve the full name on Escape. Validate an empty name, path separator, reserved dot names, and an existing sibling. Use the volume's name semantics for case-only changes. Update selection to the renamed URL after success and keep focus in the table.
+- [x] Warn before a regular file rename adds, changes, or removes its extension. Keep the original file until the user clicks OK. Cancel returns to the filename editor for correction.
+- [x] Unit check. Cover a valid rename, cancel, an existing sibling, invalid name, extension confirmation and cancellation, and case-only rename on case-insensitive APFS. Check that an error leaves both files intact.
+- [x] Live check. Use F2 on `report.txt`, enter `draft`, and press Return. Pass if `draft.txt` is selected in its sorted position and `report.txt` is gone. Repeat with Escape, then try the name of an existing sibling. Pass if Escape leaves the original and a collision produces an error without changing either file. Try a different extension and verify the original stays intact until OK and that Cancel keeps the editor available.
 - [ ] Performance check. In the 10,000-entry fixture, time F2 through editor focus, Escape through editor dismissal, and Return through the updated row, visible error, or operation status. Fail if any response reaches 400 ms. Aim for less than 100 ms for opening and dismissing the editor.
+
+## M4a. Copy replacement
+
+- [ ] When a cross-folder paste of a file finds a destination file with the same name, ask whether to Replace or Skip. Keep the existing destination in place until the replacement copy is ready. Preserve the existing file if staging fails or the transfer is canceled before publication. Keep the source and continue to duplicate same-folder copies with ` - copy` naming.
+- [ ] Unit check. Cover confirmed and skipped collisions, failure and cancellation before publication, and destination changes while confirmation is pending.
+- [ ] Live check. Copy a fixture file to a folder that already contains a different fixture file with the same name. Verify Skip preserves the destination and Replace updates its contents while the source stays intact. Repeat a same-folder paste and verify it creates the suffixed duplicate.
+
+## M4b. Filled-window drag
+
+- [ ] Reproduce dragging the upper bar downward from a maximized or filled File Explorer window. Compare native full screen and windowed Fill. Verify the window frame restores and follows the drag consistently while the sidebar and file listing stay usable.
 
 ## M5. Trash
 

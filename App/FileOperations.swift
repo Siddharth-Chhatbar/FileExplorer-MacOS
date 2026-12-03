@@ -19,6 +19,24 @@ enum TransferFailure: Equatable, Sendable {
     case filesystem(String)
 }
 
+enum RenameFailure: Error, Equatable, Sendable {
+    case emptyName
+    case invalidCharacter
+    case reservedName
+    case nameCollision
+    case filesystem(String)
+
+    var description: String {
+        switch self {
+        case .emptyName: "Enter a name."
+        case .invalidCharacter: "Names can’t contain a slash or a null character."
+        case .reservedName: "“.” and “..” are reserved names."
+        case .nameCollision: "That name already exists in this folder."
+        case let .filesystem(reason): reason
+        }
+    }
+}
+
 enum TransferOutcome: Equatable, Sendable {
     case transferred
     case failure(TransferFailure)
@@ -87,6 +105,39 @@ struct TransferJob: Sendable {
 
 enum FileOperations {
     private static let queue = DispatchQueue(label: "local.fileexplorer.transfer", qos: .userInitiated)
+
+    static func rename(_ source: URL, to name: String) async -> Result<URL, RenameFailure> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: renameItem(source, to: name))
+            }
+        }
+    }
+
+    static func invalidRenameName(_ name: String) -> RenameFailure? {
+        guard !name.isEmpty else { return .emptyName }
+        guard !name.utf8.contains(0), !name.utf8.contains(47) else { return .invalidCharacter }
+        guard name != ".", name != ".." else { return .reservedName }
+        return nil
+    }
+
+    private static func renameItem(_ source: URL, to name: String) -> Result<URL, RenameFailure> {
+        if let failure = invalidRenameName(name) { return .failure(failure) }
+        do {
+            if source.lastPathComponent.utf8.elementsEqual(name.utf8) {
+                _ = try fileInfo(at: source, followingSymlinks: false)
+                return .success(source)
+            }
+            let destination = source.deletingLastPathComponent().appending(
+                component: name,
+                directoryHint: source.hasDirectoryPath ? .isDirectory : .notDirectory
+            )
+            guard try renameExclusively(source, to: destination) else { return .failure(.nameCollision) }
+            return .success(destination)
+        } catch {
+            return .failure(.filesystem(error.localizedDescription))
+        }
+    }
 
     static func transfer(
         _ job: TransferJob,

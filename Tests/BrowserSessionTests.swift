@@ -5,6 +5,215 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func cancelingAnEditedRenameKeepsTheOriginalFileAndSelection() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let sibling = directory.appending(path: "notes.txt")
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+            try Data().write(to: sibling)
+            let session = BrowserSession()
+            await session.visit(directory).value
+
+            session.selection = Set(session.rows.map(\.url))
+            session.beginRename()
+            #expect(session.renameDraft == nil)
+            let sourceURL = try #require(session.rows.first { $0.name == "report.txt" }?.url)
+            session.selection = [sourceURL]
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+            #expect(draft.text == "report.txt")
+            #expect(draft.initialSelection == NSRange(location: 0, length: 6))
+            draft.edit("draft.txt")
+            session.cancelRename()
+
+            #expect(session.renameDraft == nil)
+            #expect(session.selection == [sourceURL])
+            #expect(session.rows.map(\.name) == ["notes.txt", "report.txt"])
+            #expect(try Data(contentsOf: source) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "draft.txt").path))
+        }
+    }
+
+    @Test func aDottedFolderSelectsItsWholeNameAndRenamesWithoutConfirmation() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let folder = directory.appending(path: "Folder.v1", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let session = BrowserSession()
+            await session.visit(directory).value
+
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+
+            #expect(draft.source == session.selectedEntry?.url)
+            #expect(draft.text == "Folder.v1")
+            #expect(draft.initialSelection == NSRange(location: 0, length: 9))
+
+            draft.edit("Folder.v2")
+            let rename = try #require(session.submitRename(draft))
+            await rename.value
+
+            #expect(session.rows.map(\.name) == ["Folder.v2"])
+            #expect(!FileManager.default.fileExists(atPath: folder.path))
+        }
+    }
+
+    @Test(arguments: ["draft.md", "draft", "draft.TXT"])
+    func changingOrRemovingAFileExtensionWaitsForConfirmation(_ name: String) async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let destination = directory.appending(path: name)
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+            let session = BrowserSession()
+            await session.visit(directory).value
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+            draft.edit(name)
+
+            #expect(session.submitRename(draft) == nil)
+            let canceled = try #require(draft.extensionChange)
+            #expect(canceled.name == name)
+            #expect(!draft.isSubmitting)
+            #expect(try Data(contentsOf: source) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+            session.cancelExtensionChange(canceled)
+            #expect(session.renameDraft === draft)
+            #expect(draft.isEditing)
+            #expect(draft.text == name)
+            #expect(draft.extensionChange == nil)
+            #expect(session.confirmExtensionChange(canceled) == nil)
+            #expect(try Data(contentsOf: source) == bytes)
+
+            #expect(session.submitRename(draft) == nil)
+            let change = try #require(draft.extensionChange)
+            #expect(session.confirmExtensionChange(canceled) == nil)
+            let rename = try #require(session.confirmExtensionChange(change))
+            await rename.value
+
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == name)
+            #expect(try Data(contentsOf: destination) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: source.path))
+        }
+    }
+
+    @Test func anExtensionAdditionNeedsItsOwnConfirmationAfterNavigation() async throws {
+        try await withFixture { root in
+            let first = root.appending(path: "B", directoryHint: .isDirectory)
+            let second = root.appending(path: "C", directoryHint: .isDirectory)
+            let source = first.appending(path: "report")
+            let secondSource = second.appending(path: "report")
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+            try bytes.write(to: secondSource)
+            let session = BrowserSession()
+            await session.visit(first).value
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+            draft.edit("report.txt")
+            #expect(session.submitRename(draft) == nil)
+            let staleChange = try #require(draft.extensionChange)
+
+            await session.visit(second).value
+            #expect(session.renameDraft == nil)
+            session.beginRename()
+            let secondDraft = try #require(session.renameDraft)
+            secondDraft.edit("report.txt")
+            #expect(session.submitRename(secondDraft) == nil)
+            let change = try #require(secondDraft.extensionChange)
+            #expect(session.confirmExtensionChange(staleChange) == nil)
+            #expect(try Data(contentsOf: source) == bytes)
+            #expect(try Data(contentsOf: secondSource) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: first.appending(path: "report.txt").path))
+            let destination = second.appending(path: "report.txt")
+            #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+            let rename = try #require(session.confirmExtensionChange(change))
+            await rename.value
+
+            #expect(session.selectedEntry?.name == "report.txt")
+            #expect(try Data(contentsOf: destination) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: secondSource.path))
+            #expect(try Data(contentsOf: source) == bytes)
+        }
+    }
+
+    @Test func aFailedRenameCanBeCorrectedAndRefreshesTheSortedSelectionOnSuccess() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let sibling = directory.appending(path: "notes.txt")
+            try Data().write(to: source)
+            try Data().write(to: sibling)
+            let session = BrowserSession()
+            await session.visit(directory).value
+            session.applySort(EntrySort(order: .reverse))
+            let sourceURL = try #require(session.rows.first { $0.name == "report.txt" }?.url)
+            session.selection = [sourceURL]
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+
+            draft.edit("notes.txt")
+            await session.submitRename(draft)?.value
+
+            #expect(session.renameDraft === draft)
+            #expect(draft.failure == .nameCollision)
+            #expect(session.selection == [sourceURL])
+            #expect(session.rows.map(\.name) == ["report.txt", "notes.txt"])
+
+            draft.edit("draft.txt")
+            await session.submitRename(draft)?.value
+
+            #expect(session.renameDraft == nil)
+            #expect(session.rows.map(\.name) == ["notes.txt", "draft.txt"])
+            let renamedURL = try #require(session.rows.first { $0.name == "draft.txt" }?.url)
+            #expect(session.selection == [renamedURL])
+        }
+    }
+
+    @Test func aLateRenameRefreshKeepsNewerNavigationAndSelection() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let newerDirectory = root.appending(path: "B", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let renamed = directory.appending(path: "draft.txt")
+            let newerSelection = newerDirectory.appending(path: "newer.txt")
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+            try Data().write(to: newerSelection)
+            let gate = DirectoryReadGate()
+            let session = BrowserSession { url in
+                let entries = try await DirectoryReader.read(url)
+                if url == directory.standardizedFileURL, entries.contains(where: { $0.name == renamed.lastPathComponent }) {
+                    return await gate.hold(entries)
+                }
+                return entries
+            }
+            await session.visit(directory).value
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+            draft.edit("draft.txt")
+            let rename = try #require(session.submitRename(draft))
+            await gate.waitForRead()
+
+            await session.visit(newerDirectory).value
+            await gate.release()
+            await rename.value
+
+            #expect(session.renameDraft == nil)
+            #expect(session.directory == newerDirectory.standardizedFileURL)
+            #expect(session.rows.map(\.name) == ["newer.txt"])
+            let selectedURL = try #require(session.rows.first?.url)
+            #expect(session.selection == [selectedURL])
+            #expect(try Data(contentsOf: renamed) == bytes)
+        }
+    }
+
     @Test func aNewVisitAfterBackClearsForwardHistory() async throws {
         try await withFixture { root in
             let a = root.appending(path: "A", directoryHint: .isDirectory)

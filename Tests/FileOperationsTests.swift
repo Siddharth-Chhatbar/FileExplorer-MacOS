@@ -6,6 +6,87 @@ import Testing
 
 @MainActor
 struct FileOperationsTests {
+    @Test func renamingAFileAndFolderPreservesTheirContents() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            let file = directory.appending(path: "report.txt")
+            let folder = directory.appending(path: "Folder.v1", directoryHint: .isDirectory)
+            let renamedFile = directory.appending(path: "draft #1.md")
+            let renamedFolder = directory.appending(path: "Folder.v2", directoryHint: .isDirectory)
+            let fileBytes = Data("report".utf8)
+            let nestedBytes = Data("nested".utf8)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try nestedBytes.write(to: folder.appending(path: "inside.txt"))
+            try fileBytes.write(to: file)
+
+            #expect(await FileOperations.rename(file, to: "draft #1.md") == .success(renamedFile))
+            #expect(await FileOperations.rename(folder, to: "Folder.v2") == .success(renamedFolder))
+            #expect(try filenames(in: directory) == ["draft #1.md", "Folder.v2"])
+            #expect(try Data(contentsOf: renamedFile) == fileBytes)
+            #expect(try Data(contentsOf: renamedFolder.appending(path: "inside.txt")) == nestedBytes)
+        }
+    }
+
+    @Test func renamingRejectsInvalidNamesWithoutChangingTheFolder() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+
+            #expect(await FileOperations.rename(source, to: "") == .failure(.emptyName))
+            #expect(await FileOperations.rename(source, to: "nested/name") == .failure(.invalidCharacter))
+            #expect(await FileOperations.rename(source, to: "name\0suffix") == .failure(.invalidCharacter))
+            #expect(await FileOperations.rename(source, to: ".") == .failure(.reservedName))
+            #expect(await FileOperations.rename(source, to: "..") == .failure(.reservedName))
+            #expect(try filenames(in: directory) == ["report.txt"])
+            #expect(try Data(contentsOf: source) == bytes)
+        }
+    }
+
+    @Test func renamingNeverReplacesAFileAHardLinkOrADanglingLink() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let sibling = directory.appending(path: "draft.txt")
+            let hardLink = directory.appending(path: "hard-link.txt")
+            let danglingLink = directory.appending(path: "dangling-link.txt")
+            let missing = directory.appending(path: "missing.txt")
+            let sourceBytes = Data("report".utf8)
+            let siblingBytes = Data("draft".utf8)
+            try sourceBytes.write(to: source)
+            try siblingBytes.write(to: sibling)
+            try FileManager.default.linkItem(at: source, to: hardLink)
+            try FileManager.default.createSymbolicLink(at: danglingLink, withDestinationURL: missing)
+
+            for target in [sibling, hardLink, danglingLink] {
+                #expect(await FileOperations.rename(source, to: target.lastPathComponent) == .failure(.nameCollision))
+            }
+
+            #expect(try Data(contentsOf: source) == sourceBytes)
+            #expect(try Data(contentsOf: sibling) == siblingBytes)
+            #expect(try Data(contentsOf: hardLink) == sourceBytes)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: danglingLink.path) == missing.path)
+            #expect(try filenames(in: directory) == ["report.txt", "draft.txt", "hard-link.txt", "dangling-link.txt"])
+        }
+    }
+
+    @Test func caseOnlyRenameUpdatesTheStoredSpellingAndTheSameNameLeavesItAlone() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            let source = directory.appending(path: "report.txt")
+            let renamed = directory.appending(path: "Report.txt")
+            let bytes = Data("report".utf8)
+            try bytes.write(to: source)
+
+            #expect(await FileOperations.rename(source, to: "report.txt") == .success(source))
+            #expect(try filenames(in: directory) == ["report.txt"])
+            #expect(await FileOperations.rename(source, to: "Report.txt") == .success(renamed))
+            #expect(try filenames(in: directory) == ["Report.txt"])
+            #expect(try Data(contentsOf: renamed) == bytes)
+        }
+    }
+
     @Test func progressUsesTheShortDelayOnlyAboveFiveHundredMegabytes() {
         typealias Presentation = BrowserSession.TransferPresentation
         #expect(Presentation.visibilityDelay(totalBytes: 500_000_001) == .milliseconds(500))

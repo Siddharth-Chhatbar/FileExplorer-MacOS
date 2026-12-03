@@ -59,11 +59,71 @@ final class BrowserSession {
         enum Kind: Equatable {
             case clipboard(operation: TransferOperation)
             case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
+            case renameRefresh(destination: URL, reason: String)
         }
 
         let id = UUID()
         let source: URL
         let kind: Kind
+    }
+
+    @Observable
+    final class RenameDraft {
+        struct ExtensionChange: Equatable {
+            fileprivate let id = UUID()
+            let name: String
+        }
+
+        enum State {
+            case editing(RenameFailure?)
+            case awaitingConfirmation(ExtensionChange)
+            case submitting
+            case renamed(URL)
+        }
+
+        let source: URL
+        let initialSelection: NSRange
+        fileprivate let initialExtension: String?
+        private(set) var text: String
+        fileprivate var state: State = .editing(nil)
+
+        var failure: RenameFailure? {
+            guard case let .editing(failure) = state else { return nil }
+            return failure
+        }
+
+        var extensionChange: ExtensionChange? {
+            guard case let .awaitingConfirmation(change) = state else { return nil }
+            return change
+        }
+
+        var isEditing: Bool {
+            if case .editing = state { return true }
+            return false
+        }
+
+        var isSubmitting: Bool {
+            switch state {
+            case .submitting, .renamed: true
+            case .editing, .awaitingConfirmation: false
+            }
+        }
+
+        init(entry: FileEntry) {
+            source = entry.url
+            text = entry.name
+            let name = entry.name as NSString
+            let fileExtension = name.pathExtension
+            initialExtension = entry.isRegularFile ? fileExtension : nil
+            let selection = entry.isRegularFile && !fileExtension.isEmpty ? name.deletingPathExtension : entry.name
+            initialSelection = NSRange(location: 0, length: selection.utf16.count)
+        }
+
+        func edit(_ text: String) {
+            guard isEditing else { return }
+            self.text = text
+            if failure != nil { state = .editing(nil) }
+        }
     }
 
     struct TransferPresentation {
@@ -135,6 +195,7 @@ final class BrowserSession {
     private(set) var sort = EntrySort()
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
+    private(set) var renameDraft: RenameDraft?
     var selection: Set<URL> = []
 
     var directory: URL? { snapshot?.directory }
@@ -197,7 +258,60 @@ final class BrowserSession {
         Self.openSessions.remove(self)
         cancelNavigation()
         refresh?.cancel()
+        cancelRename()
         clearTransferPresentation()
+    }
+
+    func beginRename() {
+        guard renameDraft == nil, let entry = selectedEntry else { return }
+        renameDraft = RenameDraft(entry: entry)
+    }
+
+    func cancelRename() {
+        renameDraft = nil
+    }
+
+    @discardableResult
+    func submitRename(_ draft: RenameDraft) -> Task<Void, Never>? {
+        guard renameDraft === draft, draft.isEditing else { return nil }
+        let name = draft.text
+        if let failure = FileOperations.invalidRenameName(name) {
+            draft.state = .editing(failure)
+            return nil
+        }
+        if let initialExtension = draft.initialExtension,
+           !initialExtension.utf8.elementsEqual((name as NSString).pathExtension.utf8) {
+            draft.state = .awaitingConfirmation(RenameDraft.ExtensionChange(name: name))
+            return nil
+        }
+        return performRename(draft, to: name)
+    }
+
+    func cancelExtensionChange(_ change: RenameDraft.ExtensionChange) {
+        guard let draft = renameDraft, draft.extensionChange == change else { return }
+        draft.state = .editing(nil)
+    }
+
+    @discardableResult
+    func confirmExtensionChange(_ change: RenameDraft.ExtensionChange) -> Task<Void, Never>? {
+        guard let draft = renameDraft, draft.extensionChange == change else { return nil }
+        return performRename(draft, to: change.name)
+    }
+
+    private func performRename(_ draft: RenameDraft, to name: String) -> Task<Void, Never>? {
+        guard let directory else { return nil }
+        draft.state = .submitting
+        return Task { [weak self] in
+            let result = await FileOperations.rename(draft.source, to: name)
+            guard let self, Self.openSessions.contains(self) else { return }
+            switch result {
+            case let .failure(reason):
+                if renameDraft === draft { draft.state = .editing(reason) }
+            case let .success(destination):
+                if renameDraft === draft { draft.state = .renamed(destination) }
+                await refresh(afterChanging: [directory.path])?.value
+            }
+        }
     }
 
     func reportClipboardFailure(for sources: [URL], operation: TransferOperation) {
@@ -319,6 +433,7 @@ final class BrowserSession {
     private func navigate(to destination: Destination) -> Task<Void, Never> {
         Self.openSessions.add(self)
         cancelNavigation()
+        cancelRename()
         let url: URL
         switch destination {
         case let .visit(directory): url = directory
@@ -351,6 +466,7 @@ final class BrowserSession {
     private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry], sortedBy requestedSort: EntrySort) {
         load = nil
         refresh?.cancel()
+        cancelRename()
         switch destination {
         case .visit where directory != url:
             if !history.isEmpty { history.removeSubrange((cursor + 1)...) }
@@ -377,11 +493,25 @@ final class BrowserSession {
         refresh?.cancel()
         let requestedSort = sort
         let request = Task { [weak self, readDirectory] in
-            guard let sorted = try? await Self.sortedRows(in: destination, by: requestedSort, read: readDirectory),
-                  !Task.isCancelled, let self, directory == destination else { return }
-            let rows = sort == requestedSort ? sorted : sorted.sorted(using: sort)
-            snapshot?.rows = rows
-            selection.formIntersection(rows.lazy.map(\.url))
+            do {
+                let sorted = try await Self.sortedRows(in: destination, by: requestedSort, read: readDirectory)
+                guard !Task.isCancelled, let self, directory == destination else { return }
+                let rows = sort == requestedSort ? sorted : sorted.sorted(using: sort)
+                snapshot?.rows = rows
+                if let draft = renameDraft, case let .renamed(renamedURL) = draft.state {
+                    if selection.remove(draft.source) != nil { selection.insert(renamedURL) }
+                    cancelRename()
+                }
+                selection.formIntersection(rows.lazy.map(\.url))
+            } catch {
+                guard !Task.isCancelled, let self, directory == destination,
+                      let draft = renameDraft, case let .renamed(renamedURL) = draft.state else { return }
+                operationFailures.append(OperationFailure(
+                    source: draft.source,
+                    kind: .renameRefresh(destination: renamedURL, reason: error.localizedDescription)
+                ))
+                cancelRename()
+            }
         }
         refresh = request
         return request
