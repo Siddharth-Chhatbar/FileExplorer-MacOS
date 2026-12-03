@@ -3,7 +3,9 @@ import Carbon.HIToolbox
 import SwiftUI
 
 enum ExplorerAction: CaseIterable {
-    case back, forward, parent, editPath, open
+    case back, forward, parent, editPath, open, copyFiles, pasteFiles
+
+    static let clipboardActions: [Self] = [.copyFiles, .pasteFiles]
 
     var title: String {
         switch self {
@@ -12,6 +14,8 @@ enum ExplorerAction: CaseIterable {
         case .parent: "Enclosing Folder"
         case .editPath: "Edit Path"
         case .open: "Open"
+        case .copyFiles: "Copy Files"
+        case .pasteFiles: "Paste Files"
         }
     }
 
@@ -22,6 +26,8 @@ enum ExplorerAction: CaseIterable {
         case .parent: "arrow.up"
         case .editPath: "location"
         case .open: "arrow.up.right"
+        case .copyFiles: "doc.on.doc"
+        case .pasteFiles: "clipboard"
         }
     }
 
@@ -32,6 +38,8 @@ enum ExplorerAction: CaseIterable {
         case .parent: KeyboardShortcut(.upArrow, modifiers: .option)
         case .editPath: KeyboardShortcut("l", modifiers: .command)
         case .open: KeyboardShortcut(.return, modifiers: [])
+        case .copyFiles: KeyboardShortcut("c", modifiers: .command)
+        case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
         }
     }
 }
@@ -50,13 +58,38 @@ struct ExplorerCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Navigate") {
-            ForEach(ExplorerAction.allCases, id: \.self) { action in
-                let enabled = actions?.enabled.contains(action) == true
-                Button(action.title) { actions?.perform(action) }
-                    .keyboardShortcut(enabled ? action.shortcut : nil)
-                    .disabled(!enabled)
-            }
+            actionItems(ExplorerAction.allCases.filter { !ExplorerAction.clipboardActions.contains($0) })
         }
+        CommandGroup(after: .pasteboard) {
+            actionItems(ExplorerAction.clipboardActions)
+        }
+    }
+
+    private func actionItems(_ items: [ExplorerAction]) -> some View {
+        ForEach(items, id: \.self) { action in
+            let enabled = actions?.enabled.contains(action) == true
+            Button(action.title) { actions?.perform(action) }
+                .keyboardShortcut(enabled ? action.shortcut : nil)
+                .disabled(!enabled)
+        }
+    }
+}
+
+@MainActor
+enum FileClipboard {
+    static func copy(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        return pasteboard.writeObjects(urls.map { $0 as NSURL })
+    }
+
+    static func sources() -> [URL] {
+        let items = NSPasteboard.general.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        )
+        return items?.compactMap { ($0 as? NSURL).map { $0 as URL } } ?? []
     }
 }
 
@@ -88,10 +121,15 @@ struct BrowserInputAliases: NSViewRepresentable {
             guard !(window.firstResponder is NSTextView) else { return event }
 
             let action: ExplorerAction
-            if modifiers == .option, event.charactersIgnoringModifiers?.lowercased() == "d" {
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if modifiers == .option, key == "d" {
                 action = .editPath
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {
                 action = .back
+            } else if modifiers == .command, key == "c" {
+                action = .copyFiles
+            } else if modifiers == .command, key == "v" {
+                action = .pasteFiles
             } else {
                 return event
             }

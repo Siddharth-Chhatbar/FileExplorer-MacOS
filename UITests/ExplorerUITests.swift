@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @MainActor
@@ -122,6 +123,149 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testMixedPasteRefreshesTheListAndShowsOnlyTheCollisionAcrossTheWindow() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let b = root.appending(path: "B")
+            let file = "alpha.txt"
+            let collision = "collision.txt"
+            let fileBytes = Data("the file to copy".utf8)
+            let sourceCollisionBytes = Data("source collision".utf8)
+            let destinationCollisionBytes = Data("existing destination".utf8)
+            try fileBytes.write(to: a.appending(path: file))
+            try sourceCollisionBytes.write(to: a.appending(path: collision))
+            try destinationCollisionBytes.write(to: b.appending(path: collision))
+
+            app.buttons["A"].click()
+            let path = app.textFields["explorer-path"]
+            assertPath(a, in: path)
+            nameCell(file, in: app).click()
+            XCUIElement.perform(withKeyModifiers: .command) {
+                nameCell(collision, in: app).click()
+            }
+            XCTAssertEqual(selectedNames(in: app), [file, collision])
+
+            copyFiles([file, collision].map { a.appending(path: $0) }, in: app)
+            let banner = errorBanner(in: app)
+            XCTAssertFalse(banner.exists)
+
+            submit(b, in: app)
+            assertPath(b, in: path)
+            let selected = "File with spaces.txt"
+            nameCell(selected, in: app).click()
+            let topOfContents = app.outlines["folder-contents"].frame.minY
+            app.typeKey("v", modifierFlags: .command)
+
+            XCTAssertTrue(banner.waitForExistence(timeout: 5))
+            XCTAssertTrue(row(file, in: app).waitForExistence(timeout: 5))
+            let errors = app.staticTexts.matching(identifier: "operation-error-message")
+            XCTAssertEqual(errors.count, 1)
+            assertText("Skipped \(collision). That name already exists in B.", in: errors.firstMatch)
+            assertBannerSpansWindow(banner, in: app)
+            XCTAssertEqual(try Data(contentsOf: b.appending(path: file)), fileBytes)
+            XCTAssertEqual(try Data(contentsOf: a.appending(path: file)), fileBytes)
+            XCTAssertEqual(try Data(contentsOf: a.appending(path: collision)), sourceCollisionBytes)
+            XCTAssertEqual(try Data(contentsOf: b.appending(path: collision)), destinationCollisionBytes)
+
+            XCTAssertEqual(selectedNames(in: app), [selected])
+            app.typeKey(.downArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), ["Link"])
+            app.buttons["dismiss-operation-errors"].click()
+            XCTAssertTrue(banner.waitForNonExistence(timeout: 2))
+            XCTAssertEqual(app.outlines["folder-contents"].frame.minY, topOfContents, accuracy: 1)
+            app.typeKey(.upArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), [selected])
+            app.typeKey(.leftArrow, modifierFlags: .option)
+            assertPath(a, in: path)
+            app.typeKey(.rightArrow, modifierFlags: .option)
+            assertPath(b, in: path)
+        }
+    }
+
+    func testRepeatedPasteInTheSameFolderShowsDuplicatesWithoutStatusFeedback() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "A")
+            let file = "report.txt"
+            let duplicates = ["report - copy.txt", "report - copy 2.txt"]
+            let contents = Data("original report".utf8)
+            try contents.write(to: folder.appending(path: file))
+            app.buttons["A"].click()
+            assertPath(folder, in: app.textFields["explorer-path"])
+            nameCell(file, in: app).click()
+            let contentsTable = app.outlines["folder-contents"]
+            let topOfContents = contentsTable.frame.minY
+            let banner = errorBanner(in: app)
+            copyFiles([folder.appending(path: file)], in: app)
+            XCTAssertFalse(banner.exists)
+            XCTAssertEqual(contentsTable.frame.minY, topOfContents, accuracy: 1)
+
+            for name in duplicates {
+                app.typeKey("v", modifierFlags: .command)
+                XCTAssertTrue(row(name, in: app).waitForExistence(timeout: 5))
+                XCTAssertEqual(try Data(contentsOf: folder.appending(path: name)), contents)
+                XCTAssertEqual(selectedNames(in: app), [file])
+                XCTAssertFalse(banner.exists)
+                XCTAssertEqual(contentsTable.frame.minY, topOfContents, accuracy: 1)
+            }
+            XCTAssertEqual(try Data(contentsOf: folder.appending(path: file)), contents)
+
+            app.typeKey("a", modifierFlags: .command)
+            XCTAssertEqual(selectedNames(in: app), Set(["Nested", file] + duplicates))
+        }
+    }
+
+    func testFinderFolderCopyCanBePastedWithItsNestedContents() throws {
+        try withExplorer { app, root in
+            let destination = root.appending(path: "B")
+            let folder = root.appending(path: "A/Nested", directoryHint: .isDirectory)
+            let inside = folder.appending(path: "inside.txt")
+            let contents = Data("copied from Finder".utf8)
+            try contents.write(to: inside)
+            submit(destination, in: app)
+            assertPath(destination, in: app.textFields["explorer-path"])
+
+            let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+            let clipboard = NSPasteboard.general
+            let changeCount = clipboard.changeCount
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+            finder.activate()
+            finder.typeKey("c", modifierFlags: .command)
+            XCTAssertGreaterThan(clipboard.changeCount, changeCount)
+            let finderURLs = clipboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            XCTAssertEqual(finderURLs?.compactMap { ($0 as? NSURL)?.resolvingSymlinksInPath?.path }, [
+                folder.resolvingSymlinksInPath().path
+            ])
+
+            app.activate()
+            app.typeKey("v", modifierFlags: .command)
+            XCTAssertTrue(row("Nested", in: app).waitForExistence(timeout: 8))
+            XCTAssertEqual(try Data(contentsOf: destination.appending(path: "Nested/inside.txt")), contents)
+            XCTAssertEqual(try Data(contentsOf: inside), contents)
+            XCTAssertFalse(errorBanner(in: app).exists)
+        }
+    }
+
+    func testPathEditorCopiesAndPastesTextWhileAFileIsSelected() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let b = root.appending(path: "B")
+            let path = app.textFields["explorer-path"]
+            submit(a, in: app)
+            assertPath(a, in: path)
+            XCTAssertEqual(selectedNames(in: app), ["Nested"])
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeKey("c", modifierFlags: .command)
+            app.typeText(b.path)
+            assertPath(b, in: path)
+            app.typeKey("a", modifierFlags: .command)
+            app.typeKey("v", modifierFlags: .command)
+            assertPath(a, in: path)
+            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertEqual(selectedNames(in: app), ["Nested"])
+        }
+    }
+
     private let files = (1...5).map { "\($0).txt" }
 
     private func withExplorer(_ test: (XCUIApplication, URL) throws -> Void) throws {
@@ -166,6 +310,44 @@ final class ExplorerUITests: XCTestCase {
         }
         if value != directory.path { value = field.value as? String }
         XCTAssertEqual(value, directory.path, file: file, line: line)
+    }
+
+    private func assertText(_ expected: String, in element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let value = element.value as? String ?? ""
+        let label = element.label
+        XCTAssertTrue(
+            value.contains(expected) || label.contains(expected),
+            "Expected \(expected) in value \(value) or label \(label).",
+            file: file,
+            line: line
+        )
+    }
+
+    private func copyFiles(_ urls: [URL], in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let clipboard = NSPasteboard.general
+        let changeCount = clipboard.changeCount
+        app.typeKey("c", modifierFlags: .command)
+        XCTAssertGreaterThan(clipboard.changeCount, changeCount, file: file, line: line)
+        let items = clipboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        let paths = items?.compactMap { ($0 as? NSURL)?.resolvingSymlinksInPath?.path }
+        XCTAssertEqual(paths, urls.map { $0.resolvingSymlinksInPath().path }, file: file, line: line)
+    }
+
+    private func errorBanner(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["operation-error-banner"].firstMatch
+    }
+
+    private func assertBannerSpansWindow(_ banner: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let frame = banner.frame
+        let window = app.windows.firstMatch.frame
+        let sidebar = app.descendants(matching: .any)["explorer-sidebar"].firstMatch
+        XCTAssertEqual(frame.minX, window.minX, accuracy: 1, file: file, line: line)
+        XCTAssertEqual(frame.maxX, window.maxX, accuracy: 1, file: file, line: line)
+        let message = app.staticTexts.matching(identifier: "operation-error-message").firstMatch
+        XCTAssertGreaterThanOrEqual(message.frame.minY, app.buttons["Back"].frame.maxY, file: file, line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, sidebar.frame.minY, file: file, line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, app.textFields["explorer-path"].frame.minY, file: file, line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, app.outlines["folder-contents"].frame.minY, file: file, line: line)
     }
 
     private func detailRows(in app: XCUIApplication) -> XCUIElementQuery {

@@ -11,6 +11,7 @@
 
 ## Build and verify
 
+- Every test, benchmark, and manual verification must use mock files created in a temporary folder. Never test with actual user files.
 - Open `FileExplorer.xcodeproj` and run the shared `FileExplorer` scheme on My Mac. The deployment target is macOS 15. Use a logged-in macOS desktop session for the UI tests.
 - Run these commands from the repository root.
 

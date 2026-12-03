@@ -20,27 +20,38 @@ struct ExplorerView: View {
     private let environment = ProcessInfo.processInfo.environment
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            VStack(spacing: 0) {
-                pathBar
+        VStack(spacing: 0) {
+            if !session.operationFailures.isEmpty {
+                operationErrors
                 Divider()
-                DetailsTable(session: session, activate: activate)
-                    .focused($focus, equals: .details)
+            }
+            NavigationSplitView {
+                sidebar
+            } detail: {
+                VStack(spacing: 0) {
+                    pathBar
+                    Divider()
+                    DetailsTable(session: session, activate: activate)
+                        .focused($focus, equals: .details)
+                }
             }
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                navigationButton(.back)
-                navigationButton(.forward)
-                navigationButton(.parent)
+                toolbarButton(.back)
+                toolbarButton(.forward)
+                toolbarButton(.parent)
+            }
+            ToolbarItemGroup {
+                toolbarButton(.copyFiles)
+                toolbarButton(.pasteFiles)
             }
         }
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .background(BrowserInputAliases { action, eventType in
             if eventType == .keyDown {
                 guard focus != .path, action != .back || focus == .details else { return false }
+                if ExplorerAction.clipboardActions.contains(action), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
             }
@@ -54,7 +65,7 @@ struct ExplorerView: View {
             } ?? home
             follow(session.visit(initial))
         }
-        .onDisappear { session.cancelNavigation() }
+        .onDisappear { session.cancelReads() }
     }
 
     private var displayedPath: String {
@@ -100,7 +111,66 @@ struct ExplorerView: View {
         }
         .listStyle(.sidebar)
         .accessibilityLabel("Locations")
+        .accessibilityIdentifier("explorer-sidebar")
         .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 280)
+    }
+
+    private var operationErrors: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.red)
+                .frame(height: 20)
+                .accessibilityHidden(true)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(session.operationFailures) { failure in
+                        let message = operationErrorMessage(failure)
+                        Text(message)
+                            .lineLimit(1)
+                            .frame(height: 20)
+                            .help(message)
+                            .accessibilityIdentifier("operation-error-message")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: CGFloat(min(session.operationFailures.count, 4) * 20))
+
+            Button {
+                session.dismissOperationFailures()
+                if focus != .path { focus = .details }
+            } label: {
+                Image(systemName: "xmark")
+                    .frame(width: 20, height: 20)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Dismiss errors")
+            .accessibilityLabel("Dismiss errors")
+            .accessibilityIdentifier("dismiss-operation-errors")
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("operation-error-banner")
+    }
+
+    private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
+        let name = failure.source.lastPathComponent
+        switch failure.kind {
+        case .clipboard:
+            return "Couldn’t copy \(name) to the clipboard. The clipboard rejected the file."
+        case let .paste(destination, .nameCollision):
+            return "Skipped \(name). That name already exists in \(destination.lastPathComponent)."
+        case let .paste(destination, .destinationInsideSource):
+            return "Skipped \(name). \(destination.lastPathComponent) is inside that folder."
+        case let .paste(destination, .filesystem(reason)):
+            return "Couldn’t copy \(name) to \(destination.lastPathComponent). \(reason)"
+        }
     }
 
     private var locations: [Location] {
@@ -117,7 +187,7 @@ struct ExplorerView: View {
         return locations
     }
 
-    private func navigationButton(_ action: ExplorerAction) -> some View {
+    private func toolbarButton(_ action: ExplorerAction) -> some View {
         Button { perform(action) } label: {
             Label(action.title, systemImage: action.icon)
         }
@@ -140,6 +210,8 @@ struct ExplorerView: View {
         case .parent: session.parent != nil
         case .editPath: true
         case .open: session.selectedEntry != nil
+        case .copyFiles: !session.selection.isEmpty
+        case .pasteFiles: session.directory != nil
         }
     }
 
@@ -167,6 +239,11 @@ struct ExplorerView: View {
             }
         case .open:
             if let entry = session.selectedEntry { activate(entry) }
+        case .copyFiles:
+            let urls = session.selectedURLs
+            if !urls.isEmpty, !FileClipboard.copy(urls) { session.reportClipboardFailure(for: urls) }
+        case .pasteFiles:
+            session.paste(FileClipboard.sources())
         }
     }
 
