@@ -16,7 +16,77 @@ enum TransferFailure: Equatable, Sendable {
     case nameCollision
     case destinationInsideSource
     case crossVolume
+    case replacementSourceChanged
+    case replacementDestinationChanged
+    case replacementRecovery(URL)
     case filesystem(String)
+}
+
+private struct FileIdentity: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let generation: UInt32
+    let birth: FileTime
+
+    init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
+        generation = info.st_gen
+        birth = FileTime(info.st_birthtimespec)
+    }
+}
+
+private struct FileTime: Equatable, Sendable {
+    let seconds: Int
+    let nanoseconds: Int
+
+    init(_ time: timespec) {
+        seconds = time.tv_sec
+        nanoseconds = time.tv_nsec
+    }
+}
+
+private struct FileVersion: Equatable, Sendable {
+    let identity: FileIdentity
+    let modification: FileTime
+    let size: off_t
+    let mode: mode_t
+    let owner: uid_t
+    let group: gid_t
+    let flags: UInt32
+    let links: nlink_t
+
+    init(_ info: stat) {
+        identity = FileIdentity(info)
+        modification = FileTime(info.st_mtimespec)
+        size = info.st_size
+        mode = info.st_mode
+        owner = info.st_uid
+        group = info.st_gid
+        flags = info.st_flags
+        links = info.st_nlink
+    }
+}
+
+struct CopyReplacement: Equatable, Identifiable, Sendable {
+    let id = UUID()
+    let source: URL
+    let destination: URL
+    fileprivate let directoryIdentity: FileIdentity
+    fileprivate let sourceVersion: FileVersion
+    fileprivate let sourceChangeTime: FileTime
+    fileprivate let destinationVersion: FileVersion
+    fileprivate let destinationChangeTime: FileTime
+
+    fileprivate init(source: URL, destination: URL, directory: stat, sourceInfo: stat, destinationInfo: stat) {
+        self.source = source
+        self.destination = destination
+        directoryIdentity = FileIdentity(directory)
+        sourceVersion = FileVersion(sourceInfo)
+        sourceChangeTime = FileTime(sourceInfo.st_ctimespec)
+        destinationVersion = FileVersion(destinationInfo)
+        destinationChangeTime = FileTime(destinationInfo.st_ctimespec)
+    }
 }
 
 enum RenameFailure: Error, Equatable, Sendable {
@@ -39,6 +109,7 @@ enum RenameFailure: Error, Equatable, Sendable {
 
 enum TransferOutcome: Equatable, Sendable {
     case transferred
+    case replacementRequired(CopyReplacement)
     case failure(TransferFailure)
 }
 
@@ -67,10 +138,17 @@ struct TransferJob: Sendable {
 
     let id = UUID()
     let batch: TransferBatch
+    fileprivate let replacement: CopyReplacement?
     private let state = OSAllocatedUnfairLock(initialState: State.queued)
 
     init(_ batch: TransferBatch) {
         self.batch = batch
+        replacement = nil
+    }
+
+    init(replacing replacement: CopyReplacement) {
+        batch = TransferBatch(operation: .copy, sources: [replacement.source], destination: replacement.destination)
+        self.replacement = replacement
     }
 
     var isActive: Bool {
@@ -142,7 +220,8 @@ enum FileOperations {
     static func transfer(
         _ job: TransferJob,
         onSameVolume: @escaping @Sendable (dev_t, dev_t) -> Bool = { $0 == $1 },
-        observe: (@Sendable (TransferEvent) -> Void)? = nil
+        observe: (@Sendable (TransferEvent) -> Void)? = nil,
+        beforeReplacementPublication: (@Sendable () -> Void)? = nil
     ) -> AsyncStream<TransferEvent> {
         AsyncStream { continuation in
             queue.async {
@@ -174,11 +253,15 @@ enum FileOperations {
                     do {
                         try job.checkCancellation()
                         let outcome: TransferOutcome
-                        switch input {
-                        case let .success(info):
-                            outcome = try transfer(source, info: info, job: job, onSameVolume: onSameVolume, reportBytes: progress.addBytes)
-                        case let .failure(error):
-                            outcome = .failure(.filesystem(error.localizedDescription))
+                        if let replacement = job.replacement {
+                            outcome = try replace(replacement, job: job, reportBytes: progress.addBytes, beforePublication: beforeReplacementPublication)
+                        } else {
+                            switch input {
+                            case let .success(info):
+                                outcome = try transfer(source, info: info, job: job, onSameVolume: onSameVolume, reportBytes: progress.addBytes)
+                            case let .failure(error):
+                                outcome = .failure(.filesystem(error.localizedDescription))
+                            }
                         }
                         if batch.operation == .move, outcome == .transferred { progress.itemMoved() }
                         emit(.itemFinished(TransferResult(source: source, outcome: outcome)))
@@ -324,14 +407,18 @@ enum FileOperations {
             let published = directory.appending(path: source.lastPathComponent, directoryHint: directoryHint)
             if !sameFolder {
                 do {
-                    _ = try fileInfo(at: published, followingSymlinks: false)
-                    return .failure(.nameCollision)
+                    let existing = try fileInfo(at: published, followingSymlinks: false)
+                    return collision(source, info: sourceInfo, batch: batch, directory: destinationInfo, existing: existing)
                 } catch let error as POSIXError where error.code == .ENOENT {}
             }
 
             switch batch.operation {
             case .copy:
-                return try copy(source, into: directory, published: published, sameFolder: sameFolder, directoryHint: directoryHint, job: job, reportBytes: reportBytes)
+                let outcome = try copy(source, into: directory, published: published, sameFolder: sameFolder, directoryHint: directoryHint, job: job, reportBytes: reportBytes)
+                if outcome == .failure(.nameCollision), let existing = try? fileInfo(at: published, followingSymlinks: false) {
+                    return collision(source, info: sourceInfo, batch: batch, directory: destinationInfo, existing: existing)
+                }
+                return outcome
             case .move:
                 if sameFolder { return .failure(.nameCollision) }
                 try job.checkCancellation()
@@ -340,6 +427,16 @@ enum FileOperations {
         } catch let error as POSIXError where batch.operation == .move && error.code == .EXDEV {
             return .failure(.crossVolume)
         }
+    }
+
+    private static func collision(_ source: URL, info: stat, batch: TransferBatch, directory: stat, existing: stat) -> TransferOutcome {
+        guard batch.operation == .copy, info.st_mode & S_IFMT == S_IFREG, existing.st_mode & S_IFMT == S_IFREG else {
+            return .failure(.nameCollision)
+        }
+        return .replacementRequired(CopyReplacement(
+            source: source, destination: batch.destination, directory: directory,
+            sourceInfo: info, destinationInfo: existing
+        ))
     }
 
     private static func copy(
@@ -380,6 +477,157 @@ enum FileOperations {
             if try renameExclusively(staged, to: duplicate) { return .transferred }
             number += 1
         }
+    }
+
+    private static func replace(
+        _ replacement: CopyReplacement,
+        job: TransferJob,
+        reportBytes: @escaping (Int64) -> Void,
+        beforePublication: (() -> Void)?
+    ) throws -> TransferOutcome {
+        func sourceMatches(_ info: stat?) -> Bool {
+            guard let info else { return false }
+            return FileVersion(info) == replacement.sourceVersion && FileTime(info.st_ctimespec) == replacement.sourceChangeTime
+        }
+
+        func directoryMatches() -> Bool {
+            guard let info = try? fileInfo(at: replacement.destination, followingSymlinks: true) else { return false }
+            return FileIdentity(info) == replacement.directoryIdentity
+        }
+
+        let name = replacement.source.lastPathComponent
+        guard sourceMatches(try? fileInfo(at: replacement.source, followingSymlinks: false)) else {
+            return .failure(.replacementSourceChanged)
+        }
+        guard directoryMatches() else { return .failure(.replacementDestinationChanged) }
+        let source = try openFile(replacement.source, flags: O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        defer { close(source) }
+        let directory = try openFile(replacement.destination, flags: O_RDONLY | O_DIRECTORY)
+        defer { close(directory) }
+
+        func destinationMatches() -> Bool {
+            guard let info = try? entryInfo(in: directory, name: name) else { return false }
+            return FileVersion(info) == replacement.destinationVersion && FileTime(info.st_ctimespec) == replacement.destinationChangeTime
+        }
+
+        guard sourceMatches(try descriptorInfo(source)) else { return .failure(.replacementSourceChanged) }
+        guard FileIdentity(try descriptorInfo(directory)) == replacement.directoryIdentity,
+              directoryMatches(), destinationMatches() else {
+            return .failure(.replacementDestinationChanged)
+        }
+        try job.checkCancellation()
+        let stagingName = ".file-explorer-copy-\(UUID())"
+        guard mkdirat(directory, stagingName, 0o700) == 0 else { throw posixError(errno) }
+        let staging = openat(directory, stagingName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard staging >= 0 else { throw posixError(errno) }
+        defer { close(staging) }
+        let stagingIdentity = FileIdentity(try descriptorInfo(staging))
+        defer {
+            if let info = try? entryInfo(in: directory, name: stagingName), FileIdentity(info) == stagingIdentity {
+                _ = unlinkat(directory, stagingName, AT_REMOVEDIR)
+            }
+        }
+        let item = "item"
+        let staged = openat(staging, item, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard staged >= 0 else { throw posixError(errno) }
+        defer { close(staged) }
+        var ownsStagedEntry = true
+        defer {
+            if ownsStagedEntry {
+                removeStagedFile(staged, in: staging, name: item)
+            }
+        }
+
+        try StagedCopy(job: job, reportBytes: reportBytes).write(from: source, to: staged)
+        guard sourceMatches(try descriptorInfo(source)),
+              sourceMatches(try? fileInfo(at: replacement.source, followingSymlinks: false)) else {
+            return .failure(.replacementSourceChanged)
+        }
+        guard directoryMatches(), destinationMatches() else { return .failure(.replacementDestinationChanged) }
+        let stagedVersion = FileVersion(try descriptorInfo(staged))
+        guard let stagedInfo = try? entryInfo(in: staging, name: item), FileVersion(stagedInfo) == stagedVersion else {
+            return .failure(.replacementDestinationChanged)
+        }
+
+        beforePublication?()
+        try job.checkCancellation()
+        do {
+            try swapEntries(in: staging, item, with: name, in: directory)
+        } catch let error as POSIXError {
+            guard directoryMatches(), destinationMatches() else { return .failure(.replacementDestinationChanged) }
+            throw error
+        }
+        ownsStagedEntry = false
+
+        let displaced = try? entryInfo(in: staging, name: item)
+        let published = try? entryInfo(in: directory, name: name)
+        if let displaced, let published, directoryMatches(),
+           FileVersion(published) == stagedVersion, FileVersion(displaced) == replacement.destinationVersion {
+            if let current = try? entryInfo(in: staging, name: item),
+               FileVersion(current) == replacement.destinationVersion,
+               FileTime(current.st_ctimespec) == FileTime(displaced.st_ctimespec),
+               unlinkat(staging, item, 0) == 0 {
+                return .transferred
+            }
+        } else if let published,
+                  FileVersion(published) == stagedVersion,
+                  (try? swapEntries(in: staging, item, with: name, in: directory)) != nil,
+                  let restored = try? entryInfo(in: staging, name: item),
+                  FileVersion(restored) == stagedVersion {
+            ownsStagedEntry = true
+            return .failure(.replacementDestinationChanged)
+        }
+        let recovery = (descriptorPath(staging) ?? replacement.destination.appending(path: stagingName))
+            .appending(path: item)
+        return .failure(.replacementRecovery(recovery))
+    }
+
+    private static func swapEntries(in staging: Int32, _ item: String, with name: String, in directory: Int32) throws {
+        guard renameatx_np(staging, item, directory, name, UInt32(RENAME_SWAP)) == 0 else { throw posixError(errno) }
+    }
+
+    private static func removeStagedFile(_ descriptor: Int32, in staging: Int32, name: String) {
+        guard let original = try? descriptorInfo(descriptor),
+              let info = try? entryInfo(in: staging, name: name),
+              sameFile(info, original), info.st_nlink == 1 else { return }
+        if unlinkat(staging, name, 0) == 0 { return }
+
+        let removableFlags = UInt32(UF_IMMUTABLE | UF_APPEND)
+        guard let current = try? descriptorInfo(descriptor),
+              current.st_nlink == 1, current.st_flags & removableFlags != 0,
+              fchflags(descriptor, current.st_flags & ~removableFlags) == 0,
+              let remaining = try? entryInfo(in: staging, name: name),
+              sameFile(remaining, original) else { return }
+        _ = unlinkat(staging, name, 0)
+    }
+
+    private static func openFile(_ url: URL, flags: Int32) throws -> Int32 {
+        try url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            let descriptor = open(path, flags)
+            guard descriptor >= 0 else { throw posixError(errno) }
+            return descriptor
+        }
+    }
+
+    private static func descriptorPath(_ descriptor: Int32) -> URL? {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return path.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress, fcntl(descriptor, F_GETPATH, base) == 0 else { return nil }
+            return URL(fileURLWithFileSystemRepresentation: base, isDirectory: true, relativeTo: nil)
+        }
+    }
+
+    private static func descriptorInfo(_ descriptor: Int32) throws -> stat {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw posixError(errno) }
+        return info
+    }
+
+    private static func entryInfo(in directory: Int32, name: String) throws -> stat {
+        var info = stat()
+        guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixError(errno) }
+        return info
     }
 
     private static func removeStaging(_ staging: URL) {
@@ -424,6 +672,25 @@ enum FileOperations {
         }
 
         func write(_ source: URL, to destination: URL, recursive: Bool) throws {
+            var flags = COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW | COPYFILE_DATA_SPARSE
+            if recursive { flags |= COPYFILE_RECURSIVE }
+            try write { state in
+                try source.withUnsafeFileSystemRepresentation { sourcePath in
+                    try destination.withUnsafeFileSystemRepresentation { destinationPath in
+                        guard let sourcePath, let destinationPath else { throw POSIXError(.EINVAL) }
+                        return copyfile(sourcePath, destinationPath, state, UInt32(flags))
+                    }
+                }
+            }
+        }
+
+        func write(from source: Int32, to destination: Int32) throws {
+            try write { state in
+                fcopyfile(source, destination, state, UInt32(COPYFILE_ALL | COPYFILE_DATA_SPARSE))
+            }
+        }
+
+        private func write(_ copyFile: (copyfile_state_t) throws -> Int32) throws {
             guard let state = copyfile_state_alloc() else { throw POSIXError(.ENOMEM) }
             defer { copyfile_state_free(state) }
 
@@ -437,18 +704,11 @@ enum FileOperations {
                 throw posixError(errno)
             }
 
-            var flags = COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW | COPYFILE_DATA_SPARSE
-            if recursive { flags |= COPYFILE_RECURSIVE }
-            try source.withUnsafeFileSystemRepresentation { sourcePath in
-                try destination.withUnsafeFileSystemRepresentation { destinationPath in
-                    guard let sourcePath, let destinationPath else { throw POSIXError(.EINVAL) }
-                    let status = copyfile(sourcePath, destinationPath, state, UInt32(flags))
-                    let code = errno
-                    try job.checkCancellation()
-                    if let callbackError { throw posixError(callbackError) }
-                    guard status == 0 else { throw posixError(code) }
-                }
-            }
+            let status = try copyFile(state)
+            let code = errno
+            try job.checkCancellation()
+            if let callbackError { throw posixError(callbackError) }
+            guard status == 0 else { throw posixError(code) }
         }
 
         private func status(kind: Int32, stage: Int32, state: copyfile_state_t) -> Int32 {

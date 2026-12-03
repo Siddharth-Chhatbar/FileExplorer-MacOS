@@ -295,9 +295,12 @@ final class ExplorerUITests: XCTestCase {
             let fileBytes = Data("the file to copy".utf8)
             let sourceCollisionBytes = Data("source collision".utf8)
             let destinationCollisionBytes = Data("existing destination".utf8)
+            let existingFolder = b.appending(path: collision, directoryHint: .isDirectory)
+            let existingFile = existingFolder.appending(path: "existing.txt")
             try fileBytes.write(to: a.appending(path: file))
             try sourceCollisionBytes.write(to: a.appending(path: collision))
-            try destinationCollisionBytes.write(to: b.appending(path: collision))
+            try FileManager.default.createDirectory(at: existingFolder, withIntermediateDirectories: false)
+            try destinationCollisionBytes.write(to: existingFile)
 
             app.buttons["A"].click()
             let path = app.textFields["explorer-path"]
@@ -328,7 +331,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: b.appending(path: file)), fileBytes)
             XCTAssertEqual(try Data(contentsOf: a.appending(path: file)), fileBytes)
             XCTAssertEqual(try Data(contentsOf: a.appending(path: collision)), sourceCollisionBytes)
-            XCTAssertEqual(try Data(contentsOf: b.appending(path: collision)), destinationCollisionBytes)
+            XCTAssertEqual(try Data(contentsOf: existingFile), destinationCollisionBytes)
 
             XCTAssertEqual(selectedNames(in: app), [selected])
             app.typeKey(.downArrow, modifierFlags: [])
@@ -342,6 +345,60 @@ final class ExplorerUITests: XCTestCase {
             assertPath(a, in: path)
             app.typeKey(.rightArrow, modifierFlags: .option)
             assertPath(b, in: path)
+        }
+    }
+
+    func testCopyOffersSkipAndReplaceForEachExistingFileWhileOtherItemsCopy() throws {
+        try withExplorer { app, root in
+            let source = root.appending(path: "A", directoryHint: .isDirectory)
+            let destination = root.appending(path: "B", directoryHint: .isDirectory)
+            let names = ["keep.txt", "new.txt", "replace.txt"]
+            let original = Data("existing destination".utf8)
+            let copied = Data("source to copy".utf8)
+            for name in names { try copied.write(to: source.appending(path: name)) }
+            let kept = destination.appending(path: names[0])
+            let added = destination.appending(path: names[1])
+            let replaced = destination.appending(path: names[2])
+            try original.write(to: kept)
+            try original.write(to: replaced)
+
+            app.buttons["A"].click()
+            assertPath(source, in: app.textFields["explorer-path"])
+            nameCell(names[0], in: app).click()
+            XCUIElement.perform(withKeyModifiers: .command) {
+                nameCell(names[1], in: app).click()
+                nameCell(names[2], in: app).click()
+            }
+            copyFiles(names.map { source.appending(path: $0) }, in: app)
+            submit(destination, in: app)
+            assertPath(destination, in: app.textFields["explorer-path"])
+            app.typeKey("v", modifierFlags: .command)
+
+            let first = app.staticTexts["Replace “\(names[0])”?"]
+            let second = app.staticTexts["Replace “\(names[2])”?"]
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Skip"].isEnabled)
+            XCTAssertTrue(app.buttons["Replace"].isEnabled)
+            XCTAssertTrue(row(names[1], in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(try Data(contentsOf: added), copied)
+            XCTAssertEqual(try Data(contentsOf: kept), original)
+            XCTAssertEqual(try Data(contentsOf: replaced), original)
+            app.buttons["Skip"].click()
+
+            XCTAssertTrue(second.waitForExistence(timeout: 5))
+            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertEqual(try Data(contentsOf: kept), original)
+            XCTAssertEqual(try Data(contentsOf: replaced), original)
+            app.buttons["Replace"].click()
+
+            let published = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? Data(contentsOf: replaced)) == copied
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [published], timeout: 5), .completed)
+            XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertEqual(try Data(contentsOf: kept), original)
+            for name in names { XCTAssertEqual(try Data(contentsOf: source.appending(path: name)), copied) }
         }
     }
 

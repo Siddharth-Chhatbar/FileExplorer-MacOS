@@ -170,6 +170,11 @@ final class BrowserSession {
         var progress: TransferProgress = .indeterminate
     }
 
+    private struct PendingCopyReplacement {
+        let request: CopyReplacement
+        let runTransfer: RunTransfer
+    }
+
     private enum Destination {
         case visit(URL)
         case history(Int)
@@ -196,8 +201,13 @@ final class BrowserSession {
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
     private(set) var renameDraft: RenameDraft?
+    private var runningTransfers = 0
+    private var pendingCopyReplacements: [PendingCopyReplacement] = []
     var selection: Set<URL> = []
 
+    var copyReplacement: CopyReplacement? {
+        runningTransfers == 0 ? pendingCopyReplacements.first?.request : nil
+    }
     var directory: URL? { snapshot?.directory }
     var rows: [FileEntry] { snapshot?.rows ?? [] }
     var canGoBack: Bool { cursor > 0 }
@@ -260,6 +270,7 @@ final class BrowserSession {
         refresh?.cancel()
         cancelRename()
         clearTransferPresentation()
+        pendingCopyReplacements.removeAll()
     }
 
     func beginRename() {
@@ -321,20 +332,37 @@ final class BrowserSession {
     @discardableResult
     func paste(
         from clipboard: FileClipboard,
-        runTransfer: RunTransfer = { FileOperations.transfer($0) }
+        runTransfer: @escaping RunTransfer = { FileOperations.transfer($0) }
     ) -> Task<Void, Never>? {
         guard let directory else { return nil }
-        let paste = clipboard.beginPaste()
         let batch: TransferBatch
-        switch paste {
+        let finishMove: (FileClipboard, FileClipboard.Move)?
+        switch clipboard.beginPaste() {
         case let .copy(sources):
             batch = TransferBatch(operation: .copy, sources: sources, destination: directory)
+            finishMove = nil
         case let .move(move):
             batch = TransferBatch(operation: .move, sources: move.sources, destination: directory)
+            finishMove = (clipboard, move)
         }
         guard !batch.sources.isEmpty else { return nil }
+        return performTransfer(TransferJob(batch), runTransfer: runTransfer, finishMove: finishMove)
+    }
 
-        let job = TransferJob(batch)
+    @discardableResult
+    func resolveCopyReplacement(_ request: CopyReplacement, replace: Bool) -> Task<Void, Never>? {
+        guard let pending = pendingCopyReplacements.first, pending.request.id == request.id else { return nil }
+        pendingCopyReplacements.removeFirst()
+        guard replace else { return nil }
+        return performTransfer(TransferJob(replacing: pending.request), runTransfer: pending.runTransfer)
+    }
+
+    private func performTransfer(
+        _ job: TransferJob,
+        runTransfer: @escaping RunTransfer,
+        finishMove: (FileClipboard, FileClipboard.Move)? = nil
+    ) -> Task<Void, Never> {
+        runningTransfers += 1
         let events = runTransfer(job)
         return Task { [weak self] in
             var succeeded: Set<URL> = []
@@ -342,12 +370,13 @@ final class BrowserSession {
                 if case let .itemFinished(result) = event, result.outcome == .transferred {
                     succeeded.insert(result.source)
                 }
-                self?.receive(event, for: job)
+                self?.receive(event, for: job, runTransfer: runTransfer)
             }
 
             if self?.activeTransfer?.job.id == job.id { self?.clearTransferPresentation() }
-            var changed: Set<URL> = [directory]
-            if case let .move(move) = paste {
+            self?.runningTransfers -= 1
+            var changed: Set<URL> = [job.batch.destination]
+            if let (clipboard, move) = finishMove {
                 clipboard.finish(move, succeeded: succeeded)
                 guard !succeeded.isEmpty else { return }
                 changed.formUnion(succeeded.lazy.map { $0.deletingLastPathComponent() })
@@ -367,7 +396,7 @@ final class BrowserSession {
         transferPresentation?.isCanceling = true
     }
 
-    private func receive(_ event: TransferEvent, for job: TransferJob) {
+    private func receive(_ event: TransferEvent, for job: TransferJob, runTransfer: @escaping RunTransfer) {
         guard Self.openSessions.contains(self) else { return }
         switch event {
         case let .started(startedAt):
@@ -383,11 +412,17 @@ final class BrowserSession {
             guard activeTransfer?.job.id == job.id else { return }
             updateTransferProgress(progress)
         case let .itemFinished(result):
-            guard case let .failure(reason) = result.outcome else { return }
-            operationFailures.append(OperationFailure(
-                source: result.source,
-                kind: .paste(operation: job.batch.operation, destination: job.batch.destination, reason: reason)
-            ))
+            switch result.outcome {
+            case .transferred:
+                return
+            case let .replacementRequired(request):
+                pendingCopyReplacements.append(PendingCopyReplacement(request: request, runTransfer: runTransfer))
+            case let .failure(reason):
+                operationFailures.append(OperationFailure(
+                    source: result.source,
+                    kind: .paste(operation: job.batch.operation, destination: job.batch.destination, reason: reason)
+                ))
+            }
         }
     }
 

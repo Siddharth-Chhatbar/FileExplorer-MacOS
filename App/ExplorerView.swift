@@ -66,6 +66,12 @@ struct ExplorerView: View {
         } message: { change in
             Text("Renaming this file to “\(change.name)” may change which apps can open it.")
         }
+        .background {
+            CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
+                session.resolveCopyReplacement(request, replace: replace)
+                if focus != .path, session.renameDraft == nil { focus = .details }
+            }
+        }
         .background(BrowserInputAliases { action, eventType in
             if eventType == .keyDown {
                 guard focus != .path, action != .back || focus == .details else { return false }
@@ -278,6 +284,12 @@ struct ExplorerView: View {
             return "Skipped \(name). \(destination.lastPathComponent) is inside that folder."
         case let .paste(_, destination, .crossVolume):
             return "Skipped \(name). Moving to \(destination.lastPathComponent) requires the same volume."
+        case let .paste(_, destination, .replacementSourceChanged):
+            return "Couldn’t replace \(name) in \(destination.lastPathComponent). The source file changed."
+        case let .paste(_, destination, .replacementDestinationChanged):
+            return "Couldn’t replace \(name) in \(destination.lastPathComponent). The destination changed."
+        case let .paste(_, destination, .replacementRecovery(location)):
+            return "Couldn’t finish replacing \(name) in \(destination.lastPathComponent). Check \(location.path) for the displaced item."
         case let .paste(operation, destination, .filesystem(reason)):
             let verb = operation == .move ? "move" : "copy"
             return "Couldn’t \(verb) \(name) to \(destination.lastPathComponent). \(reason)"
@@ -391,6 +403,58 @@ struct ExplorerView: View {
             guard !request.isCancelled, session.error == nil, session.directory != nil else { return }
             pathDraft = nil
             focus = .details
+        }
+    }
+}
+
+private struct CopyReplacementPrompt: NSViewRepresentable {
+    let replacement: CopyReplacement?
+    let respond: (CopyReplacement, Bool) -> Void
+
+    func makeNSView(context: Context) -> Presenter { Presenter() }
+
+    func updateNSView(_ view: Presenter, context: Context) {
+        view.replacement = replacement
+        view.respond = respond
+        view.presentIfNeeded()
+    }
+
+    final class Presenter: NSView {
+        var replacement: CopyReplacement?
+        var respond: ((CopyReplacement, Bool) -> Void)?
+        private var presenting = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let notifications = NotificationCenter.default
+            notifications.removeObserver(self, name: NSWindow.didEndSheetNotification, object: nil)
+            if let window {
+                notifications.addObserver(self, selector: #selector(sheetDidEnd(_:)), name: NSWindow.didEndSheetNotification, object: window)
+            }
+            presentIfNeeded()
+        }
+
+        @objc private func sheetDidEnd(_ notification: Notification) {
+            Task { [weak self] in self?.presentIfNeeded() }
+        }
+
+        func presentIfNeeded() {
+            guard !presenting, let replacement, let window, window.attachedSheet == nil else { return }
+            presenting = true
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Replace “\(replacement.source.lastPathComponent)”?"
+            alert.informativeText = "“\(replacement.destination.path)” already contains a file with that name."
+            let confirm = alert.addButton(withTitle: "Replace")
+            confirm.hasDestructiveAction = true
+            confirm.keyEquivalent = ""
+            alert.addButton(withTitle: "Skip").keyEquivalent = "\u{1b}"
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                presenting = false
+                self.replacement = nil
+                respond?(replacement, response == .alertFirstButtonReturn)
+            }
         }
     }
 }

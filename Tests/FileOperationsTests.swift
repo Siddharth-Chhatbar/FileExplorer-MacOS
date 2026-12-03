@@ -356,11 +356,213 @@ struct FileOperationsTests {
                 #expect(results == [TransferResult(source: source, outcome: .transferred)])
                 #expect(try Data(contentsOf: destination.appending(path: "Notes.txt")) == sourceBytes)
             } else {
-                #expect(results == [TransferResult(source: source, outcome: .failure(.nameCollision))])
+                let result = try #require(results.first)
+                guard case let .replacementRequired(request) = result.outcome else {
+                    Issue.record("Expected a replacement request for the existing file.")
+                    return
+                }
+                #expect(request.source == source)
+                #expect(request.destination == destination)
             }
             #expect(try Data(contentsOf: existing) == existingBytes)
             #expect(try Data(contentsOf: source) == sourceBytes)
             #expect(try filenames(in: destination) == (caseSensitive ? ["Notes.txt", "notes.txt"] : ["notes.txt"]))
+        }
+    }
+
+    @Test func copyContinuesPastConflictsAndEachDecisionUsesTheOriginalPasteDestination() async throws {
+        try await withFixture { root in
+            let destination = root.appending(path: "B", directoryHint: .isDirectory)
+            let other = root.appending(path: "C", directoryHint: .isDirectory)
+            let sources = ["keep.txt", "new.txt", "replace.txt"].map { root.appending(path: "A/\($0)") }
+            let outputs = sources.map { destination.appending(path: $0.lastPathComponent) }
+            let original = Data("existing destination".utf8)
+            let copied = Data("original source".utf8)
+            for source in sources { try copied.write(to: source) }
+            try original.write(to: outputs[0])
+            try original.write(to: outputs[2])
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let clipboard = FileClipboard(pasteboard: board)
+            try #require(clipboard.write(sources, for: .copy))
+            let session = BrowserSession()
+            await session.visit(destination).value
+
+            await session.paste(from: clipboard)?.value
+
+            let first = try #require(session.copyReplacement)
+            #expect(first.source == sources[0])
+            #expect(try Data(contentsOf: outputs[1]) == copied)
+            #expect(try Data(contentsOf: outputs[0]) == original)
+            #expect(try Data(contentsOf: outputs[2]) == original)
+            #expect(session.resolveCopyReplacement(first, replace: false) == nil)
+            #expect(session.operationFailures.isEmpty)
+
+            let second = try #require(session.copyReplacement)
+            #expect(second.source == sources[2])
+            #expect(session.resolveCopyReplacement(first, replace: true) == nil)
+            await session.visit(other).value
+            try #require(clipboard.write([sources[0]], for: .copy))
+            let replace = try #require(session.resolveCopyReplacement(second, replace: true))
+            await replace.value
+
+            #expect(session.copyReplacement == nil)
+            #expect(session.operationFailures.isEmpty)
+            #expect(session.directory == other)
+            #expect(try filenames(in: other).isEmpty)
+            #expect(try filenames(in: destination) == Set(sources.map(\.lastPathComponent)))
+            #expect(try Data(contentsOf: outputs[0]) == original)
+            #expect(try Data(contentsOf: outputs[2]) == copied)
+            for source in sources { #expect(try Data(contentsOf: source) == copied) }
+        }
+    }
+
+    @Test func changingTheDestinationInPlaceWhileConfirmationIsPendingPreservesItsNewBytes() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A/notes.txt")
+            let destination = root.appending(path: "B", directoryHint: .isDirectory)
+            let output = destination.appending(path: "notes.txt")
+            let sourceBytes = Data("source".utf8)
+            let newBytes = Data("latest".utf8)
+            try sourceBytes.write(to: source)
+            try Data("before".utf8).write(to: output)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let clipboard = FileClipboard(pasteboard: board)
+            try #require(clipboard.write([source], for: .copy))
+            let session = BrowserSession()
+            await session.visit(destination).value
+            await session.paste(from: clipboard)?.value
+            let request = try #require(session.copyReplacement)
+
+            try newBytes.write(to: output)
+            await session.resolveCopyReplacement(request, replace: true)?.value
+
+            let failure = try #require(session.operationFailures.first)
+            #expect(failure.source == source)
+            #expect(failure.kind == .paste(operation: .copy, destination: destination, reason: .replacementDestinationChanged))
+            #expect(session.copyReplacement == nil)
+            #expect(try Data(contentsOf: output) == newBytes)
+            #expect(try Data(contentsOf: source) == sourceBytes)
+            #expect(try filenames(in: destination) == ["notes.txt"])
+        }
+    }
+
+    @Test func approvalCannotReplaceAFileInADifferentFolderOrCopyAChangedSource() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A/notes.txt")
+            let original = root.appending(path: "B", directoryHint: .isDirectory)
+            let other = root.appending(path: "C", directoryHint: .isDirectory)
+            let alias = root.appending(path: "Alias", directoryHint: .isDirectory)
+            let sourceBytes = Data("source".utf8)
+            let existing = Data("existing".utf8)
+            let originalFile = original.appending(path: "notes.txt")
+            let otherFile = other.appending(path: "notes.txt")
+            let manager = FileManager.default
+            try sourceBytes.write(to: source)
+            try existing.write(to: originalFile)
+            try manager.linkItem(at: originalFile, to: otherFile)
+            try manager.createSymbolicLink(at: alias, withDestinationURL: original)
+
+            let request = try await copyReplacement(from: source, to: alias)
+            try manager.removeItem(at: alias)
+            try manager.createSymbolicLink(at: alias, withDestinationURL: other)
+            let wrongFolder = await collect(FileOperations.transfer(TransferJob(replacing: request)))
+            #expect(results(in: wrongFolder) == [TransferResult(source: source, outcome: .failure(.replacementDestinationChanged))])
+
+            let second = try await copyReplacement(from: source, to: other)
+            try Data("new source".utf8).write(to: source, options: .atomic)
+            let wrongSource = await collect(FileOperations.transfer(TransferJob(replacing: second)))
+            #expect(results(in: wrongSource) == [TransferResult(source: source, outcome: .failure(.replacementSourceChanged))])
+            #expect(try Data(contentsOf: originalFile) == existing)
+            #expect(try Data(contentsOf: otherFile) == existing)
+            #expect(try filenames(in: original) == ["notes.txt"])
+            #expect(try filenames(in: other) == ["notes.txt"])
+        }
+    }
+
+    @Test func aReplacementThatCannotPublishPreservesTheExistingFileAndDiscardsItsStaging() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A/notes.txt")
+            let destination = root.appending(path: "B", directoryHint: .isDirectory)
+            let output = destination.appending(path: "notes.txt")
+            let existing = Data("existing".utf8)
+            let sourceBytes = Data("source".utf8)
+            try sourceBytes.write(to: source)
+            try existing.write(to: output)
+            try #require(chflags(output.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(output.path, 0) }
+            let request = try await copyReplacement(from: source, to: destination)
+
+            let events = await collect(FileOperations.transfer(TransferJob(replacing: request)))
+
+            let result = try #require(results(in: events).first)
+            guard case .failure(.filesystem) = result.outcome else {
+                Issue.record("Expected a filesystem error when publishing to an immutable destination.")
+                return
+            }
+            #expect(try Data(contentsOf: output) == existing)
+            #expect(try Data(contentsOf: source) == sourceBytes)
+            #expect(try filenames(in: destination) == ["notes.txt"])
+        }
+    }
+
+    @Test func cancellationDuringReplacementStagingPreservesBothFiles() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A/notes.txt")
+            let destination = root.appending(path: "B", directoryHint: .isDirectory)
+            let output = destination.appending(path: "notes.txt")
+            let existing = Data("existing".utf8)
+            let sourceBytes = Data(repeating: 7, count: 1_000_000)
+            try sourceBytes.write(to: source)
+            try existing.write(to: output)
+            let request = try await copyReplacement(from: source, to: destination)
+            let job = TransferJob(replacing: request)
+
+            let events = await collect(FileOperations.transfer(job, observe: { event in
+                if case .progress(.bytes) = event { job.cancel() }
+            }))
+
+            #expect(events.contains {
+                if case .progress(.bytes) = $0 { return true }
+                return false
+            })
+            #expect(results(in: events).isEmpty)
+            #expect(try Data(contentsOf: output) == existing)
+            #expect(try Data(contentsOf: source) == sourceBytes)
+            #expect(try filenames(in: destination) == ["notes.txt"])
+        }
+    }
+
+    @Test func anExternalHardLinkArrivingDuringPublicationKeepsItsLinksAndBytes() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A/notes.txt")
+            let destination = root.appending(path: "B", directoryHint: .isDirectory)
+            let output = destination.appending(path: "notes.txt")
+            let external = root.appending(path: "C/external.txt")
+            let previous = root.appending(path: "C/previous.txt")
+            let existing = Data("existing".utf8)
+            let sourceBytes = Data("source".utf8)
+            let externalBytes = Data("external".utf8)
+            try sourceBytes.write(to: source)
+            try existing.write(to: output)
+            try externalBytes.write(to: external)
+            let request = try await copyReplacement(from: source, to: destination)
+            let manager = FileManager.default
+
+            let events = await collect(FileOperations.transfer(TransferJob(replacing: request), beforeReplacementPublication: {
+                try? FileManager.default.moveItem(at: output, to: previous)
+                try? FileManager.default.linkItem(at: external, to: output)
+            }))
+
+            #expect(results(in: events) == [TransferResult(source: source, outcome: .failure(.replacementDestinationChanged))])
+            #expect(try Data(contentsOf: previous) == existing)
+            #expect(try Data(contentsOf: output) == externalBytes)
+            #expect(try Data(contentsOf: external) == externalBytes)
+            #expect(try Data(contentsOf: source) == sourceBytes)
+            let info = try manager.attributesOfItem(atPath: external.path)
+            #expect(info[.referenceCount] as? Int == 2)
+            #expect(try filenames(in: destination) == ["notes.txt"])
         }
     }
 
@@ -440,7 +642,7 @@ struct FileOperationsTests {
             await firstPaste.value
 
             let failures = session.operationFailures
-            #expect(failures.count == 2)
+            #expect(failures.count == 1)
             let missingFile = try #require(failures.first { $0.source == missing })
             guard case let .paste(.copy, target, .filesystem(reason)) = missingFile.kind else {
                 Issue.record("Expected a missing source failure.")
@@ -448,7 +650,9 @@ struct FileOperationsTests {
             }
             #expect(target == destination)
             #expect(!reason.isEmpty)
-            #expect(failures.contains { $0.source == second && $0.kind == .paste(operation: .copy, destination: destination, reason: .nameCollision) })
+            let replacement = try #require(session.copyReplacement)
+            #expect(replacement.source == second)
+            #expect(replacement.destination == destination)
             #expect(try Data(contentsOf: destination.appending(path: "notes.txt")) == firstBytes)
         }
     }
@@ -796,6 +1000,14 @@ struct FileOperationsTests {
 
     private func copyResults(_ sources: [URL], to destination: URL) async -> [TransferResult] {
         await transferResults(.copy, sources, to: destination)
+    }
+
+    private func copyReplacement(from source: URL, to destination: URL) async throws -> CopyReplacement {
+        let result = try #require(await copyResults([source], to: destination).first)
+        guard case let .replacementRequired(request) = result.outcome else {
+            throw POSIXError(.EINVAL)
+        }
+        return request
     }
 
     private func transferResults(
