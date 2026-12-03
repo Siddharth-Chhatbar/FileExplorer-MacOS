@@ -102,9 +102,9 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 
 ## M3b. First-launch filesystem access
 
-- [ ] On first launch, explain that Full Disk Access lets File Explorer browse locations protected by macOS privacy settings. Offer **Open System Settings** and **Continue Without Full Disk Access**. The user grants access in **System Settings → Privacy & Security → Full Disk Access**. The app's setup choice and macOS's permission grant are separate. Normal filesystem permissions still apply. [Apple's Full Disk Access guidance](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox#Request-full-disk-access-to-use-all-files-on-a-Mac)
-- [ ] Remember that setup was shown and keep the access instructions available in File Explorer Settings. Continue browsing accessible folders if the user skips setup or later revokes access. For a denied location, keep the current folder usable and explain the denial.
-- [ ] Live check. Use a fresh test preferences domain and generated temporary folders. Verify that setup appears once, the Settings action opens the expected pane, and skipping setup still allows browsing the fixture. Use a simulated access-denied result to verify recovery.
+- [x] On first launch, explain that Full Disk Access lets File Explorer browse locations protected by macOS privacy settings. Offer **Open System Settings** and **Continue Without Full Disk Access**. The user grants access in **System Settings → Privacy & Security → Full Disk Access**. The app's setup choice and macOS's permission grant are separate. Normal filesystem permissions still apply. [Apple's Full Disk Access guidance](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox#Request-full-disk-access-to-use-all-files-on-a-Mac)
+- [x] Remember that setup was shown and keep the access instructions available in File Explorer Settings. Continue browsing accessible folders if the user skips setup or later revokes access. For a denied location, keep the current folder usable and explain the denial.
+- [x] Live check. Use a fresh test preferences domain and generated temporary folders. Verify that setup appears once, the Settings action opens the expected pane, and skipping setup still allows browsing the fixture. Use a simulated access-denied result to verify recovery.
 
 ## M4. Rename
 

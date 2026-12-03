@@ -85,10 +85,19 @@ struct ExplorerView: View {
                 .onSubmit { follow(session.visit(path: displayedPath)) }
                 .onExitCommand(perform: restorePath)
             if let error = session.error {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red)
-                    .font(.callout)
-                    .accessibilityIdentifier("path-error")
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label(error.description, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("path-error")
+                    if case .accessDenied = error {
+                        SettingsLink {
+                            Text("File Explorer Settings")
+                        }
+                        .accessibilityIdentifier("path-error-settings")
+                    }
+                }
+                .font(.callout)
             }
         }
         .padding(.horizontal, 12)

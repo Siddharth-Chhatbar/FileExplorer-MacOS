@@ -78,6 +78,32 @@ final class BrowserSession {
         }
     }
 
+    enum NavigationError: Equatable {
+        case accessDenied(URL)
+        case message(String)
+
+        init(readError: any Error, directory: URL) {
+            let error = readError as NSError
+            switch (error.domain, error.code) {
+            case (NSCocoaErrorDomain, CocoaError.fileReadNoPermission.rawValue),
+                 (NSPOSIXErrorDomain, Int(POSIXErrorCode.EACCES.rawValue)),
+                 (NSPOSIXErrorDomain, Int(POSIXErrorCode.EPERM.rawValue)):
+                self = .accessDenied(directory)
+            default:
+                self = .message(error.localizedDescription)
+            }
+        }
+
+        var description: String {
+            switch self {
+            case let .accessDenied(directory):
+                "Access to “\(directory.lastPathComponent)” was denied. Check folder permissions or review Full Disk Access."
+            case let .message(message):
+                message
+            }
+        }
+    }
+
     private struct ActiveTransfer {
         let job: TransferJob
         let startedAt: ContinuousClock.Instant
@@ -105,7 +131,7 @@ final class BrowserSession {
     @ObservationIgnored private var activeTransfer: ActiveTransfer?
     @ObservationIgnored private var revealTransfer: Task<Void, Never>?
     private(set) var snapshot: Snapshot?
-    private(set) var error: String?
+    private(set) var error: NavigationError?
     private(set) var sort = EntrySort()
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
@@ -143,7 +169,7 @@ final class BrowserSession {
         let expanded = (path as NSString).expandingTildeInPath
         guard expanded.hasPrefix("/") else {
             cancelNavigation()
-            error = "Enter an absolute path or a path starting with ~."
+            error = .message("Enter an absolute path or a path starting with ~.")
             return nil
         }
         return visit(URL(fileURLWithPath: expanded, isDirectory: true))
@@ -313,7 +339,7 @@ final class BrowserSession {
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.load = nil
-                    self?.error = error.localizedDescription
+                    self?.error = NavigationError(readError: error, directory: url)
                 }
                 return
             }

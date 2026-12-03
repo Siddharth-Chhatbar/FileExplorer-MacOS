@@ -21,6 +21,7 @@
   ```
 
 - Use `FILE_EXPLORER_INITIAL_DIRECTORY` and `FILE_EXPLORER_SIDEBAR_DIRECTORY` as scheme environment variables to open a disposable fixture and add a sidebar entry. The UI tests set these variables and create their own fixtures.
+- Use `FILE_EXPLORER_PREFERENCES_SUITE` with a unique suite name to isolate first-launch setup from your usual preferences. Omit `hasAcknowledgedAccessSetup` for a fresh launch or set it to `true` in that suite to start directly in the browser. The UI tests create and remove their own suites.
 - Run the tests affected by a change and exercise its milestone's pass/fail scenarios in the running macOS app. Use disposable directories for filesystem operation checks.
 - Apply the interaction timing rules in [PLAN.md](PLAN.md#verification-setup). Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
 - Update this guide in the same change when an entry point, verification command, or file ownership rule changes.

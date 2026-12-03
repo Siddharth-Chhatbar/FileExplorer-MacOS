@@ -3,6 +3,39 @@ import XCTest
 
 @MainActor
 final class ExplorerUITests: XCTestCase {
+    func testFirstLaunchCanSkipAccessSetupAndFindItInSettingsAfterRelaunch() throws {
+        try withExplorer(accessSetupAcknowledged: false) { app, root in
+            let skip = app.buttons["continue-without-full-disk-access"]
+            let openSettings = app.buttons["open-full-disk-access-settings"]
+            let settingsPath = app.staticTexts["filesystem-access-settings-path"]
+            let path = app.textFields["explorer-path"]
+            let a = root.appending(path: "A")
+
+            XCTAssertTrue(skip.waitForExistence(timeout: 5))
+            XCTAssertTrue(openSettings.isEnabled)
+            assertText("System Settings → Privacy & Security → Full Disk Access", in: settingsPath)
+            skip.click()
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
+            assertPath(root, in: path)
+            app.buttons["A"].click()
+            assertPath(a, in: path)
+            XCTAssertTrue(row("Nested", in: app).exists)
+
+            app.terminate()
+            app.launch()
+            assertPath(root, in: path)
+            XCTAssertFalse(skip.exists)
+            app.buttons["A"].click()
+            assertPath(a, in: path)
+
+            app.typeKey(",", modifierFlags: .command)
+            XCTAssertTrue(openSettings.waitForExistence(timeout: 5))
+            XCTAssertTrue(openSettings.isEnabled)
+            assertText("System Settings → Privacy & Security → Full Disk Access", in: settingsPath)
+            XCTAssertFalse(skip.exists)
+        }
+    }
+
     func testNavigationKeepsPathRowsHistoryAndTableFocusInSync() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")
@@ -353,12 +386,15 @@ final class ExplorerUITests: XCTestCase {
 
     private let files = (1...5).map { "\($0).txt" }
 
-    private func withExplorer(_ test: (XCUIApplication, URL) throws -> Void) throws {
+    private func withExplorer(accessSetupAcknowledged: Bool = true, _ test: (XCUIApplication, URL) throws -> Void) throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let preferencesSuite = "local.fileexplorer.uitests.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: preferencesSuite))
         let app = XCUIApplication()
         defer {
             app.terminate()
+            preferences.removePersistentDomain(forName: preferencesSuite)
             try? manager.removeItem(at: root)
         }
         for directory in ["A/Nested", "B", "C"] {
@@ -375,6 +411,9 @@ final class ExplorerUITests: XCTestCase {
         }
         app.launchEnvironment["FILE_EXPLORER_INITIAL_DIRECTORY"] = root.path
         app.launchEnvironment["FILE_EXPLORER_SIDEBAR_DIRECTORY"] = root.appending(path: "A").path
+        app.launchEnvironment["FILE_EXPLORER_PREFERENCES_SUITE"] = preferencesSuite
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        if accessSetupAcknowledged { app.launchArguments += ["-hasAcknowledgedAccessSetup", "YES"] }
         continueAfterFailure = false
         app.launch()
         try test(app, root)

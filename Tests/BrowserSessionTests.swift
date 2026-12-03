@@ -52,6 +52,35 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test(arguments: [CocoaError(.fileReadNoPermission) as any Error, POSIXError(.EACCES), POSIXError(.EPERM)])
+    func deniedDirectoryOffersAccessGuidanceAndKeepsBrowsingUsable(_ denial: any Error) async throws {
+        try await withFixture { root in
+            let a = root.appending(path: "A", directoryHint: .isDirectory)
+            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let session = BrowserSession { url in
+                if url == b { throw denial }
+                return try await DirectoryReader.read(url)
+            }
+            await session.visit(a).value
+            await session.visit(c).value
+            await session.back()?.value
+            let selection = session.selection
+
+            await session.visit(b).value
+            #expect(session.error == .accessDenied(b))
+            #expect(session.directory == a)
+            #expect(session.rows.map(\.name) == ["Nested"])
+            #expect(session.selection == selection)
+            #expect(!session.canGoBack)
+            #expect(session.canGoForward)
+
+            await session.forward()?.value
+            #expect(session.directory == c)
+            #expect(session.error == nil)
+        }
+    }
+
     @Test func aLateDirectoryReadCannotReplaceANewerVisit() async throws {
         try await withFixture { root in
             let a = root.appending(path: "A", directoryHint: .isDirectory)
