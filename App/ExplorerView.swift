@@ -1127,7 +1127,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
                 hover?(tab(at: point))
                 return false
             case .leftMouseDown:
-                guard event.clickCount == 2, bounds.contains(point),
+                guard event.clickCount == 2, window.isZoomable, !window.styleMask.contains(.fullScreen), bounds.contains(point),
                       !regions.contains(where: { region, frame in
                           if region == .viewport { return false }
                           if case .tab = region { return frame.intersection(regions[.viewport] ?? .null).contains(point) }
@@ -1137,7 +1137,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
                           guard let button = window.standardWindowButton(type), !button.isHidden else { return false }
                           return button.bounds.contains(button.convert(event.locationInWindow, from: nil))
                       }) else { return false }
-                window.toggleFullScreen(nil)
+                window.zoom(nil)
                 return true
             case .otherMouseDown where event.buttonNumber == 2:
                 middleClickTab = tab(at: point)
