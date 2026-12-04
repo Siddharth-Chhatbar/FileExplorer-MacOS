@@ -7,6 +7,7 @@ struct ExplorerApp: App {
     private var hasAcknowledgedAccessSetup = false
     @State private var hasOfferedAccessSetup = false
     @State private var recentHistory = RecentHistory(preferences: ExplorerApp.preferences)
+    @State private var sidebarFavorites = SidebarFavorites(preferences: ExplorerApp.preferences)
 
     private static let preferences: UserDefaults = {
         guard let suite = ProcessInfo.processInfo.environment["FILE_EXPLORER_PREFERENCES_SUITE"],
@@ -20,7 +21,7 @@ struct ExplorerApp: App {
 
     var body: some Scene {
         WindowGroup("File Explorer", id: "browser") {
-            ExplorerWindow(recentHistory: recentHistory, requestAccessSetup: requestAccessSetup) {
+            ExplorerWindow(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, requestAccessSetup: requestAccessSetup) {
                 hasAcknowledgedAccessSetup = true
             }
         }
@@ -34,6 +35,8 @@ struct ExplorerApp: App {
         Settings {
             VStack(alignment: .leading, spacing: 16) {
                 FilesystemAccessView()
+                Divider()
+                FinderFavoritesControl(sidebarFavorites: sidebarFavorites)
                 Divider()
                 HStack {
                     Text("Recent Searches and Locations")
@@ -57,26 +60,44 @@ struct ExplorerApp: App {
 
 private struct ExplorerWindow: View {
     let recentHistory: RecentHistory
+    let sidebarFavorites: SidebarFavorites
     let requestAccessSetup: () -> Bool
     let acknowledgeAccessSetup: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var presentsAccessSetup = false
 
     var body: some View {
-        ExplorerView(recentHistory: recentHistory, closeWindow: { dismiss() })
+        ExplorerView(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, closeWindow: { dismiss() })
             .frame(minWidth: 720, minHeight: 360)
             .onAppear {
                 if requestAccessSetup() { presentsAccessSetup = true }
             }
             .sheet(isPresented: $presentsAccessSetup) {
-                FilesystemAccessView {
-                    acknowledgeAccessSetup()
-                    presentsAccessSetup = false
+                VStack(alignment: .leading, spacing: 16) {
+                    FinderFavoritesControl(sidebarFavorites: sidebarFavorites)
+                    Divider()
+                    FilesystemAccessView {
+                        acknowledgeAccessSetup()
+                        presentsAccessSetup = false
+                    }
                 }
                 .frame(width: 460)
                 .padding(24)
                 .interactiveDismissDisabled()
             }
+    }
+}
+
+private struct FinderFavoritesControl: View {
+    let sidebarFavorites: SidebarFavorites
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button("Use Finder-Style Favorites") { sidebarFavorites.applyFinderStyle() }
+                .accessibilityIdentifier("apply-finder-style-favorites")
+            Text("Replaces Favorites with Applications, Desktop, Documents, and Downloads.")
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

@@ -6,12 +6,13 @@ import SwiftUI
 enum ExplorerAction: CaseIterable {
     case back, forward, parent, editPath, find, clearSearch, open, quickLook, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
     case increaseDetailsSize, decreaseDetailsSize
+    case addToFavorites
 
-    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash]
+    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites]
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
     static let detailsSizeActions: [Self] = [.increaseDetailsSize, .decreaseDetailsSize]
-    static let fileContextGroups: [[Self]] = [[.open, .quickLook, .rename], [.cutFiles, .copyFiles, .trash]]
+    static let fileContextGroups: [[Self]] = [[.open, .quickLook, .rename, .addToFavorites], [.cutFiles, .copyFiles, .trash]]
 
     var title: String {
         switch self {
@@ -32,6 +33,7 @@ enum ExplorerAction: CaseIterable {
         case .closeTab: "Close Tab"
         case .increaseDetailsSize: "Increase Details Size"
         case .decreaseDetailsSize: "Decrease Details Size"
+        case .addToFavorites: "Add to Favorites"
         }
     }
 
@@ -54,10 +56,11 @@ enum ExplorerAction: CaseIterable {
         case .closeTab: "xmark"
         case .increaseDetailsSize: "plus.magnifyingglass"
         case .decreaseDetailsSize: "minus.magnifyingglass"
+        case .addToFavorites: "star"
         }
     }
 
-    var shortcut: KeyboardShortcut {
+    var shortcut: KeyboardShortcut? {
         switch self {
         case .back: KeyboardShortcut(.leftArrow, modifiers: .option)
         case .forward: KeyboardShortcut(.rightArrow, modifiers: .option)
@@ -76,6 +79,7 @@ enum ExplorerAction: CaseIterable {
         case .closeTab: KeyboardShortcut("w", modifiers: .command)
         case .increaseDetailsSize: KeyboardShortcut("+", modifiers: .command)
         case .decreaseDetailsSize: KeyboardShortcut("-", modifiers: .command)
+        case .addToFavorites: nil
         }
     }
 }

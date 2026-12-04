@@ -22,6 +22,7 @@ struct ExplorerView: View {
     }
 
     let recentHistory: RecentHistory
+    let sidebarFavorites: SidebarFavorites
     let closeWindow: () -> Void
 
     @State private var sidebarIsVisible = true
@@ -53,8 +54,9 @@ struct ExplorerView: View {
         } ?? home
     }
 
-    init(recentHistory: RecentHistory, closeWindow: @escaping () -> Void) {
+    init(recentHistory: RecentHistory, sidebarFavorites: SidebarFavorites, closeWindow: @escaping () -> Void) {
         self.recentHistory = recentHistory
+        self.sidebarFavorites = sidebarFavorites
         self.closeWindow = closeWindow
         _tabs = State(initialValue: BrowserTabs { BrowserSession(recentHistory: recentHistory) })
     }
@@ -592,8 +594,22 @@ struct ExplorerView: View {
     private var sidebar: some View {
         List {
             Section("Favorites") {
-                ForEach(favoriteLocations, id: \.url) { location in
-                    sidebarButton(location)
+                ForEach(sidebarFavorites.folders, id: \.self) { folder in
+                    sidebarButton(favoriteLocation(for: folder))
+                        .contextMenu {
+                            Button("Move Up") { sidebarFavorites.move(folder, by: -1) }
+                                .disabled(!sidebarFavorites.canMove(folder, by: -1))
+                            Button("Move Down") { sidebarFavorites.move(folder, by: 1) }
+                                .disabled(!sidebarFavorites.canMove(folder, by: 1))
+                            Divider()
+                            Button("Remove from Favorites") { sidebarFavorites.remove(folder) }
+                        }
+                }
+                if let path = environment["FILE_EXPLORER_SIDEBAR_DIRECTORY"] {
+                    let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+                    if sidebarFavorites.canAdd(url) {
+                        sidebarButton(favoriteLocation(for: url))
+                    }
                 }
             }
             Section("Locations") {
@@ -786,17 +802,21 @@ struct ExplorerView: View {
         }
     }
 
-    private var favoriteLocations: [Location] {
-        var locations = [
-            Location(name: "Desktop", icon: "macwindow", url: home.appending(path: "Desktop", directoryHint: .isDirectory)),
-            Location(name: "Documents", icon: "doc", url: home.appending(path: "Documents", directoryHint: .isDirectory)),
-            Location(name: "Downloads", icon: "arrow.down.circle", url: home.appending(path: "Downloads", directoryHint: .isDirectory)),
-        ]
-        if let path = environment["FILE_EXPLORER_SIDEBAR_DIRECTORY"] {
-            let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
-            locations.append(Location(name: url.lastPathComponent, icon: "folder", url: url))
+    private func favoriteLocation(for folder: URL) -> Location {
+        let name = folder.lastPathComponent
+        let icon: String
+        if sidebarFavorites.finderStyleFolders.contains(folder) {
+            icon = switch name {
+            case "Applications": "app"
+            case "Desktop": "macwindow"
+            case "Documents": "doc"
+            case "Downloads": "arrow.down.circle"
+            default: "folder"
+            }
+        } else {
+            icon = "folder"
         }
-        return locations
+        return Location(name: name, icon: icon, url: folder)
     }
 
     private func chromeButton(_ action: ExplorerAction) -> some View {
@@ -864,11 +884,19 @@ struct ExplorerView: View {
         case .trash: targets.map { !$0.isEmpty && session.canMoveToTrash } ?? session.canMoveSelectionToTrash
         case .copyFiles, .cutFiles: targets.map { !$0.isEmpty } ?? !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
+        case .addToFavorites: folderToFavorite(from: targets) != nil
         case .newTab, .closeTab: true
         case .increaseDetailsSize, .decreaseDetailsSize:
             session.visibleLayout == .details && session.renameDraft == nil && !isEditingText
                 && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
         }
+    }
+
+    private func folderToFavorite(from targets: [FileEntry]?) -> URL? {
+        if let targets, targets.count != 1 { return nil }
+        guard let entry = targets?.first ?? session.selectedEntry, entry.isFolder,
+              sidebarFavorites.canAdd(entry.url) else { return nil }
+        return entry.url
     }
 
     private func performMenuAction(_ action: ExplorerAction) {
@@ -930,6 +958,8 @@ struct ExplorerView: View {
             }
         case .pasteFiles:
             session.paste(from: clipboard)
+        case .addToFavorites:
+            if let folder = folderToFavorite(from: targets) { sidebarFavorites.add(folder) }
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)

@@ -3,6 +3,95 @@ import XCTest
 
 @MainActor
 final class ExplorerUITests: XCTestCase {
+    func testFinderStyleFavoritesCanBeAppliedAtFirstLaunchAndFromSettings() throws {
+        try withExplorer { app, root in
+            let applications = app.buttons["Applications"]
+            assertCommittedPath(root, in: app)
+            XCTAssertTrue(applications.waitForExistence(timeout: 3))
+            XCTAssertLessThan(applications.frame.minY, app.buttons["Desktop"].frame.minY)
+            XCTAssertTrue(app.buttons["Documents"].exists)
+            XCTAssertTrue(app.buttons["Downloads"].exists)
+
+            applications.rightClick()
+            app.menuItems["Remove from Favorites"].click()
+            XCTAssertTrue(applications.waitForNonExistence(timeout: 3))
+            app.terminate()
+            app.launchArguments.removeLast(2)
+            app.launch()
+
+            let apply = app.buttons["apply-finder-style-favorites"]
+            let skip = app.buttons["continue-without-full-disk-access"]
+            XCTAssertTrue(apply.waitForExistence(timeout: 5))
+            apply.click()
+            skip.click()
+            assertCommittedPath(root, in: app)
+
+            XCTAssertTrue(applications.waitForExistence(timeout: 3))
+            for folder in ["Desktop", "Documents", "Downloads"] {
+                XCTAssertTrue(app.buttons[folder].exists)
+            }
+            applications.rightClick()
+            app.menuItems["Remove from Favorites"].click()
+            XCTAssertTrue(applications.waitForNonExistence(timeout: 3))
+
+            app.typeKey(",", modifierFlags: .command)
+            XCTAssertTrue(apply.waitForExistence(timeout: 5))
+            apply.click()
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(applications.waitForExistence(timeout: 5))
+            XCTAssertLessThan(applications.frame.minY, app.buttons["Desktop"].frame.minY)
+        }
+    }
+
+    func testSidebarFavoritesCanBeAddedReorderedRemovedAndReopenedAfterRelaunch() throws {
+        try withExplorer { app, root in
+            let desktop = app.buttons["Desktop"]
+            let applications = app.buttons["Applications"]
+            let b = app.buttons["B"]
+            let c = app.buttons["C"]
+
+            assertCommittedPath(root, in: app)
+            for folder in ["B", "C"] {
+                nameCell(folder, in: app).rightClick()
+                let add = app.windows.firstMatch.menuItems["Add to Favorites"]
+                XCTAssertTrue(add.waitForExistence(timeout: 3))
+                add.click()
+            }
+
+            XCTAssertTrue(c.waitForExistence(timeout: 3))
+            XCTAssertLessThan(b.frame.minY, c.frame.minY)
+            c.rightClick()
+            app.menuItems["Move Up"].click()
+            XCTAssertLessThan(c.frame.minY, b.frame.minY)
+
+            applications.rightClick()
+            app.menuItems["Move Down"].click()
+            XCTAssertLessThan(desktop.frame.minY, applications.frame.minY)
+            applications.rightClick()
+            app.menuItems["Remove from Favorites"].click()
+            XCTAssertTrue(applications.waitForNonExistence(timeout: 3))
+
+            app.typeKey("t", modifierFlags: .command)
+            b.click()
+            assertCommittedPath(root.appending(path: "B"), in: app)
+            XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
+            app.typeKey("w", modifierFlags: .command)
+            assertCommittedPath(root, in: app)
+
+            app.terminate()
+            app.launch()
+            assertCommittedPath(root, in: app)
+            XCTAssertTrue(c.waitForExistence(timeout: 3))
+            XCTAssertLessThan(c.frame.minY, b.frame.minY)
+            XCTAssertFalse(applications.exists)
+
+            b.rightClick()
+            app.menuItems["Remove from Favorites"].click()
+            XCTAssertTrue(b.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "B/File with spaces.txt").path))
+        }
+    }
+
     func testRecentSearchesAndLocationsCanBeReusedAfterRelaunchAndClearedInSettings() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "B")
