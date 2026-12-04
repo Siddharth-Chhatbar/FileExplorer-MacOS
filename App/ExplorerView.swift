@@ -149,6 +149,9 @@ struct ExplorerView: View {
             .disabled(!showDetails)
             .allowsHitTesting(showDetails)
             .accessibilityHidden(!showDetails)
+            .overlay {
+                if showDetails { FilePaneDrag(session: session, takeFocus: focusBrowser) }
+            }
 
             if case let .icons(size) = layout {
                 IconGrid(

@@ -573,6 +573,13 @@ final class BrowserSession: Identifiable {
     }
 
     @discardableResult
+    func moveFiles(_ sources: [URL], into directory: URL) -> Task<Void, Never>? {
+        guard !sources.isEmpty, renameDraft == nil else { return nil }
+        let batch = TransferBatch(operation: .move, sources: sources, destination: directory)
+        return performTransfer(TransferJob(batch), runTransfer: { FileOperations.transfer($0) })
+    }
+
+    @discardableResult
     func resolveCopyReplacement(_ request: CopyReplacement, replace: Bool) -> Task<Void, Never>? {
         guard let pending = pendingCopyReplacements.first, pending.request.id == request.id else { return nil }
         pendingCopyReplacements.removeFirst()
@@ -617,6 +624,8 @@ final class BrowserSession: Identifiable {
             var changed: Set<URL> = [job.batch.destination]
             if let (clipboard, move) = finishMove {
                 clipboard.finish(move, succeeded: succeeded)
+            }
+            if job.batch.operation == .move {
                 guard !succeeded.isEmpty else { return }
                 changed.formUnion(succeeded.lazy.map { $0.deletingLastPathComponent() })
             }

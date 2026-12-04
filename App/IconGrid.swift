@@ -55,6 +55,17 @@ struct IconGrid: View {
                     .padding(.horizontal, inset)
                     .padding(.vertical, compact ? 8 : 12)
                 }
+                .overlayPreferenceValue(FileTileFrames.self) { anchors in
+                    GeometryReader { geometry in
+                        FilePaneDrag(
+                            session: session,
+                            tileFrames: anchors.map { url, tile in
+                                FileItemFrame(url: url, rect: geometry[tile.anchor], isFolder: tile.isFolder)
+                            },
+                            takeFocus: takeFocus
+                        )
+                    }
+                }
                 .onChange(of: session.directory) {
                     anchor = nil
                     lead = nil
@@ -128,6 +139,9 @@ struct IconGrid: View {
                     return contextActions(selection.contains(entry.url) ? selection : [entry.url])?.menu
                 }
             }
+        }
+        .anchorPreference(key: FileTileFrames.self, value: .bounds) {
+            [entry.url: FileTileFrames.Tile(anchor: $0, isFolder: entry.isFolder)]
         }
         .help(entry.name)
         .accessibilityElement(children: .contain)

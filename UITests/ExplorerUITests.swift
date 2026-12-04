@@ -354,6 +354,81 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testDraggingSelectionOntoAFolderMovesOnlyTheSelectedFilesInBothLayouts() throws {
+        try withExplorer { app, root in
+            let source = root.appending(path: "C")
+            let destination = source.appending(path: "Destination")
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            submit(source, in: app)
+            XCTAssertTrue(row("Destination", in: app).waitForExistence(timeout: 5))
+
+            nameCell("1.txt", in: app).click()
+            XCUIElement.perform(withKeyModifiers: .command) { nameCell("3.txt", in: app).click() }
+            XCTAssertEqual(selectedNames(in: app), ["1.txt", "3.txt"])
+            nameCell("1.txt", in: app).click(
+                forDuration: 0.1, thenDragTo: nameCell("Destination", in: app),
+                withVelocity: .default, thenHoldForDuration: 0.15
+            )
+            for name in ["1.txt", "3.txt"] {
+                XCTAssertTrue(row(name, in: app).waitForNonExistence(timeout: 5))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: destination.appending(path: name).path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: source.appending(path: name).path))
+            }
+
+            XCTAssertFalse(selectedNames(in: app).contains("4.txt"))
+            nameCell("4.txt", in: app).click(
+                forDuration: 0.1, thenDragTo: nameCell("Destination", in: app),
+                withVelocity: .default, thenHoldForDuration: 0.15
+            )
+            XCTAssertTrue(row("4.txt", in: app).waitForNonExistence(timeout: 5))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: destination.appending(path: "4.txt").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.appending(path: "4.txt").path))
+
+            let layoutMenu = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layoutMenu.click()
+            layoutMenu.menuItems["Medium Icons"].click()
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let tile = grid.descendants(matching: .any)["2.txt"].firstMatch
+            let folder = grid.descendants(matching: .any)["Destination"].firstMatch
+            XCTAssertTrue(tile.waitForExistence(timeout: 5))
+            tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click(
+                forDuration: 0.1, thenDragTo: folder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            )
+            XCTAssertTrue(tile.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: destination.appending(path: "2.txt").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.appending(path: "2.txt").path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.appending(path: "5.txt").path))
+        }
+    }
+
+    func testDraggingFromEmptyFileAreaSelectsIntersectingRowsAndTiles() throws {
+        try withExplorer { app, root in
+            submit(root.appending(path: "C"), in: app)
+            let lastRow = row("5.txt", in: app)
+            XCTAssertTrue(lastRow.waitForExistence(timeout: 5))
+            lastRow.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 25))
+                .click(forDuration: 0.1, thenDragTo: nameCell("4.txt", in: app))
+            XCTAssertEqual(selectedNames(in: app), ["4.txt", "5.txt"])
+
+            let layoutMenu = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layoutMenu.click()
+            layoutMenu.menuItems["Small Icons"].click()
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let first = grid.descendants(matching: .any)["1.txt"].firstMatch
+            let second = grid.descendants(matching: .any)["2.txt"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            XCTAssertEqual(first.frame.minY, second.frame.minY)
+            first.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 3))
+                .click(forDuration: 0.1, thenDragTo: second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+            XCTAssertEqual(Set(files.filter { name in
+                let tile = grid.descendants(matching: .any)[name].firstMatch
+                return tile.isSelected || tile.value as? String == "Selected"
+            }), ["1.txt", "2.txt"])
+        }
+    }
+
     func testContextMenusCopyTheClickedFileOrTheExistingSelectionInBothLayouts() throws {
         try withExplorer { app, root in
             let directory = root.appending(path: "C")

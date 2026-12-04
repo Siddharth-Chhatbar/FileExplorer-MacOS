@@ -147,6 +147,7 @@
 				"00000000000000000000003A",
 				"00000000000000000000003C",
 				"00000000000000000000003E",
+				"0000000000000000000000A0",
 			);
 			path = "App";
 			sourceTree = "<group>";
@@ -190,6 +191,7 @@
 				"000000000000000000000039",
 				"00000000000000000000003B",
 				"00000000000000000000003D",
+				"0000000000000000000000A1",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -527,6 +529,16 @@
 		00000000000000000000003D = {
 			isa = "PBXBuildFile";
 			fileRef = "00000000000000000000003C";
+		};
+		0000000000000000000000A0 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilePaneDrag.swift";
+			sourceTree = "<group>";
+		};
+		0000000000000000000000A1 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000A0";
 		};
 	};
 	rootObject = "000000000000000000000004";
