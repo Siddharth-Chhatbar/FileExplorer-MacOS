@@ -1,6 +1,6 @@
 # File Explorer contributor guide
 
-[PLAN.md](PLAN.md) defines milestone scope, architecture, keyboard behavior, and acceptance checks. Use it to find the files each milestone owns.
+When available, the local `PLAN.md` defines milestone scope, architecture, keyboard behavior, and acceptance checks. Use it to find the files each milestone owns.
 
 ## Code conventions
 
@@ -35,5 +35,5 @@
 - In Details, use Command+Plus and Command+Minus and the file-list context menu to resize rows and icons. Verify the minimum and maximum, then confirm selection and sort order are retained. After maximizing from the title bar, drag from its right half and check that the restored window stays under the pointer.
 - Right-click selected and unselected mock items in both layouts. Verify that the menu offers actions for the clicked item or preserves the selected group as appropriate, and that only those URLs are used. Check that transfer progress floats within the file listing with Cancel. Verify that fast Trash requests and pending requests below 500,000,000 known regular-file bytes finish without a progress card, and that a qualifying Trash request still pending after 500 ms shows a card. Trigger a file operation error and verify that the window sheet names the affected items and restores browser or rename focus on dismissal.
 - Press Space on generated image and PDF fixtures in Details and Icon Grid, and preview a nested search result. Close Quick Look and verify that selection is retained and an arrow key reaches the file list. Verify that Space still types in the path and search fields.
-- Apply the interaction timing rules in [PLAN.md](PLAN.md#verification-setup). Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
+- Apply the interaction timing rules in the local `PLAN.md` when available. Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
 - Update this guide in the same change when an entry point, verification command, or file ownership rule changes.
