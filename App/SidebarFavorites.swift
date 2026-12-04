@@ -39,8 +39,19 @@ final class SidebarFavorites {
 
     func move(_ folder: URL, by offset: Int) {
         guard let (source, destination) = moveIndices(for: folder, by: offset) else { return }
+        move(from: source, to: destination)
+    }
+
+    func move(_ folder: URL, toPositionOf target: URL) {
+        guard folder != target, let source = folders.firstIndex(of: folder),
+              let destination = folders.firstIndex(of: target) else { return }
+        move(from: source, to: destination)
+    }
+
+    private func move(from source: Int, to destination: Int) {
         var reordered = folders
-        reordered.swapAt(source, destination)
+        let folder = reordered.remove(at: source)
+        reordered.insert(folder, at: destination)
         save(reordered)
     }
 

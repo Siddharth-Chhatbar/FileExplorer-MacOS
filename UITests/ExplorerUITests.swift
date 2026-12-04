@@ -49,9 +49,10 @@ final class ExplorerUITests: XCTestCase {
             let applications = app.buttons["Applications"]
             let b = app.buttons["B"]
             let c = app.buttons["C"]
+            let a = app.buttons["A"]
 
             assertCommittedPath(root, in: app)
-            for folder in ["B", "C"] {
+            for folder in ["B", "C", "A"] {
                 nameCell(folder, in: app).rightClick()
                 let add = app.windows.firstMatch.menuItems["Add to Favorites"]
                 XCTAssertTrue(add.waitForExistence(timeout: 3))
@@ -60,9 +61,16 @@ final class ExplorerUITests: XCTestCase {
 
             XCTAssertTrue(c.waitForExistence(timeout: 3))
             XCTAssertLessThan(b.frame.minY, c.frame.minY)
-            c.rightClick()
-            app.menuItems["Move Up"].click()
+            a.click(forDuration: 0.2, thenDragTo: b, withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertLessThan(a.frame.minY, b.frame.minY)
+            XCTAssertLessThan(b.frame.minY, c.frame.minY)
+            b.click(forDuration: 0.2, thenDragTo: c, withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertLessThan(a.frame.minY, c.frame.minY)
             XCTAssertLessThan(c.frame.minY, b.frame.minY)
+            b.click(forDuration: 0.2, thenDragTo: committedAddress(in: app), withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertLessThan(a.frame.minY, c.frame.minY)
+            XCTAssertLessThan(c.frame.minY, b.frame.minY)
+            assertCommittedPath(root, in: app)
 
             applications.rightClick()
             app.menuItems["Move Down"].click()
@@ -82,6 +90,7 @@ final class ExplorerUITests: XCTestCase {
             app.launch()
             assertCommittedPath(root, in: app)
             XCTAssertTrue(c.waitForExistence(timeout: 3))
+            XCTAssertLessThan(a.frame.minY, c.frame.minY)
             XCTAssertLessThan(c.frame.minY, b.frame.minY)
             XCTAssertFalse(applications.exists)
 

@@ -17,6 +17,14 @@ struct ExplorerView: View {
         let url: URL
     }
 
+    private struct FavoriteFrames: PreferenceKey {
+        static let defaultValue: [URL: Anchor<CGRect>] = [:]
+
+        static func reduce(value: inout [URL: Anchor<CGRect>], nextValue: () -> [URL: Anchor<CGRect>]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+        }
+    }
+
     private final class WindowReference {
         weak var window: NSWindow?
     }
@@ -595,15 +603,7 @@ struct ExplorerView: View {
         List {
             Section("Favorites") {
                 ForEach(sidebarFavorites.folders, id: \.self) { folder in
-                    sidebarButton(favoriteLocation(for: folder))
-                        .contextMenu {
-                            Button("Move Up") { sidebarFavorites.move(folder, by: -1) }
-                                .disabled(!sidebarFavorites.canMove(folder, by: -1))
-                            Button("Move Down") { sidebarFavorites.move(folder, by: 1) }
-                                .disabled(!sidebarFavorites.canMove(folder, by: 1))
-                            Divider()
-                            Button("Remove from Favorites") { sidebarFavorites.remove(folder) }
-                        }
+                    favoriteRow(folder)
                 }
                 if let path = environment["FILE_EXPLORER_SIDEBAR_DIRECTORY"] {
                     let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
@@ -620,8 +620,26 @@ struct ExplorerView: View {
         .environment(\.defaultMinListRowHeight, 25)
         .scrollContentBackground(.hidden)
         .background { SidebarMaterial().allowsHitTesting(false) }
+        .overlayPreferenceValue(FavoriteFrames.self) { anchors in
+            GeometryReader { geometry in
+                SidebarFavoriteDrag(frames: anchors.mapValues { geometry[$0] }, move: sidebarFavorites.move(_:toPositionOf:))
+            }
+        }
         .accessibilityLabel("Locations")
         .accessibilityIdentifier("explorer-sidebar")
+    }
+
+    private func favoriteRow(_ folder: URL) -> some View {
+        sidebarButton(favoriteLocation(for: folder))
+            .anchorPreference(key: FavoriteFrames.self, value: .bounds) { [folder: $0] }
+            .contextMenu {
+                Button("Move Up") { sidebarFavorites.move(folder, by: -1) }
+                    .disabled(!sidebarFavorites.canMove(folder, by: -1))
+                Button("Move Down") { sidebarFavorites.move(folder, by: 1) }
+                    .disabled(!sidebarFavorites.canMove(folder, by: 1))
+                Divider()
+                Button("Remove from Favorites") { sidebarFavorites.remove(folder) }
+            }
     }
 
     private func sidebarButton(_ location: Location) -> some View {

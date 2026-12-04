@@ -149,6 +149,7 @@
 				"00000000000000000000003E",
 				"0000000000000000000000A0",
 				"0000000000000000000000A2",
+				"0000000000000000000000A4",
 			);
 			path = "App";
 			sourceTree = "<group>";
@@ -194,6 +195,7 @@
 				"00000000000000000000003D",
 				"0000000000000000000000A1",
 				"0000000000000000000000A3",
+				"0000000000000000000000A5",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -206,8 +208,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "File Explorer";
 				INFOPLIST_FILE = "App/Info.plist";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				MARKETING_VERSION = "0.1.0";
-				CURRENT_PROJECT_VERSION = "1";
+				MARKETING_VERSION = "0.1.5";
+				CURRENT_PROJECT_VERSION = "2";
 				CODE_SIGN_IDENTITY = "-";
 				DEBUG_INFORMATION_FORMAT = "dwarf";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -223,8 +225,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "File Explorer";
 				INFOPLIST_FILE = "App/Info.plist";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				MARKETING_VERSION = "0.1.0";
-				CURRENT_PROJECT_VERSION = "1";
+				MARKETING_VERSION = "0.1.5";
+				CURRENT_PROJECT_VERSION = "2";
 				CODE_SIGN_IDENTITY = "-";
 			};
 			name = "Release";
@@ -551,6 +553,16 @@
 		0000000000000000000000A3 = {
 			isa = "PBXBuildFile";
 			fileRef = "0000000000000000000000A2";
+		};
+		0000000000000000000000A4 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "SidebarFavoriteDrag.swift";
+			sourceTree = "<group>";
+		};
+		0000000000000000000000A5 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000A4";
 		};
 	};
 	rootObject = "000000000000000000000004";

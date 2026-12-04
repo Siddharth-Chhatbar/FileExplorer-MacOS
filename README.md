@@ -4,9 +4,9 @@ File Explorer is a macOS file manager. Keep folders open in separate tabs, find 
 
 ![File Explorer showing a sample project folder in Details view](docs/file-explorer.png)
 
-## Install v0.1.0
+## Install v0.1.5
 
-The test build requires an Apple silicon Mac and macOS 15 Sequoia or later. Open the DMG, then drag **File Explorer** to **Applications**. This build uses an ad hoc signature and may trigger a Gatekeeper prompt. [Apple’s guidance on opening an unnotarized app](https://support.apple.com/en-us/102445)
+The test build requires an Apple silicon Mac and macOS 15 Sequoia or later. Open the DMG, then drag **File Explorer** to **Applications**. This build uses an ad hoc signature and may trigger a Gatekeeper prompt. [Download the v0.1.5 prerelease](https://github.com/Siddharth-Chhatbar/FileExplorer-MacOS/releases/tag/v0.1.5) · [Apple’s guidance on opening an unnotarized app](https://support.apple.com/en-us/102445)
 
 To build from source, open `FileExplorer.xcodeproj` in Xcode and run the `FileExplorer` scheme on **My Mac**.
 
