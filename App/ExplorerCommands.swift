@@ -5,10 +5,12 @@ import SwiftUI
 
 enum ExplorerAction: CaseIterable {
     case back, forward, parent, editPath, find, clearSearch, open, quickLook, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
+    case increaseDetailsSize, decreaseDetailsSize
 
     static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash]
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
+    static let detailsSizeActions: [Self] = [.increaseDetailsSize, .decreaseDetailsSize]
     static let fileContextGroups: [[Self]] = [[.open, .quickLook, .rename], [.cutFiles, .copyFiles, .trash]]
 
     var title: String {
@@ -28,6 +30,8 @@ enum ExplorerAction: CaseIterable {
         case .pasteFiles: "Paste Files"
         case .newTab: "New Tab"
         case .closeTab: "Close Tab"
+        case .increaseDetailsSize: "Increase Details Size"
+        case .decreaseDetailsSize: "Decrease Details Size"
         }
     }
 
@@ -48,6 +52,8 @@ enum ExplorerAction: CaseIterable {
         case .pasteFiles: "clipboard"
         case .newTab: "plus"
         case .closeTab: "xmark"
+        case .increaseDetailsSize: "plus.magnifyingglass"
+        case .decreaseDetailsSize: "minus.magnifyingglass"
         }
     }
 
@@ -68,6 +74,8 @@ enum ExplorerAction: CaseIterable {
         case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
         case .newTab: KeyboardShortcut("t", modifiers: .command)
         case .closeTab: KeyboardShortcut("w", modifiers: .command)
+        case .increaseDetailsSize: KeyboardShortcut("+", modifiers: .command)
+        case .decreaseDetailsSize: KeyboardShortcut("-", modifiers: .command)
         }
     }
 }
@@ -143,6 +151,9 @@ struct ExplorerCommands: Commands {
         }
         CommandGroup(after: .pasteboard) {
             actionItems(ExplorerAction.clipboardActions)
+        }
+        CommandGroup(after: .toolbar) {
+            actionItems(ExplorerAction.detailsSizeActions)
         }
     }
 
@@ -318,6 +329,11 @@ struct BrowserInputAliases: NSViewRepresentable {
                 action = .cutFiles
             } else if modifiers == .command, key == "v" {
                 action = .pasteFiles
+            } else if modifiers == .command, key == "-" {
+                action = .decreaseDetailsSize
+            } else if (modifiers == .command && (key == "=" || key == "+"))
+                        || (modifiers == [.command, .shift] && event.characters == "+") {
+                action = .increaseDetailsSize
             } else {
                 return event
             }

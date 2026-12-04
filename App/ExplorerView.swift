@@ -34,7 +34,8 @@ struct ExplorerView: View {
     @State private var quickLook = QuickLookPreview()
     @State private var windowReference = WindowReference()
     @State private var hoveredTabID: BrowserSession.ID?
-    @State private var windowWidth: CGFloat = 960
+    @State private var usesCompactSidebar = false
+    @State private var detailsSize = DetailsSize.standard
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -64,7 +65,7 @@ struct ExplorerView: View {
             Divider()
             browserSplit
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { windowWidth = $0 }
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .background(BrowserInputAliases(quickLook: quickLook, windowChanged: { windowReference.window = $0 }) { action, eventType in
@@ -90,6 +91,11 @@ struct ExplorerView: View {
             }
             if eventType == .keyDown {
                 guard !isEditingText, action != .back || browserIsFocused else { return false }
+                if ExplorerAction.detailsSizeActions.contains(action) {
+                    guard session.visibleLayout == .details else { return false }
+                    perform(action)
+                    return true
+                }
                 if (action == .rename || action == .trash || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
             } else {
                 guard available(action) else { return false }
@@ -126,9 +132,9 @@ struct ExplorerView: View {
         let showDetails = layout == .details
         let pendingCut = clipboard.pendingURLs
         return ZStack {
-            DetailsTable(session: session, pendingCut: pendingCut, isVisible: showDetails, contextActions: { urls in
+            DetailsTable(session: session, size: detailsSize, pendingCut: pendingCut, isVisible: showDetails, contextActions: { urls in
                 contextActions(for: urls, in: session, layout: .details)
-            }) { entry in
+            }, sizeActions: detailsSizeMenuItems) { entry in
                 if session === self.session { activate(entry) }
             }
             .focused($focus, equals: .details(session.id))
@@ -167,7 +173,7 @@ struct ExplorerView: View {
     private var browserSplit: some View {
         HSplitView {
             if sidebarIsVisible {
-                sidebar.frame(minWidth: 136, idealWidth: 164, maxWidth: windowWidth < 850 ? 176 : 232)
+                sidebar.frame(minWidth: 136, idealWidth: 164, maxWidth: usesCompactSidebar ? 176 : 232)
             }
             browserDetail.frame(minWidth: 360, maxWidth: .infinity)
         }
@@ -194,23 +200,25 @@ struct ExplorerView: View {
 
     private var titleBar: some View {
         let toggleLabel = sidebarIsVisible ? "Hide Sidebar" : "Show Sidebar"
-        return HStack(spacing: 0) {
-            Button {
-                sidebarIsVisible.toggle()
-            } label: {
-                Label(toggleLabel, systemImage: "sidebar.left")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 32, height: 26)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
-            .help(toggleLabel)
-            .accessibilityIdentifier("sidebar-toggle")
-            .titleBarRegion(.sidebar)
+        return GeometryReader { geometry in
+            HStack(spacing: 0) {
+                Button {
+                    sidebarIsVisible.toggle()
+                } label: {
+                    Label(toggleLabel, systemImage: "sidebar.left")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 32, height: 26)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .help(toggleLabel)
+                .accessibilityIdentifier("sidebar-toggle")
+                .titleBarRegion(.sidebar)
 
-            tabBar
+                tabBar(windowWidth: geometry.size.width)
+            }
+            .padding(.leading, 84)
         }
-        .padding(.leading, 84)
         .frame(height: 44)
         .background {
             Rectangle()
@@ -239,7 +247,7 @@ struct ExplorerView: View {
         .background(.bar, ignoresSafeAreaEdges: [])
     }
 
-    private var tabBar: some View {
+    private func tabBar(windowWidth: CGFloat) -> some View {
         HStack(spacing: 4) {
             GeometryReader { geometry in
                 let width = min(164, max(100, (100 + (windowWidth - 720) * 2 / 15).rounded()))
@@ -264,7 +272,12 @@ struct ExplorerView: View {
                         }
                         .scrollIndicators(.never)
                         .scrollTargetBehavior(.viewAligned)
-                        .onChange(of: viewport) { scroll.scrollTo(session.id, anchor: .trailing) }
+                        .defaultScrollAnchor(.trailing, for: .sizeChanges)
+                        .task(id: viewport) {
+                            guard overflowing else { return }
+                            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                            scroll.scrollTo(session.id, anchor: .trailing)
+                        }
                         .onChange(of: tabs.sessions.count) { scroll.scrollTo(session.id, anchor: .trailing) }
                         .onChange(of: session.id) { _, id in scroll.scrollTo(id, anchor: .trailing) }
                     }
@@ -406,6 +419,10 @@ struct ExplorerView: View {
                     .accessibilityIdentifier("layout-large")
             }
             .pickerStyle(.inline)
+            if session.visibleLayout == .details {
+                Divider()
+                detailsSizeMenuItems
+            }
         } label: {
             Label("View", systemImage: session.visibleLayout == .details ? "list.bullet" : "square.grid.2x2")
         }
@@ -415,6 +432,10 @@ struct ExplorerView: View {
         .help("View")
         .accessibilityIdentifier("browse-layout")
         .disabled(session.search != nil || session.renameDraft != nil)
+    }
+
+    private var detailsSizeMenuItems: DetailsSizeMenuItems {
+        DetailsSizeMenuItems(canPerform: { available($0) }, perform: { perform($0) })
     }
 
     private func setLayout(_ layout: BrowseLayout) {
@@ -832,6 +853,9 @@ struct ExplorerView: View {
         case .copyFiles, .cutFiles: targets.map { !$0.isEmpty } ?? !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
         case .newTab, .closeTab: true
+        case .increaseDetailsSize, .decreaseDetailsSize:
+            session.visibleLayout == .details && session.renameDraft == nil && !isEditingText
+                && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
         }
     }
 
@@ -901,6 +925,9 @@ struct ExplorerView: View {
             follow(request)
         case .closeTab:
             closeTab(session)
+        case .increaseDetailsSize, .decreaseDetailsSize:
+            guard available(action), let next = detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) else { return }
+            detailsSize = next
         }
     }
 
@@ -1079,21 +1106,37 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
     }
 
     final class MonitorView: NSView {
+        private struct MaximizedWindow {
+            let frame: CGRect
+            let previousFrame: CGRect
+        }
+
+        private struct RestoreDrag {
+            let start: CGPoint
+            let offset: CGPoint
+            let size: CGSize
+        }
+
         var regions: [TitleBarRegions.Region: CGRect] = [:]
         var close: ((BrowserSession.ID) -> Void)?
         var hover: ((BrowserSession.ID?) -> Void)?
         private var monitor: Any?
         private var middleClickTab: BrowserSession.ID?
         private var trackingArea: NSTrackingArea?
+        private var maximizedWindow: MaximizedWindow?
+        private var restoreDrag: RestoreDrag?
 
         override var isFlipped: Bool { true }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stopMonitoring()
+            maximizedWindow = nil
             if let window {
                 window.acceptsMouseMovedEvents = true
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .otherMouseDown, .otherMouseUp, .mouseMoved]) { [weak self] event in
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [
+                    .leftMouseDown, .leftMouseDragged, .leftMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved
+                ]) { [weak self] event in
                     self?.consume(event) == true ? nil : event
                 }
             }
@@ -1117,6 +1160,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             middleClickTab = nil
+            restoreDrag = nil
         }
 
         private func consume(_ event: NSEvent) -> Bool {
@@ -1127,17 +1171,22 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
                 hover?(tab(at: point))
                 return false
             case .leftMouseDown:
-                guard event.clickCount == 2, window.isZoomable, !window.styleMask.contains(.fullScreen), bounds.contains(point),
-                      !regions.contains(where: { region, frame in
-                          if region == .viewport { return false }
-                          if case .tab = region { return frame.intersection(regions[.viewport] ?? .null).contains(point) }
-                          return frame.contains(point)
-                      }),
-                      ![NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].contains(where: { type in
-                          guard let button = window.standardWindowButton(type), !button.isHidden else { return false }
-                          return button.bounds.contains(button.convert(event.locationInWindow, from: nil))
-                      }) else { return false }
-                window.zoom(nil)
+                return titleBarMouseDown(event, at: point, in: window)
+            case .leftMouseDragged:
+                guard let drag = restoreDrag else { return false }
+                let location = window.convertPoint(toScreen: event.locationInWindow)
+                if maximizedWindow != nil, hypot(location.x - drag.start.x, location.y - drag.start.y) < 4 { return true }
+                let frame = CGRect(origin: CGPoint(x: location.x - drag.offset.x, y: location.y - drag.offset.y), size: drag.size)
+                if maximizedWindow != nil {
+                    maximizedWindow = nil
+                    window.setFrame(frame, display: true)
+                } else {
+                    window.setFrameOrigin(frame.origin)
+                }
+                return true
+            case .leftMouseUp:
+                guard restoreDrag != nil else { return false }
+                restoreDrag = nil
                 return true
             case .otherMouseDown where event.buttonNumber == 2:
                 middleClickTab = tab(at: point)
@@ -1150,6 +1199,44 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             default:
                 return false
             }
+        }
+
+        private func titleBarMouseDown(_ event: NSEvent, at point: CGPoint, in window: NSWindow) -> Bool {
+            restoreDrag = nil
+            if maximizedWindow?.frame != window.frame { maximizedWindow = nil }
+            guard window.isZoomable, !window.styleMask.contains(.fullScreen), bounds.contains(point),
+                  !regions.contains(where: { region, frame in
+                      if region == .viewport { return false }
+                      if case .tab = region { return frame.intersection(regions[.viewport] ?? .null).contains(point) }
+                      return frame.contains(point)
+                  }),
+                  ![NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].contains(where: { type in
+                      guard let button = window.standardWindowButton(type), !button.isHidden else { return false }
+                      return button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+                  }) else { return false }
+
+            if event.clickCount == 2, let visibleFrame = window.screen?.visibleFrame {
+                let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                if let maximized = maximizedWindow {
+                    maximizedWindow = nil
+                    window.setFrame(maximized.previousFrame, display: true, animate: animate)
+                } else if window.frame == visibleFrame {
+                    window.zoom(nil)
+                } else {
+                    let previousFrame = window.frame
+                    window.setFrame(visibleFrame, display: true, animate: animate)
+                    maximizedWindow = MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
+                }
+                return true
+            }
+
+            guard event.clickCount == 1, window.isKeyWindow, let maximized = maximizedWindow else { return false }
+            let location = window.convertPoint(toScreen: event.locationInWindow)
+            let horizontalFraction = (location.x - maximized.frame.minX) / maximized.frame.width
+            let size = maximized.previousFrame.size
+            let offset = CGPoint(x: size.width * horizontalFraction, y: size.height - (maximized.frame.maxY - location.y))
+            restoreDrag = RestoreDrag(start: location, offset: offset, size: size)
+            return true
         }
 
         private func tab(at point: CGPoint) -> BrowserSession.ID? {

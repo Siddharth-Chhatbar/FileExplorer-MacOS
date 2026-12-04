@@ -207,6 +207,42 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testDetailsSizeChangesWithShortcutsAndContextMenuAndStopsAtBothLimits() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            submit(directory, in: app)
+            assertCommittedPath(directory, in: app)
+
+            nameCell("2.txt", in: app).click()
+            let item = row("2.txt", in: app)
+            let standardHeight = item.frame.height
+            app.typeKey("-", modifierFlags: .command)
+            let minimumHeight = item.frame.height
+            XCTAssertLessThan(minimumHeight, standardHeight)
+            app.typeKey("-", modifierFlags: .command)
+            XCTAssertEqual(item.frame.height, minimumHeight)
+
+            app.typeKey("=", modifierFlags: .command)
+            XCTAssertEqual(item.frame.height, standardHeight)
+            app.typeKey("+", modifierFlags: .command)
+            let largeHeight = item.frame.height
+            XCTAssertGreaterThan(largeHeight, standardHeight)
+            app.typeKey("=", modifierFlags: [.command, .shift])
+            let maximumHeight = item.frame.height
+            XCTAssertGreaterThan(maximumHeight, largeHeight)
+            app.typeKey("=", modifierFlags: .command)
+            XCTAssertEqual(item.frame.height, maximumHeight)
+
+            nameCell("2.txt", in: app).rightClick()
+            let decrease = app.menuItems.matching(identifier: "Decrease Details Size")
+                .allElementsBoundByIndex.first(where: { $0.isHittable })
+            try XCTUnwrap(decrease).click()
+            XCTAssertEqual(item.frame.height, largeHeight)
+            XCTAssertEqual(selectedNames(in: app), ["2.txt"])
+            XCTAssertEqual(names(in: app), files)
+        }
+    }
+
     func testBrowseLayoutsPreserveSelectionSortAndKeyboardActionsAndRestoreGridAfterSearch() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "C")
@@ -583,6 +619,33 @@ final class ExplorerUITests: XCTestCase {
             if !app.wait(for: .notRunning, timeout: 2) {
                 XCTAssertTrue(window.waitForNonExistence(timeout: 5))
             }
+        }
+    }
+
+    func testTitlebarMaximizesOnTheDesktopAndDragRestoresTheWindowUnderThePointer() throws {
+        try withExplorer { app, root in
+            let window = app.windows.firstMatch
+            assertCommittedPath(root, in: app)
+            if window.frame.width > 900 { resize(window, to: 820) }
+            let original = window.frame
+            let titlebar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0))
+                .withOffset(CGVector(dx: 0, dy: 22))
+            titlebar.doubleClick()
+            let filled = window.frame
+            XCTAssertGreaterThan(filled.width, original.width)
+            XCTAssertTrue(window.buttons["sidebar-toggle"].isHittable)
+            titlebar.doubleClick()
+            XCTAssertEqual(window.frame, original)
+
+            titlebar.doubleClick()
+            XCTAssertEqual(window.frame, filled)
+            let delta = CGVector(dx: 76, dy: 128)
+            titlebar.click(forDuration: 0.15, thenDragTo: titlebar.withOffset(delta))
+            let restored = window.frame
+            XCTAssertEqual(restored.width, original.width, accuracy: 2)
+            XCTAssertEqual(restored.height, original.height, accuracy: 2)
+            XCTAssertEqual(restored.minX + 0.67 * restored.width, filled.minX + 0.67 * filled.width + delta.dx, accuracy: 6)
+            XCTAssertEqual(restored.minY, filled.minY + delta.dy, accuracy: 6)
         }
     }
 

@@ -3,11 +3,51 @@ import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum DetailsSize: Int {
+    case small, standard, large, extraLarge
+
+    var fontSize: CGFloat? {
+        switch self {
+        case .small: 12
+        case .standard: nil
+        case .large: 15
+        case .extraLarge: 17
+        }
+    }
+
+    var font: Font? { fontSize.map { .system(size: $0) } }
+
+    var iconSize: CGFloat {
+        switch self {
+        case .small: 14
+        case .standard: 16
+        case .large: 20
+        case .extraLarge: 24
+        }
+    }
+
+    func adjusted(by step: Int) -> Self? { Self(rawValue: rawValue + step) }
+}
+
+struct DetailsSizeMenuItems: View {
+    let canPerform: (ExplorerAction) -> Bool
+    let perform: (ExplorerAction) -> Void
+
+    var body: some View {
+        ForEach(ExplorerAction.detailsSizeActions, id: \.self) { action in
+            Button(action.title) { perform(action) }
+                .disabled(!canPerform(action))
+        }
+    }
+}
+
 struct DetailsTable: View {
     @Bindable var session: BrowserSession
+    let size: DetailsSize
     let pendingCut: Set<URL>
     let isVisible: Bool
     let contextActions: (Set<URL>) -> FileContextActions?
+    let sizeActions: DetailsSizeMenuItems
     let activate: (FileEntry) -> Void
 
     @State private var usesCompactColumns = false
@@ -32,6 +72,7 @@ struct DetailsTable: View {
                 TableColumn("Containing Folder") { entry in
                     let folder = entry.containingFolder
                     Text(containingFolderLabel(folder))
+                        .font(size.font)
                         .truncationMode(.head)
                         .help(folder.path)
                         .opacity(opacity(for: entry))
@@ -43,16 +84,19 @@ struct DetailsTable: View {
             TableColumn("Date Modified", sortUsing: EntrySort(column: .modified)) { entry in
                 let style = Date.FormatStyle(date: usesCompactColumns ? .numeric : .abbreviated, time: .shortened)
                 Text(entry.modified?.formatted(style) ?? "")
+                    .font(size.font)
                     .opacity(opacity(for: entry))
             }
             .width(min: 140, ideal: 170)
             TableColumn("Type", sortUsing: EntrySort(column: .kind)) { entry in
                 Text(entry.kind)
+                    .font(size.font)
                     .opacity(opacity(for: entry))
             }
             .width(min: 80, ideal: 120)
             TableColumn("Size", sortUsing: EntrySort(column: .size)) { entry in
                 Text(entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "")
+                    .font(size.font)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .opacity(opacity(for: entry))
             }
@@ -61,7 +105,11 @@ struct DetailsTable: View {
         .accessibilityLabel("Folder contents")
         .accessibilityIdentifier("folder-contents")
         .contextMenu(forSelectionType: URL.self) { urls in
-            contextActions(urls)?.buttons
+            if let actions = contextActions(urls) {
+                actions.buttons
+                Divider()
+            }
+            sizeActions
         } primaryAction: { urls in
             if let entry = singleEntry(in: urls) { activate(entry) }
         }
@@ -71,18 +119,19 @@ struct DetailsTable: View {
     private func nameCell(for entry: FileEntry) -> some View {
         if isVisible, let draft = session.renameDraft, draft.source == entry.url {
             HStack(spacing: 5) {
-                FileEntryIcon(entry: entry)
+                FileEntryIcon(entry: entry, size: size.iconSize)
                     .accessibilityHidden(true)
-                RenameField(draft: draft, submit: { session.submitRename(draft) }, cancel: session.cancelRename)
+                RenameField(draft: draft, fontSize: size.fontSize, submit: { session.submitRename(draft) }, cancel: session.cancelRename)
                     .id(ObjectIdentifier(draft))
-                    .frame(height: 20)
+                    .frame(height: max(20, size.iconSize + 2))
             }
         } else {
             Label {
                 Text(entry.name)
+                    .font(size.font)
                     .truncationMode(.middle)
             } icon: {
-                FileEntryIcon(entry: entry)
+                FileEntryIcon(entry: entry, size: size.iconSize)
             }
             .opacity(opacity(for: entry))
             .accessibilityValue(pendingCut.contains(entry.url) ? "Pending move" : "")
@@ -200,6 +249,7 @@ struct FileEntryIcon: View {
 
 struct RenameField: NSViewRepresentable {
     let draft: BrowserSession.RenameDraft
+    var fontSize: CGFloat?
     let submit: () -> Void
     let cancel: () -> Void
 
@@ -213,7 +263,7 @@ struct RenameField: NSViewRepresentable {
         field.initialSelection = draft.initialSelection
         field.delegate = context.coordinator
         field.controlSize = .small
-        field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        field.font = .systemFont(ofSize: fontSize ?? NSFont.smallSystemFontSize)
         field.isEditable = true
         field.isSelectable = true
         field.isBezeled = true
