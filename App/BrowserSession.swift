@@ -94,6 +94,7 @@ final class BrowserSession: Identifiable {
             case clipboard(operation: TransferOperation)
             case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
             case renameRefresh(destination: URL, reason: String)
+            case refresh(reason: String)
             case trash(reason: String)
         }
 
@@ -105,7 +106,7 @@ final class BrowserSession: Identifiable {
     @Observable
     final class RenameDraft {
         struct ExtensionChange: Equatable {
-            fileprivate let id = UUID()
+            let id = UUID()
             let name: String
         }
 
@@ -120,6 +121,7 @@ final class BrowserSession: Identifiable {
         let initialSelection: NSRange
         fileprivate let initialExtension: String?
         private(set) var text: String
+        private(set) var failureID = UUID()
         fileprivate var state: State = .editing(nil)
 
         var failure: RenameFailure? {
@@ -158,6 +160,11 @@ final class BrowserSession: Identifiable {
             guard isEditing else { return }
             self.text = text
             if failure != nil { state = .editing(nil) }
+        }
+
+        fileprivate func reportFailure(_ failure: RenameFailure) {
+            failureID = UUID()
+            state = .editing(failure)
         }
     }
 
@@ -239,6 +246,7 @@ final class BrowserSession: Identifiable {
     @ObservationIgnored private var searchRequest: SearchRequest?
     @ObservationIgnored private var activeTransfer: ActiveTransfer?
     @ObservationIgnored private var revealTransfer: Task<Void, Never>?
+    @ObservationIgnored private var revealTrash: Task<Void, Never>?
     private(set) var snapshot: Snapshot?
     private(set) var search: Search?
     private(set) var error: NavigationError?
@@ -248,6 +256,8 @@ final class BrowserSession: Identifiable {
     private(set) var transferPresentation: TransferPresentation?
     private(set) var renameDraft: RenameDraft?
     private(set) var isTrashing = false
+    private(set) var showsTrashProgress = false
+    private(set) var itemScope = UUID()
     private var runningTransfers = 0
     private var pendingCopyReplacements: [PendingCopyReplacement] = []
     private var directorySelection: Set<URL> = []
@@ -287,8 +297,16 @@ final class BrowserSession: Identifiable {
         rows.compactMap { selection.contains($0.url) ? $0.url : nil }
     }
 
+    func entries(matching urls: Set<URL>) -> [FileEntry]? {
+        guard !urls.isEmpty, urls.count <= rows.count else { return nil }
+        let entries = rows.filter { urls.contains($0.url) }
+        return entries.count == urls.count ? entries : nil
+    }
+
+    var canMoveToTrash: Bool { !isTrashing && renameDraft == nil }
+
     var canMoveSelectionToTrash: Bool {
-        !isTrashing && renameDraft == nil && !selection.isEmpty
+        canMoveToTrash && !selection.isEmpty
     }
 
     init(
@@ -304,6 +322,7 @@ final class BrowserSession: Identifiable {
     func beginSearch() {
         guard directory != nil, search == nil else { return }
         cancelRename()
+        itemScope = UUID()
         search = Search()
     }
 
@@ -329,6 +348,7 @@ final class BrowserSession: Identifiable {
     func endSearch() {
         guard search != nil else { return }
         cancelRename()
+        itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
         search = nil
@@ -336,6 +356,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func startSearch(_ query: String, restoring selectionToRestore: Set<URL>) -> Task<Void, Never>? {
+        itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
         searchSelection = []
@@ -399,6 +420,7 @@ final class BrowserSession: Identifiable {
     }
 
     func cancelNavigation() {
+        itemScope = UUID()
         load?.task.cancel()
         load = nil
         error = nil
@@ -411,6 +433,7 @@ final class BrowserSession: Identifiable {
         refresh?.cancel()
         cancelRename()
         clearTransferPresentation()
+        clearTrashPresentation()
         pendingCopyReplacements.removeAll()
     }
 
@@ -428,7 +451,7 @@ final class BrowserSession: Identifiable {
         guard renameDraft === draft, draft.isEditing else { return nil }
         let name = draft.text
         if let failure = FileOperations.invalidRenameName(name) {
-            draft.state = .editing(failure)
+            draft.reportFailure(failure)
             return nil
         }
         if let initialExtension = draft.initialExtension,
@@ -441,6 +464,11 @@ final class BrowserSession: Identifiable {
 
     func cancelExtensionChange(_ change: RenameDraft.ExtensionChange) {
         guard let draft = renameDraft, draft.extensionChange == change else { return }
+        draft.state = .editing(nil)
+    }
+
+    func dismissRenameFailure(_ draft: RenameDraft, id: UUID) {
+        guard renameDraft === draft, draft.failureID == id, draft.failure != nil else { return }
         draft.state = .editing(nil)
     }
 
@@ -457,7 +485,7 @@ final class BrowserSession: Identifiable {
             let result = await FileOperations.rename(draft.source, to: name)
             switch result {
             case let .failure(reason):
-                if self?.renameDraft === draft { draft.state = .editing(reason) }
+                if self?.renameDraft === draft { draft.reportFailure(reason) }
             case let .success(destination):
                 if self?.renameDraft === draft { draft.state = .renamed(destination) }
                 await Self.refreshOpenSessions(afterChanging: [draft.source.deletingLastPathComponent()])
@@ -474,20 +502,54 @@ final class BrowserSession: Identifiable {
         runTrash: @escaping RunTrash = { await FileOperations.trash($0) }
     ) -> Task<Void, Never>? {
         guard canMoveSelectionToTrash else { return nil }
-        let sources = selectedURLs
-        guard !sources.isEmpty else { return nil }
+        let selected = selection
+        return moveToTrash(rows.filter { selected.contains($0.url) }, runTrash: runTrash)
+    }
+
+    @discardableResult
+    func moveToTrash(
+        _ entries: [FileEntry],
+        runTrash: @escaping RunTrash = { await FileOperations.trash($0) }
+    ) -> Task<Void, Never>? {
+        guard canMoveToTrash, !entries.isEmpty else { return nil }
+        let sources = entries.map(\.url)
         isTrashing = true
+        scheduleTrashPresentation(for: entries)
         return Task { [weak self] in
             defer { self?.isTrashing = false }
             let results = await runTrash(sources)
+            self?.clearTrashPresentation()
+            let affected = Set(sources.lazy.map { $0.deletingLastPathComponent() })
+            await Self.refreshOpenSessions(afterChanging: affected)
             if let self, Self.openSessions.contains(self) {
                 operationFailures.append(contentsOf: results.compactMap { result in
                     result.failure.map { OperationFailure(source: result.source, kind: .trash(reason: $0)) }
                 })
             }
-            let affected = Set(sources.lazy.map { $0.deletingLastPathComponent() })
-            await Self.refreshOpenSessions(afterChanging: affected)
         }
+    }
+
+    private func scheduleTrashPresentation(for entries: [FileEntry]) {
+        var remaining = 500_000_000
+        for entry in entries where entry.isRegularFile {
+            guard let size = entry.size, size > 0 else { continue }
+            remaining -= min(remaining, size)
+            if remaining == 0 { break }
+        }
+        guard remaining == 0 else { return }
+        revealTrash = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+            } catch { return }
+            guard !Task.isCancelled, let self, isTrashing, Self.openSessions.contains(self) else { return }
+            showsTrashProgress = true
+        }
+    }
+
+    private func clearTrashPresentation() {
+        revealTrash?.cancel()
+        revealTrash = nil
+        showsTrashProgress = false
     }
 
     @discardableResult
@@ -527,15 +589,31 @@ final class BrowserSession: Identifiable {
         let events = runTransfer(job)
         return Task { [weak self] in
             var succeeded: Set<URL> = []
+            var failures: [OperationFailure] = []
             for await event in events {
-                if case let .itemFinished(result) = event, result.outcome == .transferred {
-                    succeeded.insert(result.source)
+                if case let .itemFinished(result) = event {
+                    switch result.outcome {
+                    case .transferred:
+                        succeeded.insert(result.source)
+                    case let .failure(reason):
+                        failures.append(OperationFailure(
+                            source: result.source,
+                            kind: .paste(operation: job.batch.operation, destination: job.batch.destination, reason: reason)
+                        ))
+                    case .replacementRequired:
+                        break
+                    }
                 }
                 self?.receive(event, for: job, runTransfer: runTransfer)
             }
 
             if self?.activeTransfer?.job.id == job.id { self?.clearTransferPresentation() }
             self?.runningTransfers -= 1
+            defer {
+                if let self, Self.openSessions.contains(self), !failures.isEmpty {
+                    operationFailures.append(contentsOf: failures)
+                }
+            }
             var changed: Set<URL> = [job.batch.destination]
             if let (clipboard, move) = finishMove {
                 clipboard.finish(move, succeeded: succeeded)
@@ -583,16 +661,8 @@ final class BrowserSession: Identifiable {
             guard activeTransfer?.job.id == job.id else { return }
             updateTransferProgress(progress)
         case let .itemFinished(result):
-            switch result.outcome {
-            case .transferred:
-                return
-            case let .replacementRequired(request):
+            if case let .replacementRequired(request) = result.outcome {
                 pendingCopyReplacements.append(PendingCopyReplacement(request: request, runTransfer: runTransfer))
-            case let .failure(reason):
-                operationFailures.append(OperationFailure(
-                    source: result.source,
-                    kind: .paste(operation: job.batch.operation, destination: job.batch.destination, reason: reason)
-                ))
             }
         }
     }
@@ -624,8 +694,8 @@ final class BrowserSession: Identifiable {
         if transferPresentation != nil { transferPresentation = nil }
     }
 
-    func dismissOperationFailures() {
-        operationFailures.removeAll()
+    func dismissOperationFailures(_ ids: Set<UUID>) {
+        operationFailures.removeAll { ids.contains($0.id) }
     }
 
     func applySort(_ sort: EntrySort) {
@@ -677,6 +747,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry], sortedBy requestedSort: EntrySort) {
+        itemScope = UUID()
         load = nil
         refresh?.cancel()
         endSearch()
@@ -736,13 +807,14 @@ final class BrowserSession: Identifiable {
                 }
                 directorySelection.formIntersection(rows.lazy.map(\.url))
             } catch {
-                guard !Task.isCancelled, let self, directory == destination,
-                      let draft = renameDraft, case let .renamed(renamedURL) = draft.state else { return }
-                operationFailures.append(OperationFailure(
-                    source: draft.source,
-                    kind: .renameRefresh(destination: renamedURL, reason: error.localizedDescription)
-                ))
-                cancelRename()
+                guard !Task.isCancelled, let self, directory == destination else { return }
+                let reason = error.localizedDescription
+                if let draft = pendingRename, renameDraft === draft, case let .renamed(renamedURL) = draft.state {
+                    operationFailures.append(OperationFailure(source: draft.source, kind: .renameRefresh(destination: renamedURL, reason: reason)))
+                    cancelRename()
+                } else {
+                    operationFailures.append(OperationFailure(source: destination, kind: .refresh(reason: reason)))
+                }
             }
         }
         refresh = request
@@ -787,13 +859,17 @@ final class BrowserTabs {
         }
     }
 
-    func closeActive() -> Bool {
+    func close(_ session: BrowserSession) -> Bool {
+        guard let index = sessions.firstIndex(where: { $0 === session }) else { return true }
         guard sessions.count > 1 else { return false }
-        let closed = sessions.remove(at: activeIndex)
+        sessions.remove(at: index)
+        if index < activeIndex { activeIndex -= 1 }
         activeIndex = min(activeIndex, sessions.count - 1)
-        closed.cancelReads()
+        session.cancelReads()
         return true
     }
+
+    func closeActive() -> Bool { close(active) }
 
     func closeAll() {
         for session in sessions { session.cancelReads() }

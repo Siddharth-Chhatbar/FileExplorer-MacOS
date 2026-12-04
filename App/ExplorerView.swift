@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+enum BrowserChrome {
+    static let cornerRadius: CGFloat = 8
+}
+
 struct ExplorerView: View {
     private enum Control: Hashable {
         case search(BrowserSession.ID)
@@ -11,6 +15,10 @@ struct ExplorerView: View {
         let name: String
         let icon: String
         let url: URL
+    }
+
+    private final class WindowReference {
+        weak var window: NSWindow?
     }
 
     let recentHistory: RecentHistory
@@ -24,6 +32,9 @@ struct ExplorerView: View {
     @State private var gridFocusRequest: UUID?
     @State private var gridIsFocused = false
     @State private var quickLook = QuickLookPreview()
+    @State private var windowReference = WindowReference()
+    @State private var hoveredTabID: BrowserSession.ID?
+    @State private var windowWidth: CGFloat = 960
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -53,9 +64,10 @@ struct ExplorerView: View {
             Divider()
             browserSplit
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { windowWidth = $0 }
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
-        .background(BrowserInputAliases(quickLook: quickLook) { action, eventType in
+        .background(BrowserInputAliases(quickLook: quickLook, windowChanged: { windowReference.window = $0 }) { action, eventType in
             if ExplorerAction.tabActions.contains(action) || action == .editPath {
                 performMenuAction(action)
                 return true
@@ -114,7 +126,9 @@ struct ExplorerView: View {
         let showDetails = layout == .details
         let pendingCut = clipboard.pendingURLs
         return ZStack {
-            DetailsTable(session: session, pendingCut: pendingCut, isVisible: showDetails) { entry in
+            DetailsTable(session: session, pendingCut: pendingCut, isVisible: showDetails, contextActions: { urls in
+                contextActions(for: urls, in: session, layout: .details)
+            }) { entry in
                 if session === self.session { activate(entry) }
             }
             .focused($focus, equals: .details(session.id))
@@ -126,6 +140,7 @@ struct ExplorerView: View {
             if case let .icons(size) = layout {
                 IconGrid(
                     session: session, size: size, pendingCut: pendingCut, focusRequest: gridFocusRequest,
+                    isFocused: gridIsFocused,
                     mayTakeFocus: {
                         session === self.session && session.visibleLayout != .details && !isEditingText && session.renameDraft == nil
                     },
@@ -139,6 +154,9 @@ struct ExplorerView: View {
                     },
                     activate: {
                         if session === self.session { perform(.open) }
+                    },
+                    contextActions: { urls in
+                        contextActions(for: urls, in: session, layout: layout)
                     }
                 )
                 .id(session.id)
@@ -149,9 +167,9 @@ struct ExplorerView: View {
     private var browserSplit: some View {
         HSplitView {
             if sidebarIsVisible {
-                sidebar.frame(minWidth: 150, idealWidth: 185, maxWidth: 280)
+                sidebar.frame(minWidth: 136, idealWidth: 164, maxWidth: windowWidth < 850 ? 176 : 232)
             }
-            browserDetail.frame(minWidth: 360)
+            browserDetail.frame(minWidth: 360, maxWidth: .infinity)
         }
     }
 
@@ -169,23 +187,9 @@ struct ExplorerView: View {
                 Divider()
             }
             folderContents(for: session)
+                .overlay(alignment: .bottomTrailing) { operationProgress(for: session) }
         }
-        .alert(
-            "Change file extension?",
-            isPresented: Binding(get: { session.renameDraft?.extensionChange != nil }, set: { _ in }),
-            presenting: session.renameDraft?.extensionChange
-        ) { change in
-            Button("Cancel", role: .cancel) { session.cancelExtensionChange(change) }
-            Button("OK") { session.confirmExtensionChange(change) }
-        } message: { change in
-            Text("Renaming this file to “\(change.name)” may change which apps can open it.")
-        }
-        .background {
-            CopyReplacementPrompt(replacement: session.renameDraft?.extensionChange == nil ? session.copyReplacement : nil) { request, replace in
-                session.resolveCopyReplacement(request, replace: replace)
-                if session === self.session, !isEditingText, session.renameDraft == nil { focusBrowser() }
-            }
-        }
+        .background(BrowserSheetPresenter(prompt: prompt(for: session)))
     }
 
     private var titleBar: some View {
@@ -202,6 +206,7 @@ struct ExplorerView: View {
             .buttonStyle(.borderless)
             .help(toggleLabel)
             .accessibilityIdentifier("sidebar-toggle")
+            .titleBarRegion(.sidebar)
 
             tabBar
         }
@@ -212,26 +217,21 @@ struct ExplorerView: View {
                 .fill(.bar)
                 .gesture(WindowDragGesture())
         }
+        .overlayPreferenceValue(TitleBarRegions.self) { anchors in
+            GeometryReader { geometry in
+                TitleBarMouseEvents(regions: anchors.mapValues { geometry[$0] }) { id in
+                    if let tab = tabs.sessions.first(where: { $0.id == id }) { closeTab(tab) }
+                } hover: { id in
+                    if hoveredTabID != id { hoveredTabID = id }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var browserControls: some View {
         VStack(spacing: 0) {
-            if session.isTrashing {
-                trashStatus
-                Divider()
-            }
-            if let transfer = session.transferPresentation {
-                transferStrip(transfer)
-                Divider()
-            }
-            if !session.operationFailures.isEmpty {
-                operationErrors
-                Divider()
-            }
-            if let draft = session.renameDraft, draft.isSubmitting || draft.failure != nil {
-                renameFeedback(draft)
-                Divider()
-            }
             navigationBar
             Divider()
             fileActionBar
@@ -241,27 +241,46 @@ struct ExplorerView: View {
 
     private var tabBar: some View {
         HStack(spacing: 4) {
-            ScrollViewReader { scroll in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) {
-                        ForEach(tabs.sessions) { tab in
-                            tabButton(tab)
-                                .id(tab.id)
+            GeometryReader { geometry in
+                let width = min(164, max(100, (100 + (windowWidth - 720) * 2 / 15).rounded()))
+                let spacing: CGFloat = 4
+                let stride = width + spacing
+                let contentWidth = CGFloat(tabs.sessions.count) * stride - spacing
+                let overflowing = contentWidth > geometry.size.width
+                let available = max(0, geometry.size.width - (overflowing ? 44 : 0))
+                let visibleCount = max(1, Int((available + spacing) / stride))
+                let viewport = min(contentWidth, available, CGFloat(visibleCount) * stride - spacing)
+                HStack(spacing: 4) {
+                    ScrollViewReader { scroll in
+                        ScrollView(.horizontal) {
+                            HStack(spacing: spacing) {
+                                ForEach(tabs.sessions) { tab in
+                                    tabButton(tab, width: width)
+                                        .id(tab.id)
+                                }
+                            }
+                            .scrollTargetLayout()
+                            .padding(.vertical, 4)
                         }
+                        .scrollIndicators(.never)
+                        .scrollTargetBehavior(.viewAligned)
+                        .onChange(of: viewport) { scroll.scrollTo(session.id, anchor: .trailing) }
+                        .onChange(of: tabs.sessions.count) { scroll.scrollTo(session.id, anchor: .trailing) }
+                        .onChange(of: session.id) { _, id in scroll.scrollTo(id, anchor: .trailing) }
                     }
-                    .padding(.vertical, 4)
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in
-                        scroll.scrollTo(session.id)
+                    .frame(width: viewport)
+                    .titleBarRegion(.viewport)
+                    Spacer(minLength: 0)
+                    if overflowing {
+                        tabOverflowMenu
+                            .frame(width: 36)
+                            .titleBarRegion(.overflow)
                     }
                 }
-                .scrollIndicators(.never)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in
-                    scroll.scrollTo(session.id)
-                }
-                .onChange(of: session.id) { _, id in scroll.scrollTo(id) }
+                .frame(height: geometry.size.height)
             }
             chromeButton(.newTab)
-            chromeButton(.closeTab)
+                .titleBarRegion(.newTab)
         }
         .padding(.horizontal, 8)
         .accessibilityElement(children: .contain)
@@ -269,26 +288,52 @@ struct ExplorerView: View {
         .accessibilityIdentifier("browser-tabs")
     }
 
-    private func tabButton(_ tab: BrowserSession) -> some View {
-        let title = tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
-        let selected = tab === session
-        return Button {
-            let previous = session
-            tabs.select(tab)
-            didSwitchTab(from: previous)
+    private var tabOverflowMenu: some View {
+        let counts = Dictionary(grouping: tabs.sessions, by: tabTitle)
+        return Menu {
+            Picker("Tabs", selection: Binding(get: { session.id }, set: { id in
+                if let tab = tabs.sessions.first(where: { $0.id == id }) { selectTab(tab) }
+            })) {
+                ForEach(Array(tabs.sessions.enumerated()), id: \.element.id) { index, tab in
+                    let title = tabTitle(tab)
+                    let parent = tab.directory?.deletingLastPathComponent().lastPathComponent
+                    let duplicates = counts[title] ?? []
+                    let sameParent = duplicates.filter { $0.directory?.deletingLastPathComponent().lastPathComponent == parent }
+                    let label = if duplicates.count == 1 { title }
+                        else if sameParent.count == 1, let parent, !parent.isEmpty { "\(title) — \(parent)" }
+                        else { "\(title) (Tab \(index + 1))" }
+                    Text(label)
+                        .tag(tab.id)
+                        .help(tab.directory?.path ?? title)
+                }
+            }
+            .pickerStyle(.inline)
         } label: {
-            Text(title)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 64, maxWidth: 160)
-                .frame(height: 24)
-                .background(selected ? Color.accentColor.opacity(0.16) : Color.clear, in: .rect(cornerRadius: 5))
-                .contentShape(.rect)
+            Image(systemName: "ellipsis")
+                .frame(width: 22, height: 24)
         }
-        .buttonStyle(.plain)
-        .help(tab.directory?.path ?? title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("browser-tab")
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Show All Tabs")
+        .accessibilityLabel("Show All Tabs")
+        .accessibilityIdentifier("tab-overflow")
+    }
+
+    private func tabTitle(_ tab: BrowserSession) -> String {
+        tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
+    }
+
+    private func selectTab(_ tab: BrowserSession) {
+        let previous = session
+        tabs.select(tab)
+        didSwitchTab(from: previous)
+    }
+
+    private func tabButton(_ tab: BrowserSession, width: CGFloat) -> some View {
+        let title = tabTitle(tab)
+        return BrowserTabButton(title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
+            isHovered: hoveredTabID == tab.id, select: { selectTab(tab) }, close: { closeTab(tab) })
+            .titleBarRegion(.tab(tab.id))
     }
 
     private var navigationBar: some View {
@@ -309,6 +354,7 @@ struct ExplorerView: View {
                 searchControls
                     .id(session.id)
                     .frame(minWidth: 148, idealWidth: 190, maxWidth: 210)
+                    .layoutPriority(1)
             } else {
                 Button { perform(.find) } label: {
                     Label("Search", systemImage: ExplorerAction.find.icon)
@@ -403,13 +449,7 @@ struct ExplorerView: View {
                 }, edit: { perform(.editPath) })
             }
         }
-        .frame(height: 26)
-        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 6))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(pathDraft == nil ? Color(nsColor: .separatorColor) : .accentColor)
-                .allowsHitTesting(false)
-        }
+        .modifier(BrowserFieldFrame(isFocused: pathDraft != nil))
     }
 
     private func pathError(_ error: BrowserSession.NavigationError) -> some View {
@@ -438,7 +478,10 @@ struct ExplorerView: View {
                 if session === self.session { session.updateSearch($0) }
             }))
             .accessibilityIdentifier("explorer-search")
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
+            .focusEffectDisabled()
+            .padding(.horizontal, 6)
+            .modifier(BrowserFieldFrame(isFocused: focus == .search(session.id)))
             .focused($focus, equals: .search(session.id))
             .onSubmit {
                 submitSearch(in: session)
@@ -515,66 +558,98 @@ struct ExplorerView: View {
 
     private var sidebar: some View {
         List {
-            Section("Locations") {
-                ForEach(locations, id: \.url) { location in
-                    let selected = session.directory == location.url
-                    Button {
-                        follow(session.visit(location.url))
-                    } label: {
-                        Label(location.name, systemImage: location.icon)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(selected ? Color.accentColor.opacity(0.15) : Color.clear)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+            Section("Favorites") {
+                ForEach(favoriteLocations, id: \.url) { location in
+                    sidebarButton(location)
                 }
+            }
+            Section("Locations") {
+                sidebarButton(Location(name: "Home", icon: "house", url: home))
             }
         }
         .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 25)
+        .scrollContentBackground(.hidden)
+        .background { SidebarMaterial().allowsHitTesting(false) }
         .accessibilityLabel("Locations")
         .accessibilityIdentifier("explorer-sidebar")
     }
 
-    private func transferStrip(_ transfer: BrowserSession.TransferPresentation) -> some View {
+    private func sidebarButton(_ location: Location) -> some View {
+        let selected = session.directory == location.url
+        return Button {
+            follow(session.visit(location.url))
+        } label: {
+            Label {
+                Text(location.name)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .lineLimit(1)
+            } icon: {
+                Image(systemName: location.icon)
+                    .foregroundStyle(selected ? Color.secondary : Color.accentColor)
+                    .frame(width: 18)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 14, bottom: 2, trailing: 10))
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.clear)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+        )
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func operationProgress(for session: BrowserSession) -> some View {
+        if session.transferPresentation != nil || session.showsTrashProgress {
+            VStack(alignment: .trailing, spacing: 6) {
+                if let transfer = session.transferPresentation {
+                    transferCard(transfer, in: session)
+                }
+                if session.showsTrashProgress {
+                    trashCard
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(10)
+        }
+    }
+
+    private func transferCard(_ transfer: BrowserSession.TransferPresentation, in session: BrowserSession) -> some View {
         let status = transfer.isCanceling ? "Canceling…" : (transfer.operation == .move ? "Moving…" : "Copying…")
         return HStack(spacing: 8) {
             Text(status)
                 .accessibilityIdentifier("transfer-status")
             transferIndicator(transfer.progress)
+                .frame(width: 130)
                 .accessibilityLabel(status)
                 .accessibilityIdentifier("transfer-progress")
             Button("Cancel") {
                 session.cancelTransfer(transfer.jobID)
-                if !isEditingText, session.renameDraft == nil { focusBrowser() }
+                if session === self.session, !isEditingText, session.renameDraft == nil { focusBrowser() }
             }
+            .controlSize(.small)
             .disabled(transfer.isCanceling)
             .accessibilityIdentifier("cancel-transfer")
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(.bar, ignoresSafeAreaEdges: [])
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("transfer-banner")
+        .modifier(OperationProgressCard(identifier: "transfer-progress-card"))
     }
 
-    private var trashStatus: some View {
+    private var trashCard: some View {
         HStack(spacing: 8) {
             Text("Moving to Trash…")
                 .accessibilityIdentifier("trash-status")
             ProgressView()
+                .controlSize(.small)
                 .progressViewStyle(.linear)
+                .frame(width: 96)
                 .accessibilityLabel("Moving to Trash")
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(.bar, ignoresSafeAreaEdges: [])
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("trash-banner")
+        .modifier(OperationProgressCard(identifier: "trash-progress-card"))
     }
 
     @ViewBuilder
@@ -601,69 +676,51 @@ struct ExplorerView: View {
         }
     }
 
-    private var operationErrors: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.red)
-                .frame(height: 20)
-                .accessibilityHidden(true)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(session.operationFailures) { failure in
-                        let message = operationErrorMessage(failure)
-                        Text(message)
-                            .lineLimit(1)
-                            .frame(height: 20)
-                            .help(message)
-                            .accessibilityIdentifier("operation-error-message")
+    private func prompt(for session: BrowserSession) -> BrowserSheetPrompt? {
+        if let draft = session.renameDraft {
+            if let failure = draft.failure {
+                let id = draft.failureID
+                return BrowserSheetPrompt(id: id, style: .warning,
+                    title: "Couldn’t rename “\(draft.source.lastPathComponent)”.", messages: [failure.description],
+                    buttons: [.dismiss]) { _ in
+                    session.dismissRenameFailure(draft, id: id)
+                }
+            }
+            if let change = draft.extensionChange {
+                return BrowserSheetPrompt(id: change.id, style: .warning,
+                    title: "Change file extension?",
+                    messages: ["Renaming this file to “\(change.name)” may change which apps can open it."],
+                    buttons: [.init(title: "OK"), .init(title: "Cancel", key: "\u{1b}")]) { accepted in
+                    if accepted {
+                        session.confirmExtensionChange(change)
+                    } else {
+                        session.cancelExtensionChange(change)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: CGFloat(min(session.operationFailures.count, 4) * 20))
-
-            Button {
-                session.dismissOperationFailures()
-                if !isEditingText, session.renameDraft == nil { focusBrowser() }
-            } label: {
-                Image(systemName: "xmark")
-                    .frame(width: 20, height: 20)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("Dismiss errors")
-            .accessibilityLabel("Dismiss errors")
-            .accessibilityIdentifier("dismiss-operation-errors")
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(.bar, ignoresSafeAreaEdges: [])
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("operation-error-banner")
+        if let replacement = session.copyReplacement {
+            return BrowserSheetPrompt(id: replacement.id, style: .warning,
+                title: "Replace “\(replacement.source.lastPathComponent)”?",
+                messages: ["“\(replacement.destination.path)” already contains a file with that name."],
+                buttons: [.init(title: "Replace", key: "", destructive: true), .init(title: "Skip", key: "\u{1b}")]) { replace in
+                session.resolveCopyReplacement(replacement, replace: replace)
+                restoreFocus(afterPromptFor: session)
+            }
+        }
+        let failures = session.operationFailures
+        guard let first = failures.first else { return nil }
+        let ids = Set(failures.map(\.id))
+        let title = failures.count == 1 ? "File Operation Failed" : "File Operation Errors"
+        return BrowserSheetPrompt(id: first.id, style: .warning, title: title,
+            messages: failures.map(operationErrorMessage), buttons: [.dismiss]) { _ in
+            session.dismissOperationFailures(ids)
+            restoreFocus(afterPromptFor: session)
+        }
     }
 
-    @ViewBuilder
-    private func renameFeedback(_ draft: BrowserSession.RenameDraft) -> some View {
-        let name = draft.source.lastPathComponent
-        Group {
-            if let failure = draft.failure {
-                Label("Couldn’t rename “\(name)”. \(failure.description)", systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("rename-error")
-            } else {
-                Text("Renaming “\(name)”…")
-                    .accessibilityIdentifier("rename-status")
-            }
-        }
-        .font(.callout)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar, ignoresSafeAreaEdges: [])
+    private func restoreFocus(afterPromptFor session: BrowserSession) {
+        if session === self.session, !isEditingText, session.renameDraft == nil { focusBrowser() }
     }
 
     private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
@@ -689,15 +746,16 @@ struct ExplorerView: View {
             return "Couldn’t \(verb) \(name) to \(destination.lastPathComponent). \(reason)"
         case let .renameRefresh(destination, reason):
             return "Renamed “\(name)” to “\(destination.lastPathComponent)”, but couldn’t refresh this folder. \(reason)"
+        case let .refresh(reason):
+            return "Couldn’t refresh “\(name)”. \(reason)"
         case let .trash(reason):
             return "Couldn’t move “\(name)” to Trash. \(reason)"
         }
     }
 
-    private var locations: [Location] {
+    private var favoriteLocations: [Location] {
         var locations = [
-            Location(name: "Home", icon: "house", url: home),
-            Location(name: "Desktop", icon: "desktopcomputer", url: home.appending(path: "Desktop", directoryHint: .isDirectory)),
+            Location(name: "Desktop", icon: "macwindow", url: home.appending(path: "Desktop", directoryHint: .isDirectory)),
             Location(name: "Documents", icon: "doc", url: home.appending(path: "Documents", directoryHint: .isDirectory)),
             Location(name: "Downloads", icon: "arrow.down.circle", url: home.appending(path: "Downloads", directoryHint: .isDirectory)),
         ]
@@ -734,7 +792,30 @@ struct ExplorerView: View {
 
     private var isEditingText: Bool { pathDraft != nil || focus == searchFocus }
 
-    private func available(_ action: ExplorerAction) -> Bool {
+    private var commandWindow: NSWindow? {
+        guard let window = windowReference.window, window.attachedSheet == nil, window.sheetParent == nil else { return nil }
+        return window
+    }
+
+    private func contextActions(for urls: Set<URL>, in session: BrowserSession, layout: BrowseLayout) -> FileContextActions? {
+        guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
+              !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
+              let entries = session.entries(matching: urls) else { return nil }
+        let activation = tabActivation
+        let scope = session.itemScope
+        let groups = ExplorerAction.fileContextGroups.map { group in
+            group.filter { available($0, targets: entries) }
+        }.filter { !$0.isEmpty }
+        return FileContextActions(groups: groups) { action in
+            guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
+                  !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
+                  tabActivation == activation, session.itemScope == scope, let entries = session.entries(matching: urls),
+                  available(action, targets: entries) else { return }
+            perform(action, targets: entries)
+        }
+    }
+
+    private func available(_ action: ExplorerAction, targets: [FileEntry]? = nil) -> Bool {
         switch action {
         case .back: session.canGoBack
         case .forward: session.canGoForward
@@ -742,28 +823,28 @@ struct ExplorerView: View {
         case .editPath: true
         case .find: session.directory != nil
         case .clearSearch: session.search != nil
-        case .open: session.selectedEntry != nil
+        case .open: targets.map { $0.count == 1 } ?? (session.selectedEntry != nil)
         case .quickLook:
-            browserIsFocused && !isEditingText && session.renameDraft == nil && previewURL != nil
-        case .rename: session.renameDraft == nil && session.selectedEntry != nil
-        case .trash: session.canMoveSelectionToTrash
-        case .copyFiles, .cutFiles: !session.selection.isEmpty
+            !isEditingText && session.renameDraft == nil && (targets.map { $0.count == 1 && $0.first?.isFolder == false }
+                ?? (browserIsFocused && previewURL != nil))
+        case .rename: session.renameDraft == nil && (targets.map { $0.count == 1 } ?? (session.selectedEntry != nil))
+        case .trash: targets.map { !$0.isEmpty && session.canMoveToTrash } ?? session.canMoveSelectionToTrash
+        case .copyFiles, .cutFiles: targets.map { !$0.isEmpty } ?? !session.selection.isEmpty
         case .pasteFiles: session.directory != nil
         case .newTab, .closeTab: true
         }
     }
 
     private func performMenuAction(_ action: ExplorerAction) {
-        let window = NSApp.keyWindow
-        if ExplorerAction.tabActions.contains(action) || action == .editPath || action == .find {
-            guard let window, window.attachedSheet == nil, window.sheetParent == nil else { return }
-        } else {
-            guard !(window?.firstResponder is NSTextView) else { return }
+        guard let window = commandWindow, window.isKeyWindow else { return }
+        if !ExplorerAction.tabActions.contains(action), action != .editPath, action != .find {
+            guard !(window.firstResponder is NSTextView) else { return }
         }
         perform(action)
     }
 
-    private func perform(_ action: ExplorerAction) {
+    private func perform(_ action: ExplorerAction, targets: [FileEntry]? = nil) {
+        guard let window = commandWindow else { return }
         switch action {
         case .back:
             follow(session.back())
@@ -787,21 +868,26 @@ struct ExplorerView: View {
             session.endSearch()
             focusBrowser()
         case .open:
-            if let entry = session.selectedEntry { activate(entry) }
+            if let entry = targets?.first ?? session.selectedEntry { activate(entry) }
         case .quickLook:
-            guard available(action), let previewURL, let window = NSApp.keyWindow,
-                  window.attachedSheet == nil, window.sheetParent == nil else { return }
-            quickLook.show(previewURL, in: window)
+            guard available(action, targets: targets), let url = targets?.first?.url ?? previewURL, window.isKeyWindow else { return }
+            if targets != nil { focusBrowser() }
+            quickLook.show(url, in: window)
         case .rename:
+            if let entry = targets?.first { session.selection = [entry.url] }
             guard available(.rename) else { return }
             gridFocusRequest = nil
             pathDraft = nil
             focus = nil
             session.beginRename()
         case .trash:
-            session.moveSelectionToTrash()
+            if let targets {
+                session.moveToTrash(targets)
+            } else {
+                session.moveSelectionToTrash()
+            }
         case .copyFiles, .cutFiles:
-            let urls = session.selectedURLs
+            let urls = targets?.map(\.url) ?? session.selectedURLs
             let operation: TransferOperation = action == .cutFiles ? .move : .copy
             if !urls.isEmpty, !clipboard.write(urls, for: operation) {
                 session.reportClipboardFailure(for: urls, operation: operation)
@@ -814,12 +900,18 @@ struct ExplorerView: View {
             didSwitchTab(from: previous)
             follow(request)
         case .closeTab:
-            let previous = session
-            if tabs.closeActive() {
-                didSwitchTab(from: previous)
-            } else {
-                closeWindow()
-            }
+            closeTab(session)
+        }
+    }
+
+    private func closeTab(_ tab: BrowserSession) {
+        guard commandWindow != nil else { return }
+        if hoveredTabID == tab.id { hoveredTabID = nil }
+        let previous = session
+        if tabs.close(tab) {
+            didSwitchTab(from: previous)
+        } else {
+            closeWindow()
         }
     }
 
@@ -837,7 +929,7 @@ struct ExplorerView: View {
     }
 
     private func activate(_ entry: FileEntry) {
-        guard session.renameDraft == nil else { return }
+        guard session.renameDraft == nil, commandWindow != nil else { return }
         if entry.isFolder {
             follow(session.visit(entry.url))
         } else {
@@ -872,6 +964,200 @@ struct ExplorerView: View {
             guard tabActivation == activation, pathFocusRequest == editRequest, !request.isCancelled,
                   session.error == nil, session.directory != nil else { return }
             focusBrowser()
+        }
+    }
+}
+
+private struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+private struct BrowserTabButton: View {
+    let title: String
+    let help: String
+    let width: CGFloat
+    let isSelected: Bool
+    let isHovered: Bool
+    let select: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6)
+        ZStack(alignment: .trailing) {
+            Button(action: select) {
+                Text(title)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(isSelected || isHovered ? .primary : .secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 26)
+                    .frame(width: width, height: 26)
+                    .background(fill, in: shape)
+                    .overlay(alignment: .trailing) {
+                        if !isSelected && !isHovered {
+                            Rectangle()
+                                .fill(Color(nsColor: .separatorColor))
+                                .frame(width: 1, height: 12)
+                                .offset(x: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help(help)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("browser-tab")
+            .accessibilityAction(named: Text("Close Tab"), close)
+
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .padding(.trailing, 4)
+            .opacity(isHovered ? 1 : 0)
+            .allowsHitTesting(isHovered)
+            .accessibilityHidden(!isHovered)
+            .accessibilityLabel("Close \(title) Tab")
+            .accessibilityIdentifier("browser-tab-close")
+        }
+    }
+
+    private var fill: Color {
+        if isSelected { return .primary.opacity(0.11) }
+        return isHovered ? .primary.opacity(0.06) : .clear
+    }
+}
+
+private struct TitleBarRegions: PreferenceKey {
+    enum Region: Hashable {
+        case sidebar, viewport, overflow, newTab, tab(BrowserSession.ID)
+    }
+
+    static var defaultValue: [Region: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [Region: Anchor<CGRect>], nextValue: () -> [Region: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, newest in newest })
+    }
+}
+
+private extension View {
+    func titleBarRegion(_ region: TitleBarRegions.Region) -> some View {
+        transformAnchorPreference(key: TitleBarRegions.self, value: .bounds) { regions, bounds in
+            regions[region] = bounds
+        }
+    }
+}
+
+private struct TitleBarMouseEvents: NSViewRepresentable {
+    let regions: [TitleBarRegions.Region: CGRect]
+    let close: (BrowserSession.ID) -> Void
+    let hover: (BrowserSession.ID?) -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.regions = regions
+        view.close = close
+        view.hover = hover
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.stopMonitoring()
+    }
+
+    final class MonitorView: NSView {
+        var regions: [TitleBarRegions.Region: CGRect] = [:]
+        var close: ((BrowserSession.ID) -> Void)?
+        var hover: ((BrowserSession.ID?) -> Void)?
+        private var monitor: Any?
+        private var middleClickTab: BrowserSession.ID?
+        private var trackingArea: NSTrackingArea?
+
+        override var isFlipped: Bool { true }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            if let window {
+                window.acceptsMouseMovedEvents = true
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .otherMouseDown, .otherMouseUp, .mouseMoved]) { [weak self] event in
+                    self?.consume(event) == true ? nil : event
+                }
+            }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingArea { removeTrackingArea(trackingArea) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            hover?(tab(at: convert(event.locationInWindow, from: nil)))
+        }
+
+        override func mouseExited(with event: NSEvent) { hover?(nil) }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            middleClickTab = nil
+        }
+
+        private func consume(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, window.attachedSheet == nil, window.sheetParent == nil else { return false }
+            let point = convert(event.locationInWindow, from: nil)
+            switch event.type {
+            case .mouseMoved:
+                hover?(tab(at: point))
+                return false
+            case .leftMouseDown:
+                guard event.clickCount == 2, bounds.contains(point),
+                      !regions.contains(where: { region, frame in
+                          if region == .viewport { return false }
+                          if case .tab = region { return frame.intersection(regions[.viewport] ?? .null).contains(point) }
+                          return frame.contains(point)
+                      }),
+                      ![NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].contains(where: { type in
+                          guard let button = window.standardWindowButton(type), !button.isHidden else { return false }
+                          return button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+                      }) else { return false }
+                window.toggleFullScreen(nil)
+                return true
+            case .otherMouseDown where event.buttonNumber == 2:
+                middleClickTab = tab(at: point)
+                return middleClickTab != nil
+            case .otherMouseUp where event.buttonNumber == 2:
+                guard let target = middleClickTab else { return false }
+                middleClickTab = nil
+                if target == tab(at: point) { close?(target) }
+                return true
+            default:
+                return false
+            }
+        }
+
+        private func tab(at point: CGPoint) -> BrowserSession.ID? {
+            guard bounds.contains(point), regions[.viewport]?.contains(point) == true else { return nil }
+            for (region, frame) in regions where frame.contains(point) {
+                if case let .tab(id) = region { return id }
+            }
+            return nil
         }
     }
 }
@@ -1075,22 +1361,71 @@ private struct AddressEditor: NSViewRepresentable {
     }
 }
 
-private struct CopyReplacementPrompt: NSViewRepresentable {
-    let replacement: CopyReplacement?
-    let respond: (CopyReplacement, Bool) -> Void
+private struct OperationProgressCard: ViewModifier {
+    let identifier: String
+
+    func body(content: Content) -> some View {
+        content
+            .font(.callout)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.regularMaterial, in: .rect(cornerRadius: BrowserChrome.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                    .strokeBorder(Color(nsColor: .separatorColor))
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct BrowserFieldFrame: ViewModifier {
+    let isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: 26)
+            .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: BrowserChrome.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                    .strokeBorder(isFocused ? .accentColor : Color(nsColor: .separatorColor), lineWidth: isFocused ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct BrowserSheetPrompt {
+    struct Button {
+        static let dismiss = Button(title: "OK")
+
+        let title: String
+        var key: String?
+        var destructive = false
+    }
+
+    let id: UUID
+    let style: NSAlert.Style
+    let title: String
+    let messages: [String]
+    let buttons: [Button]
+    let respond: (Bool) -> Void
+}
+
+private struct BrowserSheetPresenter: NSViewRepresentable {
+    let prompt: BrowserSheetPrompt?
 
     func makeNSView(context: Context) -> Presenter { Presenter() }
 
     func updateNSView(_ view: Presenter, context: Context) {
-        view.replacement = replacement
-        view.respond = respond
+        view.prompt = prompt
         view.presentIfNeeded()
     }
 
     final class Presenter: NSView {
-        var replacement: CopyReplacement?
-        var respond: ((CopyReplacement, Bool) -> Void)?
-        private var presenting = false
+        var prompt: BrowserSheetPrompt?
+        private var presentedID: UUID?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -1107,22 +1442,44 @@ private struct CopyReplacementPrompt: NSViewRepresentable {
         }
 
         func presentIfNeeded() {
-            guard !presenting, let replacement, let respond, let window, window.attachedSheet == nil else { return }
-            presenting = true
+            guard presentedID == nil, let prompt, let window, window.attachedSheet == nil else { return }
+            presentedID = prompt.id
             let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Replace “\(replacement.source.lastPathComponent)”?"
-            alert.informativeText = "“\(replacement.destination.path)” already contains a file with that name."
-            let confirm = alert.addButton(withTitle: "Replace")
-            confirm.hasDestructiveAction = true
-            confirm.keyEquivalent = ""
-            alert.addButton(withTitle: "Skip").keyEquivalent = "\u{1b}"
+            alert.alertStyle = prompt.style
+            alert.messageText = prompt.title
+            if prompt.messages.count > 4 {
+                alert.informativeText = "\(prompt.messages.count) items need attention."
+                alert.accessoryView = messageList(prompt.messages)
+            } else {
+                alert.informativeText = prompt.messages.joined(separator: "\n\n")
+            }
+            for button in prompt.buttons {
+                let control = alert.addButton(withTitle: button.title)
+                control.hasDestructiveAction = button.destructive
+                if let key = button.key { control.keyEquivalent = key }
+            }
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self else { return }
-                presenting = false
-                if self.replacement == replacement { self.replacement = nil }
-                respond(replacement, response == .alertFirstButtonReturn)
+                if self.prompt?.id == prompt.id { self.prompt = nil }
+                presentedID = nil
+                prompt.respond(response == .alertFirstButtonReturn)
             }
+        }
+
+        private func messageList(_ messages: [String]) -> NSScrollView {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 128))
+            let text = NSTextView(frame: scroll.bounds)
+            text.string = messages.joined(separator: "\n\n")
+            text.isEditable = false
+            text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            text.textContainerInset = NSSize(width: 4, height: 4)
+            text.autoresizingMask = [.width]
+            text.isVerticallyResizable = true
+            scroll.documentView = text
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            scroll.setAccessibilityLabel("File operation errors")
+            return scroll
         }
     }
 }

@@ -74,7 +74,7 @@ struct FileOperationsTests {
             #expect(session.operationFailures.first?.kind == .trash(reason: unavailable.localizedDescription))
             #expect(try Data(contentsOf: blocked) == bytes)
 
-            session.dismissOperationFailures()
+            session.dismissOperationFailures(Set(session.operationFailures.map(\.id)))
             let retry = try #require(session.moveSelectionToTrash { sources in
                 await FileOperations.trash(sources) { item in
                     try FileManager.default.moveItem(at: item, to: trash.appending(path: item.lastPathComponent))
@@ -88,6 +88,96 @@ struct FileOperationsTests {
             #expect(otherWindow.rows.map(\.name) == ["unselected.txt"])
             #expect(session.selection.isEmpty)
             #expect(try filenames(in: trash) == ["blocked.txt", "movable.txt"])
+        }
+    }
+
+    @Test(arguments: [499_999_999, 500_000_000, Int.max])
+    func trashOnlyShowsProgressForPendingSelectionsWithEnoughKnownRegularFileBytes(_ total: Int) async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            for name in ["first.txt", "second.txt", "unknown.txt"] {
+                try Data().write(to: directory.appending(path: name))
+            }
+            let session = BrowserSession { url in
+                try await DirectoryReader.read(url).map { entry in
+                    let size: Int? = switch entry.name {
+                    case "first.txt": total - 200_000_000
+                    case "second.txt": 200_000_000
+                    case "unknown.txt": nil
+                    default: Int.max
+                    }
+                    return FileEntry(url: entry.url, name: entry.name, isFolder: entry.isFolder,
+                        isRegularFile: entry.isRegularFile, kind: entry.kind, size: size, modified: entry.modified)
+                }
+            }
+            await session.visit(directory).value
+            session.selection = Set(session.rows.map(\.url))
+            let (release, continuation) = AsyncStream<Void>.makeStream()
+            defer { continuation.finish() }
+            let operation = try #require(session.moveSelectionToTrash { _ in
+                for await _ in release {}
+                return []
+            })
+            #expect(session.isTrashing)
+            #expect(session.moveSelectionToTrash() == nil)
+            #expect(!session.showsTrashProgress)
+            try await Task.sleep(for: .milliseconds(650))
+            #expect(session.showsTrashProgress == (total >= 500_000_000))
+            session.cancelReads()
+            #expect(!session.showsTrashProgress)
+            continuation.finish()
+            await operation.value
+            #expect(!session.isTrashing)
+        }
+    }
+
+    @Test func dismissingDisplayedFailuresLeavesNewerFailuresAvailable() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            let first = directory.appending(path: "first.txt")
+            let second = directory.appending(path: "second.txt")
+            try Data().write(to: first)
+            try Data().write(to: second)
+            let session = BrowserSession()
+            await session.visit(directory).value
+            session.reportClipboardFailure(for: [first], operation: .copy)
+            let visible = Set(session.operationFailures.map(\.id))
+            session.reportClipboardFailure(for: [second], operation: .move)
+
+            session.dismissOperationFailures(visible)
+
+            #expect(session.operationFailures.map(\.source) == [second])
+        }
+    }
+
+    @Test func aRefreshFailureReportsTheFolderAndKeepsTheLastListingAfterCopy() async throws {
+        try await withFixture { root in
+            let source = root.appending(path: "A/new.txt")
+            let directory = root.appending(path: "B", directoryHint: .isDirectory)
+            let copied = directory.appending(path: source.lastPathComponent)
+            let existing = directory.appending(path: "existing.txt")
+            try Data("copy".utf8).write(to: source)
+            try Data().write(to: existing)
+            let denial = CocoaError(.fileReadNoPermission)
+            let session = BrowserSession { url in
+                if FileManager.default.fileExists(atPath: copied.path) { throw denial }
+                return try await DirectoryReader.read(url)
+            }
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            let clipboard = FileClipboard(pasteboard: pasteboard)
+            await session.visit(directory).value
+            let selection = session.selection
+            try #require(clipboard.write([source], for: .copy))
+            await session.paste(from: clipboard)?.value
+
+            #expect(FileManager.default.fileExists(atPath: copied.path))
+            #expect(session.error == nil)
+            #expect(session.rows.map(\.name) == [existing.lastPathComponent])
+            #expect(session.selection == selection)
+            let failure = try #require(session.operationFailures.first)
+            #expect(failure.source == session.directory)
+            #expect(failure.kind == .refresh(reason: denial.localizedDescription))
         }
     }
 
@@ -982,7 +1072,7 @@ struct FileOperationsTests {
             #expect(try Data(contentsOf: blocked) == blockedBytes)
 
             try FileManager.default.removeItem(at: collision)
-            destinationWindow.dismissOperationFailures()
+            destinationWindow.dismissOperationFailures([failure.id])
             let retry = try #require(destinationWindow.paste(from: clipboard))
             await retry.value
 

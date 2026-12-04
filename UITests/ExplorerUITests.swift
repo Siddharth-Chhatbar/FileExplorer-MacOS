@@ -242,6 +242,7 @@ final class ExplorerUITests: XCTestCase {
             nameHeader(in: app).click()
             XCTAssertEqual(names(in: app), ["Nested"] + Array(files.reversed()))
             nameCell("4.txt", in: app).click()
+            XCTAssertEqual(selectedNames(in: app), ["4.txt"])
             XCUIElement.perform(withKeyModifiers: .command) { nameCell("2.txt", in: app).click() }
             XCTAssertEqual(selectedNames(in: app), ["4.txt", "2.txt"])
 
@@ -314,6 +315,44 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(names(in: app), ["Z.txt", "A.txt"])
             app.typeKey(.downArrow, modifierFlags: [])
             XCTAssertEqual(selectedNames(in: app), ["A.txt"])
+        }
+    }
+
+    func testContextMenusCopyTheClickedFileOrTheExistingSelectionInBothLayouts() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            submit(directory, in: app)
+            assertCommittedPath(directory, in: app)
+            let clipboard = NSPasteboard.general
+            for icons in [false, true] {
+                let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+                if icons {
+                    let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+                    layout.click()
+                    layout.menuItems["Medium Icons"].click()
+                    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+                }
+
+                @MainActor func item(_ name: String) -> XCUICoordinate {
+                    if icons {
+                        return grid.descendants(matching: .any)[name].firstMatch
+                            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    }
+                    return nameCell(name, in: app)
+                }
+
+                for (clicked, expected) in [("4.txt", ["4.txt"]), ("2.txt", ["2.txt", "3.txt"])] {
+                    item("2.txt").click()
+                    XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
+                    let generation = clipboard.changeCount
+                    item(clicked).rightClick()
+                    let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
+                        .allElementsBoundByIndex.first(where: { $0.isHittable }))
+                    copy.click()
+                    XCTAssertGreaterThan(clipboard.changeCount, generation)
+                    assertClipboardURLs(expected.map { directory.appending(path: $0) })
+                }
+            }
         }
     }
 
@@ -552,7 +591,8 @@ final class ExplorerUITests: XCTestCase {
             let window = app.windows.firstMatch
             let strip = window.descendants(matching: .any)["browser-tabs"].firstMatch
             let newTab = strip.buttons["New Tab"]
-            let closeTab = strip.buttons["Close Tab"]
+            let closeTab = strip.buttons.matching(identifier: "browser-tab-close")
+                .matching(NSPredicate(format: "label == %@", "Close C Tab")).firstMatch
             let activeTab = strip.buttons.matching(identifier: "browser-tab")
                 .matching(NSPredicate(format: "label == %@", "C")).firstMatch
             let sidebar = window.descendants(matching: .any)["explorer-sidebar"].firstMatch
@@ -572,6 +612,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(activeTab.isHittable)
             let wideNewTabX = newTab.frame.midX - window.frame.minX
             let wideWidth = window.frame.width
+            let wideTabWidth = activeTab.frame.width
             XCTAssertEqual(strip.frame.midY, window.buttons["_XCUI:CloseWindow"].frame.midY, accuracy: 8)
             XCTAssertLessThan(strip.frame.midY, sidebar.frame.minY)
 
@@ -580,13 +621,23 @@ final class ExplorerUITests: XCTestCase {
             let narrowNewTabX = newTab.frame.midX - window.frame.minX
             XCTAssertEqual(wideNewTabX - narrowNewTabX, wideWidth - window.frame.width, accuracy: 4)
             XCTAssertTrue(activeTab.isHittable)
+            XCTAssertLessThan(activeTab.frame.width, wideTabWidth)
+            for tab in strip.buttons.matching(identifier: "browser-tab").allElementsBoundByIndex where tab.isHittable {
+                XCTAssertEqual(tab.frame.width, activeTab.frame.width, accuracy: 1)
+            }
             XCTAssertTrue(newTab.isHittable)
-            XCTAssertTrue(closeTab.isHittable)
+            XCTAssertTrue(strip.descendants(matching: .any)["tab-overflow"].firstMatch.isHittable)
 
             sidebarToggle.click()
             XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
             XCTAssertTrue(activeTab.isHittable)
             XCTAssertTrue(newTab.isHittable)
+            XCTAssertFalse(closeTab.exists)
+            let activeFrame = activeTab.frame
+            activeTab.hover()
+            XCTAssertTrue(closeTab.waitForExistence(timeout: 5))
+            XCTAssertEqual(activeTab.frame, activeFrame)
+            XCTAssertGreaterThan(closeTab.frame.midX, activeFrame.midX)
             closeTab.click()
             assertCommittedPath(a, in: app)
 
@@ -744,22 +795,26 @@ final class ExplorerUITests: XCTestCase {
             nameCell("3.txt", in: app).click()
             app.typeKey(.F2, modifierFlags: [])
             let editor = app.textFields["rename-editor"]
-            let error = app.descendants(matching: .any)["rename-error"].firstMatch
+            let error = app.staticTexts["Couldn’t rename “3.txt”."]
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
 
             app.typeText("5")
             app.typeKey(.return, modifierFlags: [])
             XCTAssertTrue(error.waitForExistence(timeout: 5))
-            assertText("Couldn’t rename “3.txt”. That name already exists in this folder.", in: error)
+            assertAlertMessage("That name already exists in this folder.", in: app)
             XCTAssertEqual(try Data(contentsOf: source), original)
             XCTAssertEqual(try Data(contentsOf: sibling), siblingBytes)
+            app.buttons["OK"].click()
+            XCTAssertTrue(error.waitForNonExistence(timeout: 5))
 
             app.typeKey("a", modifierFlags: .command)
             app.typeText("bad/name")
             app.typeKey(.return, modifierFlags: [])
             XCTAssertTrue(error.waitForExistence(timeout: 5))
-            assertText("Names can’t contain a slash", in: error)
+            assertAlertMessage("Names can’t contain a slash", in: app)
             XCTAssertEqual(try Data(contentsOf: source), original)
+            app.buttons["OK"].click()
+            XCTAssertTrue(error.waitForNonExistence(timeout: 5))
 
             app.typeKey("a", modifierFlags: .command)
             app.typeText("canceled.md")
@@ -792,7 +847,7 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
-    func testMixedPasteRefreshesTheListAndShowsOnlyTheCollisionInTheDetailPane() throws {
+    func testMixedPasteRefreshesTheListAndShowsTheCollisionInAWindowSheet() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")
             let b = root.appending(path: "B")
@@ -817,8 +872,8 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(selectedNames(in: app), [file, collision])
 
             copyFiles([file, collision].map { a.appending(path: $0) }, in: app)
-            let banner = errorBanner(in: app)
-            XCTAssertFalse(banner.exists)
+            let error = operationError(in: app)
+            XCTAssertFalse(error.exists)
 
             submit(b, in: app)
             assertCommittedPath(b, in: app)
@@ -827,25 +882,20 @@ final class ExplorerUITests: XCTestCase {
             let topOfContents = app.outlines["folder-contents"].frame.minY
             app.typeKey("v", modifierFlags: .command)
 
-            XCTAssertTrue(banner.waitForExistence(timeout: 5))
+            XCTAssertTrue(error.waitForExistence(timeout: 5))
             XCTAssertTrue(row(file, in: app).waitForExistence(timeout: 5))
-            let errors = app.staticTexts.matching(identifier: "operation-error-message")
-            XCTAssertEqual(errors.count, 1)
-            assertText("Skipped \(collision). That name already exists in B.", in: errors.firstMatch)
-            assertBannerFitsDetailPane(banner, in: app)
+            assertAlertMessage("Skipped \(collision). That name already exists in B.", in: app)
             XCTAssertEqual(try Data(contentsOf: b.appending(path: file)), fileBytes)
             XCTAssertEqual(try Data(contentsOf: a.appending(path: file)), fileBytes)
             XCTAssertEqual(try Data(contentsOf: a.appending(path: collision)), sourceCollisionBytes)
             XCTAssertEqual(try Data(contentsOf: existingFile), destinationCollisionBytes)
 
             XCTAssertEqual(selectedNames(in: app), [selected])
+            XCTAssertEqual(app.outlines["folder-contents"].frame.minY, topOfContents, accuracy: 1)
+            app.buttons["OK"].click()
+            XCTAssertTrue(error.waitForNonExistence(timeout: 5))
             app.typeKey(.downArrow, modifierFlags: [])
             XCTAssertEqual(selectedNames(in: app), ["Link"])
-            app.buttons["dismiss-operation-errors"].click()
-            XCTAssertTrue(banner.waitForNonExistence(timeout: 2))
-            XCTAssertEqual(app.outlines["folder-contents"].frame.minY, topOfContents, accuracy: 1)
-            app.typeKey(.upArrow, modifierFlags: [])
-            XCTAssertEqual(selectedNames(in: app), [selected])
             app.typeKey(.leftArrow, modifierFlags: .option)
             assertCommittedPath(a, in: app)
             app.typeKey(.rightArrow, modifierFlags: .option)
@@ -891,7 +941,7 @@ final class ExplorerUITests: XCTestCase {
             app.buttons["Skip"].click()
 
             XCTAssertTrue(second.waitForExistence(timeout: 5))
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
             XCTAssertEqual(try Data(contentsOf: kept), original)
             XCTAssertEqual(try Data(contentsOf: replaced), original)
             app.buttons["Replace"].click()
@@ -901,7 +951,7 @@ final class ExplorerUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [published], timeout: 5), .completed)
             XCTAssertTrue(second.waitForNonExistence(timeout: 5))
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
             XCTAssertEqual(try Data(contentsOf: kept), original)
             for name in names { XCTAssertEqual(try Data(contentsOf: source.appending(path: name)), copied) }
         }
@@ -919,9 +969,9 @@ final class ExplorerUITests: XCTestCase {
             nameCell(file, in: app).click()
             let contentsTable = app.outlines["folder-contents"]
             let topOfContents = contentsTable.frame.minY
-            let banner = errorBanner(in: app)
+            let error = operationError(in: app)
             copyFiles([folder.appending(path: file)], in: app)
-            XCTAssertFalse(banner.exists)
+            XCTAssertFalse(error.exists)
             XCTAssertEqual(contentsTable.frame.minY, topOfContents, accuracy: 1)
 
             for name in duplicates {
@@ -929,7 +979,7 @@ final class ExplorerUITests: XCTestCase {
                 XCTAssertTrue(row(name, in: app).waitForExistence(timeout: 5))
                 XCTAssertEqual(try Data(contentsOf: folder.appending(path: name)), contents)
                 XCTAssertEqual(selectedNames(in: app), [file])
-                XCTAssertFalse(banner.exists)
+                XCTAssertFalse(error.exists)
                 XCTAssertEqual(contentsTable.frame.minY, topOfContents, accuracy: 1)
             }
             XCTAssertEqual(try Data(contentsOf: folder.appending(path: file)), contents)
@@ -972,14 +1022,15 @@ final class ExplorerUITests: XCTestCase {
             assertCommittedPath(b, in: app)
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(row(file, in: app).waitForExistence(timeout: 5))
-            let errors = app.staticTexts.matching(identifier: "operation-error-message")
-            XCTAssertEqual(errors.count, 1)
-            assertText("Skipped \(collision). That name already exists in B.", in: errors.firstMatch)
-            assertBannerFitsDetailPane(errorBanner(in: app), in: app)
+            let error = operationError(in: app)
+            XCTAssertTrue(error.waitForExistence(timeout: 5))
+            assertAlertMessage("Skipped \(collision). That name already exists in B.", in: app)
             XCTAssertFalse(manager.fileExists(atPath: original.path))
             XCTAssertEqual(try Data(contentsOf: moved), fileBytes)
             XCTAssertEqual(try Data(contentsOf: blocked), blockedBytes)
             XCTAssertEqual(try Data(contentsOf: existing), existingBytes)
+            app.buttons["OK"].click()
+            XCTAssertTrue(error.waitForNonExistence(timeout: 5))
 
             app.buttons["A"].click()
             assertCommittedPath(a, in: app)
@@ -989,10 +1040,9 @@ final class ExplorerUITests: XCTestCase {
 
             submit(b, in: app)
             assertCommittedPath(b, in: app)
-            app.buttons["dismiss-operation-errors"].click()
             app.typeKey("v", modifierFlags: .command)
             XCTAssertTrue(row(collision, in: app).waitForExistence(timeout: 5))
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
             XCTAssertFalse(manager.fileExists(atPath: blocked.path))
             XCTAssertEqual(try Data(contentsOf: moved), fileBytes)
             XCTAssertEqual(try Data(contentsOf: existing), blockedBytes)
@@ -1026,7 +1076,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(row("Nested", in: app).waitForExistence(timeout: 8))
             XCTAssertEqual(try Data(contentsOf: destination.appending(path: "Nested/inside.txt")), contents)
             XCTAssertEqual(try Data(contentsOf: inside), contents)
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
         }
     }
 
@@ -1045,7 +1095,7 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("a", modifierFlags: .command)
             app.typeKey("v", modifierFlags: .command)
             assertPathDraft(a.path, in: app)
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
             XCTAssertEqual(selectedNames(in: app), ["Nested"])
         }
     }
@@ -1069,7 +1119,7 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("v", modifierFlags: .command)
             assertPathDraft(a.path, in: app)
             XCTAssertEqual(try Data(contentsOf: source), bytes)
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
         }
     }
 
@@ -1099,7 +1149,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(names(in: app), files)
             XCTAssertTrue(selectedNames(in: app).isEmpty)
             assertCommittedPath(directory, in: app)
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
             XCTAssertTrue(app.staticTexts["trash-status"].waitForNonExistence(timeout: 5))
         }
     }
@@ -1126,7 +1176,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(row(link.lastPathComponent, in: app).waitForNonExistence(timeout: 5))
             XCTAssertThrowsError(try manager.destinationOfSymbolicLink(atPath: link.path))
             XCTAssertEqual(try Data(contentsOf: target.appending(path: "inside.txt")), contents)
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
         }
     }
 
@@ -1158,7 +1208,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: source), contents)
             app.typeKey(.delete, modifierFlags: [])
             assertCommittedPath(root, in: app)
-            XCTAssertFalse(errorBanner(in: app).exists)
+            XCTAssertFalse(operationError(in: app).exists)
         }
     }
 
@@ -1294,29 +1344,23 @@ final class ExplorerUITests: XCTestCase {
         let changeCount = clipboard.changeCount
         app.typeKey("c", modifierFlags: .command)
         XCTAssertGreaterThan(clipboard.changeCount, changeCount, file: file, line: line)
-        let items = clipboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        assertClipboardURLs(urls, file: file, line: line)
+    }
+
+    private func assertClipboardURLs(_ urls: [URL], file: StaticString = #filePath, line: UInt = #line) {
+        let items = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         let paths = items?.compactMap { ($0 as? NSURL)?.resolvingSymlinksInPath?.path }
         XCTAssertEqual(paths, urls.map { $0.resolvingSymlinksInPath().path }, file: file, line: line)
     }
 
-    private func errorBanner(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)["operation-error-banner"].firstMatch
+    private func operationError(in app: XCUIApplication) -> XCUIElement {
+        let titles = ["File Operation Failed", "File Operation Errors"]
+        return app.staticTexts.matching(NSPredicate(format: "label IN %@ OR value IN %@", titles, titles)).firstMatch
     }
 
-    private func assertBannerFitsDetailPane(_ banner: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let frame = banner.frame
-        let contents = app.outlines["folder-contents"].frame.intersection(app.windows.firstMatch.frame)
-        let sidebar = app.descendants(matching: .any)["explorer-sidebar"].firstMatch.frame
-        XCTAssertEqual(frame.minX, contents.minX, accuracy: 1, file: file, line: line)
-        XCTAssertEqual(frame.maxX, contents.maxX, accuracy: 1, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(frame.minX, sidebar.maxX - 1, file: file, line: line)
-        let tabs = app.descendants(matching: .any)["browser-tabs"].firstMatch
-        let address = committedAddress(in: app)
-        XCTAssertTrue(tabs.exists, file: file, line: line)
-        XCTAssertTrue(address.exists, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(frame.minY, tabs.frame.maxY, file: file, line: line)
-        XCTAssertLessThanOrEqual(frame.maxY, address.frame.minY, file: file, line: line)
-        XCTAssertLessThanOrEqual(frame.maxY, contents.minY, file: file, line: line)
+    private func assertAlertMessage(_ message: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let content = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", message, message)).firstMatch
+        XCTAssertTrue(content.exists, app.debugDescription, file: file, line: line)
     }
 
     private func detailRows(in app: XCUIApplication) -> XCUIElementQuery {

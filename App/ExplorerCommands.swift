@@ -9,6 +9,7 @@ enum ExplorerAction: CaseIterable {
     static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash]
     static let clipboardActions: [Self] = [.copyFiles, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
+    static let fileContextGroups: [[Self]] = [[.open, .quickLook, .rename], [.cutFiles, .copyFiles, .trash]]
 
     var title: String {
         switch self {
@@ -68,6 +69,47 @@ enum ExplorerAction: CaseIterable {
         case .newTab: KeyboardShortcut("t", modifiers: .command)
         case .closeTab: KeyboardShortcut("w", modifiers: .command)
         }
+    }
+}
+
+@MainActor
+struct FileContextActions {
+    let groups: [[ExplorerAction]]
+    let perform: (ExplorerAction) -> Void
+
+    @ViewBuilder
+    var buttons: some View {
+        ForEach(groups, id: \.self) { group in
+            if group != groups.first { Divider() }
+            ForEach(group, id: \.self) { action in
+                Button(action.title) { perform(action) }
+            }
+        }
+    }
+
+    var menu: NSMenu {
+        let menu = NSMenu()
+        for group in groups {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            for action in group {
+                menu.addItem(Item(title: action.title) { perform(action) })
+            }
+        }
+        return menu
+    }
+
+    private final class Item: NSMenuItem {
+        private let perform: () -> Void
+
+        init(title: String, perform: @escaping () -> Void) {
+            self.perform = perform
+            super.init(title: title, action: #selector(invoke(_:)), keyEquivalent: "")
+            target = self
+        }
+
+        required init(coder: NSCoder) { fatalError() }
+
+        @objc private func invoke(_ sender: NSMenuItem) { perform() }
     }
 }
 
@@ -210,10 +252,16 @@ struct BrowserInputAliases: NSViewRepresentable {
     }
 
     private let quickLook: QuickLookPreview?
+    private let windowChanged: (NSWindow?) -> Void
     private let handle: (ExplorerAction, NSEvent.EventType) -> Bool
 
-    init(quickLook: QuickLookPreview? = nil, handle: @escaping (ExplorerAction, NSEvent.EventType) -> Bool) {
+    init(
+        quickLook: QuickLookPreview? = nil,
+        windowChanged: @escaping (NSWindow?) -> Void = { _ in },
+        handle: @escaping (ExplorerAction, NSEvent.EventType) -> Bool
+    ) {
         self.quickLook = quickLook
+        self.windowChanged = windowChanged
         self.handle = handle
     }
 
@@ -221,8 +269,9 @@ struct BrowserInputAliases: NSViewRepresentable {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.windowChanged = windowChanged
         let coordinator = context.coordinator
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseUp]) { [weak view, weak coordinator, weak quickLook] event in
             if quickLook?.handleKey(event) == true { return nil }
@@ -277,12 +326,22 @@ struct BrowserInputAliases: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.windowChanged = windowChanged
         context.coordinator.handle = handle
     }
 
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: MonitorView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class MonitorView: NSView {
+        var windowChanged: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            windowChanged?(window)
+        }
     }
 
     final class Coordinator {

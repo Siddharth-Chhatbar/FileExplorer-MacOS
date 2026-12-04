@@ -25,30 +25,36 @@ struct IconGrid: View {
     let size: BrowseLayout.IconSize
     let pendingCut: Set<URL>
     let focusRequest: UUID?
+    let isFocused: Bool
     let mayTakeFocus: () -> Bool
     let focusChanged: (Bool) -> Void
     let takeFocus: () -> Void
     let activate: () -> Void
+    let contextActions: (Set<URL>) -> FileContextActions?
 
     @State private var anchor: URL?
     @State private var lead: URL?
 
-    private let spacing: CGFloat = 8
-    private let inset: CGFloat = 12
-
     var body: some View {
         GeometryReader { geometry in
-            let columnCount = max(1, Int((geometry.size.width - 2 * inset + spacing) / (size.tileWidth + spacing)))
-            let columns = Array(repeating: GridItem(.fixed(size.tileWidth), spacing: spacing), count: columnCount)
+            let compact = geometry.size.width < 620
+            let inset: CGFloat = compact ? 6 : 12
+            let spacing: CGFloat = compact ? 6 : 8
+            let availableWidth = max(0, geometry.size.width - 2 * inset)
+            let preferredWidth = compact ? size.tileWidth - 12 : size.tileWidth
+            let columnCount = max(1, Int((availableWidth + spacing) / (preferredWidth + spacing)))
+            let width = compact ? max(1, ((availableWidth + spacing) / CGFloat(columnCount) - spacing).rounded(.down)) : size.tileWidth
+            let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columnCount)
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: spacing) {
                         ForEach(session.rows) { entry in
-                            tile(for: entry)
+                            tile(for: entry, width: width)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(inset)
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, compact ? 8 : 12)
                 }
                 .onChange(of: session.directory) {
                     anchor = nil
@@ -84,12 +90,11 @@ struct IconGrid: View {
         .accessibilityIdentifier("folder-icon-grid")
     }
 
-    private func tile(for entry: FileEntry) -> some View {
+    private func tile(for entry: FileEntry, width: CGFloat) -> some View {
         let selected = session.selection.contains(entry.url)
         let cut = pendingCut.contains(entry.url)
         return VStack(spacing: 5) {
-            FileEntryIcon(entry: entry)
-                .font(.system(size: size.symbolSize))
+            FileEntryIcon(entry: entry, size: size.symbolSize, showsPreview: true)
                 .frame(height: size.symbolSize + 6)
                 .accessibilityHidden(true)
             if let draft = session.renameDraft, draft.source == entry.url {
@@ -107,14 +112,20 @@ struct IconGrid: View {
         }
         .opacity(cut ? 0.5 : 1)
         .padding(5)
-        .frame(width: size.tileWidth, height: size.symbolSize + 53, alignment: .top)
-        .background(selected ? Color.accentColor.opacity(0.2) : .clear, in: .rect(cornerRadius: 6))
+        .frame(width: width, height: size.symbolSize + 53, alignment: .top)
+        .modifier(IconTileAppearance(
+            isSelected: selected,
+            isFocused: isFocused && selected && (lead == entry.url || session.selection.count == 1)
+        ))
         .overlay {
             if session.renameDraft?.source != entry.url {
                 IconClickSurface { modifiers, count in
                     takeFocus()
                     select(entry.url, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
                     if count == 2, modifiers.intersection([.shift, .command]).isEmpty { activate() }
+                } makeMenu: {
+                    let selection = session.selection
+                    return contextActions(selection.contains(entry.url) ? selection : [entry.url])?.menu
                 }
             }
         }
@@ -194,6 +205,26 @@ struct IconGrid: View {
     }
 }
 
+private struct IconTileAppearance: ViewModifier {
+    let isSelected: Bool
+    let isFocused: Bool
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+        return content
+            .background(isSelected ? Color.accentColor.opacity(0.2) : .clear, in: shape)
+            .background(isHovered ? Color.primary.opacity(0.07) : .clear, in: shape)
+            .overlay {
+                if isFocused || isHovered {
+                    shape.strokeBorder(isFocused ? Color.accentColor : Color.primary.opacity(0.25), lineWidth: isFocused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onHover { isHovered = $0 }
+    }
+}
+
 private struct GridKeyboard: NSViewRepresentable {
     let focusRequest: UUID?
     let mayTakeFocus: () -> Bool
@@ -270,15 +301,18 @@ private struct GridKeyboard: NSViewRepresentable {
 
 private struct IconClickSurface: NSViewRepresentable {
     let click: (NSEvent.ModifierFlags, Int) -> Void
+    let makeMenu: () -> NSMenu?
 
     func makeNSView(context: Context) -> ClickView { ClickView() }
 
     func updateNSView(_ view: ClickView, context: Context) {
         view.click = click
+        view.makeMenu = makeMenu
     }
 
     final class ClickView: NSView {
         var click: ((NSEvent.ModifierFlags, Int) -> Void)?
+        var makeMenu: (() -> NSMenu?)?
 
         override func mouseDown(with event: NSEvent) {}
 
@@ -288,14 +322,7 @@ private struct IconClickSurface: NSViewRepresentable {
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
-            let menu = NSMenu()
-            let item = menu.addItem(withTitle: "Open", action: #selector(open(_:)), keyEquivalent: "")
-            item.target = self
-            return menu
-        }
-
-        @objc private func open(_ sender: NSMenuItem) {
-            click?([], 2)
+            makeMenu?()
         }
     }
 }

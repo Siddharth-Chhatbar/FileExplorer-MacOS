@@ -1,11 +1,16 @@
 import AppKit
+import QuickLookThumbnailing
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DetailsTable: View {
     @Bindable var session: BrowserSession
     let pendingCut: Set<URL>
     let isVisible: Bool
+    let contextActions: (Set<URL>) -> FileContextActions?
     let activate: (FileEntry) -> Void
+
+    @State private var usesCompactColumns = false
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -14,6 +19,7 @@ struct DetailsTable: View {
                     if isVisible, let source { scroll.scrollTo(source) }
                 }
         }
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < 560 }) { usesCompactColumns = $0 }
     }
 
     private var table: some View {
@@ -21,20 +27,22 @@ struct DetailsTable: View {
             TableColumn("Name", sortUsing: EntrySort(column: .name)) { entry in
                 nameCell(for: entry)
             }
-            .width(min: 160, ideal: 320)
+            .width(min: 128, ideal: 220)
             if session.search != nil {
                 TableColumn("Containing Folder") { entry in
-                    let path = entry.containingFolder.path
-                    Text(path)
+                    let folder = entry.containingFolder
+                    Text(containingFolderLabel(folder))
                         .truncationMode(.head)
-                        .help(path)
+                        .help(folder.path)
                         .opacity(opacity(for: entry))
+                        .accessibilityLabel(folder.path)
                         .accessibilityIdentifier("search-containing-folder")
                 }
-                .width(min: 140, ideal: 220)
+                .width(min: 128, ideal: 180)
             }
             TableColumn("Date Modified", sortUsing: EntrySort(column: .modified)) { entry in
-                Text(entry.modified?.formatted(.dateTime.year().month().day().hour().minute()) ?? "")
+                let style = Date.FormatStyle(date: usesCompactColumns ? .numeric : .abbreviated, time: .shortened)
+                Text(entry.modified?.formatted(style) ?? "")
                     .opacity(opacity(for: entry))
             }
             .width(min: 140, ideal: 170)
@@ -53,9 +61,7 @@ struct DetailsTable: View {
         .accessibilityLabel("Folder contents")
         .accessibilityIdentifier("folder-contents")
         .contextMenu(forSelectionType: URL.self) { urls in
-            if let entry = singleEntry(in: urls) {
-                Button("Open") { activate(entry) }
-            }
+            contextActions(urls)?.buttons
         } primaryAction: { urls in
             if let entry = singleEntry(in: urls) { activate(entry) }
         }
@@ -74,6 +80,7 @@ struct DetailsTable: View {
         } else {
             Label {
                 Text(entry.name)
+                    .truncationMode(.middle)
             } icon: {
                 FileEntryIcon(entry: entry)
             }
@@ -85,6 +92,14 @@ struct DetailsTable: View {
 
     private func opacity(for entry: FileEntry) -> Double {
         pendingCut.contains(entry.url) ? 0.5 : 1
+    }
+
+    private func containingFolderLabel(_ folder: URL) -> String {
+        guard let root = session.directory else { return folder.path }
+        let rootComponents = root.pathComponents
+        let folderComponents = folder.pathComponents
+        guard folderComponents.starts(with: rootComponents) else { return folder.path }
+        return ([root.lastPathComponent] + folderComponents.dropFirst(rootComponents.count)).joined(separator: " › ")
     }
 
     private var sortOrder: Binding<[EntrySort]> {
@@ -103,10 +118,83 @@ struct DetailsTable: View {
 
 struct FileEntryIcon: View {
     let entry: FileEntry
+    var size: CGFloat = 16
+    var showsPreview = false
+
+    @Environment(\.displayScale) private var scale
+    @State private var rendered: RenderedIcon?
+
+    private struct RenderedIcon {
+        let key: String
+        let image: NSImage
+    }
+
+    private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
+    private static let fileIcon = NSWorkspace.shared.icon(for: .item)
+    private static let icons: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 512
+        return cache
+    }()
+    private static let previews: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
 
     var body: some View {
-        Image(systemName: entry.isFolder ? "folder.fill" : "doc")
-            .foregroundStyle(entry.isFolder ? Color.accentColor : Color.secondary)
+        let fileKey = "\(entry.url.absoluteString)\0\(entry.modified?.timeIntervalSinceReferenceDate ?? 0)\0\(entry.size ?? -1)"
+        let previewKey = "\(fileKey)\0\(size)\0\(scale)"
+        let key = showsPreview ? previewKey : fileKey
+        let fallback = entry.isFolder ? Self.folderIcon : Self.fileIcon
+        Image(nsImage: rendered?.key == key ? rendered?.image ?? fallback : fallback)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .task(id: key) {
+                guard !Task.isCancelled else { return }
+                if showsPreview, let cached = Self.previews.object(forKey: previewKey as NSString) {
+                    rendered = RenderedIcon(key: key, image: cached)
+                    return
+                }
+
+                let icon = await Self.nativeIcon(at: entry.url, key: fileKey)
+                guard !Task.isCancelled else { return }
+                rendered = RenderedIcon(key: key, image: icon)
+
+                guard showsPreview, canShowThumbnail,
+                      let preview = await thumbnail(), !Task.isCancelled else { return }
+                let pixels = Int((size * scale).rounded(.up))
+                Self.previews.setObject(preview, forKey: previewKey as NSString, cost: pixels * pixels * 4)
+                rendered = RenderedIcon(key: key, image: preview)
+            }
+    }
+
+    private var canShowThumbnail: Bool {
+        guard entry.isRegularFile, let type = UTType(filenameExtension: entry.url.pathExtension) else { return false }
+        return [.image, .audiovisualContent, .compositeContent, .rtf].contains { type.conforms(to: $0) }
+    }
+
+    private static func nativeIcon(at url: URL, key: String) async -> NSImage {
+        if let cached = icons.object(forKey: key as NSString) { return cached }
+        let icon = await Task.detached(priority: .utility) {
+            NSWorkspace.shared.icon(forFile: url.path)
+        }.value
+        icons.setObject(icon, forKey: key as NSString)
+        return icon
+    }
+
+    private func thumbnail() async -> NSImage? {
+        let generator = QLThumbnailGenerator.shared
+        let request = QLThumbnailGenerator.Request(fileAt: entry.url, size: CGSize(width: size, height: size), scale: scale,
+                                                   representationTypes: .thumbnail)
+        return await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return nil }
+            return try? await generator.generateBestRepresentation(for: request).nsImage
+        } onCancel: {
+            generator.cancel(request)
+        }
     }
 }
 

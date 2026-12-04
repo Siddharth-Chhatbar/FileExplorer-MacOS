@@ -267,6 +267,29 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func closingAnInactiveTabKeepsTheActiveTabAndSelection() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "A", directoryHint: .isDirectory)
+            try Data().write(to: directory.appending(path: "selected.txt"))
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let oldest = tabs.active
+            await tabs.open(at: directory).value
+            let active = tabs.active
+            let selection = active.selection
+            await tabs.open(at: directory).value
+            let newest = tabs.active
+            tabs.select(active)
+
+            #expect(tabs.close(oldest))
+            #expect(tabs.close(newest))
+            #expect(tabs.active === active)
+            #expect(tabs.active.selection == selection)
+            #expect(tabs.sessions.count == 1)
+            #expect(!tabs.close(active))
+        }
+    }
+
     @Test func anInactiveTabCompletesItsReadWithoutChangingTheActiveTab() async throws {
         try await withFixture { root in
             let a = root.appending(path: "A", directoryHint: .isDirectory)

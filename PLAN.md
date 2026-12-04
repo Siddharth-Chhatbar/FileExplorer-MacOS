@@ -24,6 +24,7 @@ Each row is a milestone and a proposed PR. Start M1 from `main` once it has an i
 | M8 Browse layouts | M7b | `App/DetailsTable.swift`, icon grid, `App/BrowserSession.swift`, `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, UI tests |
 | M9 Quick Look | M8 | `App/ExplorerView.swift`, `App/ExplorerCommands.swift`, `App/QuickLookPreview.swift`, UI tests |
 | M9a Responsive titlebar tabs | M9 | `App/ExplorerApp.swift`, `App/ExplorerView.swift`, UI tests |
+| M9b File actions and browser polish | M9a | `App/BrowserSession.swift`, `App/ExplorerCommands.swift`, `App/ExplorerView.swift`, `App/DetailsTable.swift`, `App/IconGrid.swift`, operation, session, and UI tests |
 
 ## Architecture and interaction decisions
 
@@ -82,6 +83,8 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 
 ## M2. Copy
 
+M2 used an error strip. [M9b](#m9b-file-actions-and-browser-polish) defines the current file-operation error presentation.
+
 - [x] Add file URL copy and paste. Accept Finder file URLs and copy selected files or folders into the active folder through one serial operation queue. Successful Copy updates the clipboard silently, and successful Paste appears in the file list on refresh. Give each failed item a named explanation in a dismissible strip at the top of the detail pane, above the path bar. Keep the file list usable while copying and while the strip is visible. When pasting into an item's current folder, publish a duplicate named `report - copy.txt`, `report - copy 2.txt`, and so on. Skip name collisions in another folder unless the user approves a regular-file replacement in [M4a](#m4a-copy-replacement). Keep original items and retain existing destinations when skipping. Stage each copy in the destination directory and publish it under the final name only on success. Clean up only temporary items created by the operation. Keep filesystem work off the main actor and refresh the destination on completion.
 - [x] Unit check. Copy a file and a nested folder into a temporary destination. Check contents and source preservation. Cover repeated same-folder copies, a destination symlink to the same folder, dotted folder and hidden file names, cross-folder collisions, a destination inside a selected source folder, and a missing source in a batch.
 - [x] Live check. Select two files in A, copy, and paste into B, where one of the names already exists with different bytes. Pass if Copy silently writes both file URLs to the pasteboard, the other file appears with matching contents, both originals remain, and the existing destination keeps its bytes. Verify that the error strip spans the detail pane above the path and file list, leaves the sidebar clear, and names only the skipped file with its reason. Verify keyboard navigation with the strip visible and after dismissal. Paste `report.txt` twice into its own folder. Pass if both duplicates appear with matching contents and the file list keeps its position without operation feedback. Copy a folder from Finder and paste it into B. Pass if its nested file appears without operation feedback.
@@ -99,6 +102,8 @@ M1 verification used macOS 27.2.1 (26B131), Xcode 27.2 (27B52), and an Apple M5 
 [M3 performance verification](M3-PERFORMANCE.md) records all 20 samples for the 100-file move and the navigation comparison against M2. The move checks met the 400 ms ceiling, and the navigation median stayed within the allowed change.
 
 ## M3a. Transfer progress and cancellation
+
+M3a used strips for progress and operation errors. [M9b](#m9b-file-actions-and-browser-polish) defines their current placement.
 
 - [x] Show progress for the active Copy or Move in a strip spanning the detail pane above the path bar. Show it after 500 ms if the total size of the transfer exceeds 500 MB. Show it for any transfer still running after 2 seconds, including transfers with an unknown size. Use bytes transferred and total bytes when measurable. Use completed items for same-volume moves, and indeterminate progress when no useful total is available. Keep browsing and keyboard navigation usable. Clear progress on success and retain named errors in the error strip. Keep both strips inside the detail pane.
 - [x] Put Cancel in the progress strip and apply it to the displayed transfer. Stop before the next item and let an in-progress copy stop during staging. Remove only staging created for the canceled item and preserve its source and any existing destination. If an item has crossed its atomic publish or move point, keep that completed item in place. An atomic same-volume move may finish before cancellation takes effect. Leave unstarted items at their sources. Keep unstarted cut items available for retry while their pasteboard generation is current. Refresh affected folders when cancellation settles.
@@ -139,6 +144,8 @@ Each approval is for the captured source, destination folder, and existing file 
 The macOS 27.2.1 desktop test used a disposable folder. After Window → Fill settled, mouse input in the top bar restored the 1800 × 1130 window to about 960 × 580 points, and the sidebar and folder rows stayed usable. Starting a drag before Fill settled once moved the window down while it retained the filled size. After Fill settled, a minimal SwiftUI control window also restored from 1800 × 1130 to 961 × 581 points through the same native drag. AppKit emitted the move and resize notifications during the transition. With native full screen active, the same drag kept the window in full screen. Exiting full screen restored the original frame. File Explorer uses the native window controls for both modes.
 
 ## M5. Trash
+
+M5 always presented operation status. [M9b](#m9b-file-actions-and-browser-polish) defines the current size and delay rule.
 
 - [x] Route Command+Delete and the Move to Trash menu item through `FileManager.trashItem`. Report failures per item and keep failed items visible. Clear only selections for items that left the directory. Verify a symlink moves as an entry, with its target left in place.
 - [x] Unit check. Cover mixed success, missing input, and unavailable Trash using an injected failure at the filesystem boundary. Assert that a failed item stays in the snapshot and is still actionable after refresh.
@@ -203,3 +210,15 @@ The desktop check verified the new chrome at the minimum width. A separate test 
 
 - [x] Move the tab switcher into a full-width titlebar row beside the native window controls. Keep the sidebar below the row, keep tab actions visible, and let crowded tabs scroll as the window changes size.
 - [x] Live check. Verify that tabs align with the native window controls and stretch to the trailing edge. Resize from a wide window to the 720-point minimum with ten tabs. Check that the active tab stays visible, close it with the sidebar hidden, and open another tab after showing the sidebar. Use Window → Fill and verify that dragging from the tab row restores the previous size.
+
+## M9b. File actions and browser polish
+
+- Use the same item context actions in Details and Icon Grid. Right-click an unselected item to target it or right-click a selected item to target the whole selection. Open and Rename require one item, Quick Look requires one previewable item, and Cut, Copy, and Move to Trash accept groups. Revalidate the target URLs in their originating tab and listing when invoking a menu action.
+- Show transfer progress and Cancel in a compact card at the bottom trailing edge of the file listing. Keep the browser controls, column headers, and rows in place. Show a Trash card only when the cached sizes of the selected regular files total at least 500,000,000 bytes and Trash is still pending after 500 ms. Keep the inline rename editor and display file-operation failures in a window-modal sheet. Dismissing a rename error returns to the draft for correction.
+- Close a tab by middle-clicking it or using its right-side close button on hover. Keep Command+W and File → Close Tab. Closing an inactive tab preserves the active tab. Double-click empty title-bar space to toggle native full screen. Keep drag behavior, the native traffic lights, and the New Tab button. Give every tab the same width at a given window size, growing from 100 to 164 points. Show All Tabs supplements horizontal scrolling and distinguishes duplicate entries by parent folder or tab number.
+- Use a compact, resizable sidebar with Favorites and Locations, the native macOS sidebar material, and a neutral current-folder highlight. Use macOS control colors to distinguish selected and hovered tabs while keeping the single title-bar row.
+- Use native per-item macOS icons in Details and Icon Grid and Quick Look thumbnails for supported regular files in Icon Grid. Keep keyboard focus and pointer hover distinct in Icon Grid. Keep filenames and containing folders readable in narrow Details layouts and show matching focus outlines on the path and search fields.
+- Reduce Icon Grid insets and distribute tiles across the available width when the file pane is narrow. Keep icon sizes and selection behavior consistent when resizing.
+- Live check. Follow the context menu, file-operation sheet, progress card, tab, and layout checks in [AGENTS.md](AGENTS.md). Apply the response ceiling from the point a deliberately delayed progress card becomes eligible. Keep the original milestone timings as historical reference.
+
+The macOS desktop checks used temporary fixtures. They verified menu targets in Details and Icon Grid, contextual rename and paste errors, unchanged file-list geometry during progress, and right-side tab close through resizing and sidebar changes. The middle-click check posted native auxiliary-button events inside the disposable app window. The generated image and PDF appeared as inline thumbnails. The [Back navigation comparison](NAVIGATION-PERFORMANCE.md) passed all 20 samples on the 10,000-entry fixture.
