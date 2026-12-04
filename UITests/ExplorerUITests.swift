@@ -622,10 +622,21 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
-    func testTitlebarMaximizesOnTheDesktopAndDragRestoresTheWindowUnderThePointer() throws {
+    func testIconViewMaximizesOnTheDesktopAndDragRestoresTheWindowUnderThePointer() throws {
         try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            try writePreviewFixtures(image: directory.appending(path: "Cover.png"), pdf: directory.appending(path: "Brief.pdf"))
+            submit(directory, in: app)
+            assertCommittedPath(directory, in: app)
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layout.click()
+            layout.menuItems["Medium Icons"].click()
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let cover = grid.descendants(matching: .any)["Cover.png"].firstMatch
+            XCTAssertTrue(cover.waitForExistence(timeout: 5))
+            cover.click()
+
             let window = app.windows.firstMatch
-            assertCommittedPath(root, in: app)
             if window.frame.width > 900 { resize(window, to: 820) }
             let original = window.frame
             let titlebar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0))
@@ -646,6 +657,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(restored.height, original.height, accuracy: 2)
             XCTAssertEqual(restored.minX + 0.67 * restored.width, filled.minX + 0.67 * filled.width + delta.dx, accuracy: 6)
             XCTAssertEqual(restored.minY, filled.minY + delta.dy, accuracy: 6)
+            XCTAssertTrue(cover.isSelected || cover.value as? String == "Selected")
         }
     }
 

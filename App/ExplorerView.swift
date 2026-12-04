@@ -36,6 +36,7 @@ struct ExplorerView: View {
     @State private var hoveredTabID: BrowserSession.ID?
     @State private var usesCompactSidebar = false
     @State private var detailsSize = DetailsSize.standard
+    @State private var windowAnimationSize: CGSize?
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -65,7 +66,13 @@ struct ExplorerView: View {
             Divider()
             browserSplit
         }
+        .frame(width: windowAnimationSize?.width, height: windowAnimationSize?.height)
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .background {
+            if windowAnimationSize != nil { Rectangle().fill(.background) }
+        }
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .background(BrowserInputAliases(quickLook: quickLook, windowChanged: { windowReference.window = $0 }) { action, eventType in
@@ -231,6 +238,8 @@ struct ExplorerView: View {
                     if let tab = tabs.sessions.first(where: { $0.id == id }) { closeTab(tab) }
                 } hover: { id in
                     if hoveredTabID != id { hoveredTabID = id }
+                } animationSizeChanged: { size in
+                    windowAnimationSize = size
                 }
             }
             .allowsHitTesting(false)
@@ -1092,6 +1101,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
     let regions: [TitleBarRegions.Region: CGRect]
     let close: (BrowserSession.ID) -> Void
     let hover: (BrowserSession.ID?) -> Void
+    let animationSizeChanged: (CGSize?) -> Void
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
@@ -1099,6 +1109,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
         view.regions = regions
         view.close = close
         view.hover = hover
+        view.animationSizeChanged = animationSizeChanged
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -1120,11 +1131,13 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
         var regions: [TitleBarRegions.Region: CGRect] = [:]
         var close: ((BrowserSession.ID) -> Void)?
         var hover: ((BrowserSession.ID?) -> Void)?
+        var animationSizeChanged: ((CGSize?) -> Void)?
         private var monitor: Any?
         private var middleClickTab: BrowserSession.ID?
         private var trackingArea: NSTrackingArea?
         private var maximizedWindow: MaximizedWindow?
         private var restoreDrag: RestoreDrag?
+        private var isAnimatingFrame = false
 
         override var isFlipped: Bool { true }
 
@@ -1202,6 +1215,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
         }
 
         private func titleBarMouseDown(_ event: NSEvent, at point: CGPoint, in window: NSWindow) -> Bool {
+            if isAnimatingFrame { return true }
             restoreDrag = nil
             if maximizedWindow?.frame != window.frame { maximizedWindow = nil }
             guard window.isZoomable, !window.styleMask.contains(.fullScreen), bounds.contains(point),
@@ -1216,16 +1230,10 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
                   }) else { return false }
 
             if event.clickCount == 2, let visibleFrame = window.screen?.visibleFrame {
-                let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                if let maximized = maximizedWindow {
-                    maximizedWindow = nil
-                    window.setFrame(maximized.previousFrame, display: true, animate: animate)
-                } else if window.frame == visibleFrame {
+                if maximizedWindow == nil, window.frame == visibleFrame {
                     window.zoom(nil)
                 } else {
-                    let previousFrame = window.frame
-                    window.setFrame(visibleFrame, display: true, animate: animate)
-                    maximizedWindow = MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
+                    changeMaximizedFrame(in: window, visibleFrame: visibleFrame)
                 }
                 return true
             }
@@ -1237,6 +1245,32 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             let offset = CGPoint(x: size.width * horizontalFraction, y: size.height - (maximized.frame.maxY - location.y))
             restoreDrag = RestoreDrag(start: location, offset: offset, size: size)
             return true
+        }
+
+        private func changeMaximizedFrame(in window: NSWindow, visibleFrame: CGRect) {
+            let previousFrame = window.frame
+            let restoring = maximizedWindow != nil
+            let destination = maximizedWindow?.previousFrame ?? visibleFrame
+            let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if !animate {
+                window.setFrame(destination, display: true)
+                maximizedWindow = restoring ? nil : MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
+                return
+            }
+
+            isAnimatingFrame = true
+            animationSizeChanged?(window.contentView?.bounds.size)
+            Task { @MainActor [weak self, weak window] in
+                guard let self else { return }
+                defer {
+                    isAnimatingFrame = false
+                    animationSizeChanged?(nil)
+                }
+                guard let window, self.window === window else { return }
+                window.setFrame(destination, display: false, animate: true)
+                maximizedWindow = restoring ? nil : MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
 
         private func tab(at point: CGPoint) -> BrowserSession.ID? {

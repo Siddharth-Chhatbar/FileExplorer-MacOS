@@ -38,18 +38,17 @@ struct IconGrid: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 620
-            let inset: CGFloat = compact ? 6 : 12
-            let spacing: CGFloat = compact ? 6 : 8
+            let inset: CGFloat = compact ? 2 : 4
+            let spacing: CGFloat = 6
             let availableWidth = max(0, geometry.size.width - 2 * inset)
-            let preferredWidth = compact ? size.tileWidth - 12 : size.tileWidth
+            let preferredWidth = size.tileWidth - min(12, max(0, (740 - geometry.size.width) / 10))
             let columnCount = max(1, Int((availableWidth + spacing) / (preferredWidth + spacing)))
-            let width = compact ? max(1, ((availableWidth + spacing) / CGFloat(columnCount) - spacing).rounded(.down)) : size.tileWidth
-            let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columnCount)
+            let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: spacing), count: columnCount)
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: spacing) {
                         ForEach(session.rows) { entry in
-                            tile(for: entry, width: width)
+                            tile(for: entry)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -90,7 +89,7 @@ struct IconGrid: View {
         .accessibilityIdentifier("folder-icon-grid")
     }
 
-    private func tile(for entry: FileEntry, width: CGFloat) -> some View {
+    private func tile(for entry: FileEntry) -> some View {
         let selected = session.selection.contains(entry.url)
         let cut = pendingCut.contains(entry.url)
         return VStack(spacing: 5) {
@@ -112,7 +111,8 @@ struct IconGrid: View {
         }
         .opacity(cut ? 0.5 : 1)
         .padding(5)
-        .frame(width: width, height: size.symbolSize + 53, alignment: .top)
+        .frame(maxWidth: .infinity)
+        .frame(height: size.symbolSize + 53, alignment: .top)
         .modifier(IconTileAppearance(
             isSelected: selected,
             isFocused: isFocused && selected && (lead == entry.url || session.selection.count == 1)
