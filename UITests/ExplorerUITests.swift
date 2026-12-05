@@ -341,6 +341,51 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testBrowseLayoutAndDetailsRowSizeAreRestoredAfterRelaunch() throws {
+        try withExplorer { app, root in
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let tile = grid.descendants(matching: .any)["A"].firstMatch
+            let detailsRow = row("A", in: app)
+
+            assertCommittedPath(root, in: app)
+            nameCell("A", in: app).click()
+            let standardHeight = detailsRow.frame.height
+            app.typeKey("+", modifierFlags: .command)
+            let resizedHeight = detailsRow.frame.height
+            XCTAssertGreaterThan(resizedHeight, standardHeight)
+
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
+            XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+
+            var previousTileHeight: CGFloat = 0
+            for size in ["Small Icons", "Medium Icons", "Large Icons"] {
+                layout.click()
+                layout.menuItems[size].click()
+                XCTAssertTrue(tile.waitForExistence(timeout: 5))
+                let tileHeight = tile.frame.height
+                XCTAssertGreaterThan(tileHeight, previousTileHeight)
+                previousTileHeight = tileHeight
+
+                app.terminate()
+                app.launch()
+                XCTAssertTrue(tile.waitForExistence(timeout: 5))
+                XCTAssertEqual(tile.frame.height, tileHeight)
+            }
+
+            layout.click()
+            layout.menuItems["Details"].click()
+            XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
+            XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
+            XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+        }
+    }
+
     func testBrowseLayoutsPreserveSelectionSortAndKeyboardActionsAndRestoreGridAfterSearch() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "C")
