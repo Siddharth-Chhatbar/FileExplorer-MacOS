@@ -5,10 +5,11 @@ import QuickLookUI
 final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     private weak var browserWindow: NSWindow?
     private weak var browserResponder: NSResponder?
-    private var item: NSURL?
+    private var files: [URL] = []
+    private var fileIndex = 0
 
-    func show(_ url: URL, in window: NSWindow) {
-        guard let panel = QLPreviewPanel.shared() else { return }
+    func show(_ url: URL, among files: [URL], in window: NSWindow) {
+        guard let index = files.firstIndex(of: url), let panel = QLPreviewPanel.shared() else { return }
         if browserWindow !== window {
             detach()
             browserWindow = window
@@ -16,7 +17,8 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
             window.nextResponder = self
         }
         browserResponder = window.firstResponder
-        item = url as NSURL
+        self.files = files
+        fileIndex = index
         panel.updateController()
         panel.makeKeyAndOrderFront(nil)
         if panel.currentController as? QuickLookPreview === self {
@@ -26,7 +28,7 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
     }
 
     func dismiss() {
-        guard item != nil else { return }
+        guard !files.isEmpty else { return }
         if let panel = QLPreviewPanel.shared(), panel.currentController as? QuickLookPreview === self {
             panel.close()
         }
@@ -34,16 +36,27 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        guard item != nil, event.type == .keyDown, let panel = event.window as? QLPreviewPanel,
+        guard !files.isEmpty, event.type == .keyDown, let panel = event.window as? QLPreviewPanel,
               panel.currentController as? QuickLookPreview === self,
-              event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
-              event.keyCode == kVK_Space || event.keyCode == kVK_Escape else { return false }
-        if !event.isARepeat { panel.close() }
-        return true
+              event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return false }
+        switch Int(event.keyCode) {
+        case kVK_UpArrow, kVK_DownArrow:
+            let next = fileIndex + (event.keyCode == kVK_UpArrow ? -1 : 1)
+            if files.indices.contains(next) {
+                fileIndex = next
+                panel.reloadData()
+            }
+            return true
+        case kVK_Space, kVK_Escape:
+            if !event.isARepeat { panel.close() }
+            return true
+        default:
+            return false
+        }
     }
 
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
-        MainActor.assumeIsolated { item != nil }
+        MainActor.assumeIsolated { !files.isEmpty }
     }
 
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
@@ -58,10 +71,10 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
         }
     }
 
-    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { item == nil ? 0 : 1 }
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { files.isEmpty ? 0 : 1 }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
-        item
+        files.isEmpty ? nil : files[fileIndex] as NSURL
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -86,6 +99,6 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
         nextResponder = nil
         browserWindow = nil
         browserResponder = nil
-        item = nil
+        files = []
     }
 }

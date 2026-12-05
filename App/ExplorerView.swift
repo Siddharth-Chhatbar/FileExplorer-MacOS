@@ -954,7 +954,8 @@ struct ExplorerView: View {
         case .quickLook:
             guard available(action, targets: targets), let url = targets?.first?.url ?? previewURL, window.isKeyWindow else { return }
             if targets != nil { focusBrowser() }
-            quickLook.show(url, in: window)
+            let files = session.rows.compactMap { $0.isFolder ? nil : $0.url }
+            quickLook.show(url, among: files, in: window)
         case .rename:
             if let entry = targets?.first { session.selection = [entry.url] }
             guard available(.rename) else { return }
