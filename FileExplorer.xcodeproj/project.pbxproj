@@ -208,8 +208,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "File Explorer";
 				INFOPLIST_FILE = "App/Info.plist";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				MARKETING_VERSION = "0.2.0";
-				CURRENT_PROJECT_VERSION = "3";
+				MARKETING_VERSION = "0.2.1";
+				CURRENT_PROJECT_VERSION = "4";
 				CODE_SIGN_IDENTITY = "-";
 				DEBUG_INFORMATION_FORMAT = "dwarf";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -225,8 +225,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "File Explorer";
 				INFOPLIST_FILE = "App/Info.plist";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				MARKETING_VERSION = "0.2.0";
-				CURRENT_PROJECT_VERSION = "3";
+				MARKETING_VERSION = "0.2.1";
+				CURRENT_PROJECT_VERSION = "4";
 				CODE_SIGN_IDENTITY = "-";
 			};
 			name = "Release";
