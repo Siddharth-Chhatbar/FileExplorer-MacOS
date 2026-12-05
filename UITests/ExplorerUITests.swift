@@ -341,6 +341,51 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testBrowseLayoutAndDetailsRowSizeAreRestoredAfterRelaunch() throws {
+        try withExplorer { app, root in
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let tile = grid.descendants(matching: .any)["A"].firstMatch
+            let detailsRow = row("A", in: app)
+
+            assertCommittedPath(root, in: app)
+            nameCell("A", in: app).click()
+            let standardHeight = detailsRow.frame.height
+            app.typeKey("+", modifierFlags: .command)
+            let resizedHeight = detailsRow.frame.height
+            XCTAssertGreaterThan(resizedHeight, standardHeight)
+
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
+            XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+
+            var previousTileHeight: CGFloat = 0
+            for size in ["Small Icons", "Medium Icons", "Large Icons"] {
+                layout.click()
+                layout.menuItems[size].click()
+                XCTAssertTrue(tile.waitForExistence(timeout: 5))
+                let tileHeight = tile.frame.height
+                XCTAssertGreaterThan(tileHeight, previousTileHeight)
+                previousTileHeight = tileHeight
+
+                app.terminate()
+                app.launch()
+                XCTAssertTrue(tile.waitForExistence(timeout: 5))
+                XCTAssertEqual(tile.frame.height, tileHeight)
+            }
+
+            layout.click()
+            layout.menuItems["Details"].click()
+            XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
+            XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
+            XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+        }
+    }
+
     func testBrowseLayoutsPreserveSelectionSortAndKeyboardActionsAndRestoreGridAfterSearch() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "C")
@@ -562,6 +607,64 @@ final class ExplorerUITests: XCTestCase {
                     assertClipboardURLs(expected.map { directory.appending(path: $0) })
                 }
             }
+        }
+    }
+
+    func testQuickLookArrowsMoveDetailsSelectionWithThePreview() throws {
+        try withQuickLookFiles { app, names in
+            let preview = app.windows["quick-look-preview"]
+            let first = names[0]
+            let second = names[1]
+            nameCell(first, in: app).click()
+            openQuickLook(for: first, panel: preview, in: app)
+
+            for (key, filename) in [(XCUIKeyboardKey.upArrow, first), (.downArrow, second),
+                                    (.upArrow, first), (.downArrow, second)] {
+                app.typeKey(key, modifierFlags: [])
+                assertQuickLookTitle(filename, panel: preview)
+                XCTAssertEqual(selectedNames(in: app), [filename])
+            }
+
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(selectedNames(in: app), [second])
+            app.typeKey(.downArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), [names[2]])
+        }
+    }
+
+    func testQuickLookArrowsMoveGridSelectionInThePressedDirection() throws {
+        try withQuickLookFiles { app, names in
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layout.click()
+            layout.menuItems["Large Icons"].click()
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let first = grid.descendants(matching: .any)[names[0]].firstMatch
+            let right = grid.descendants(matching: .any)[names[1]].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            let origin = first.frame
+            let below = try XCTUnwrap(names.dropFirst(2).first { name in
+                let tile = grid.descendants(matching: .any)[name].firstMatch
+                return tile.exists && abs(tile.frame.midX - origin.midX) < 1 && tile.frame.minY > origin.minY
+            })
+
+            let preview = app.windows["quick-look-preview"]
+            first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            openQuickLook(for: names[0], panel: preview, in: app)
+            for (key, filename) in [(XCUIKeyboardKey.leftArrow, names[0]), (.downArrow, below),
+                                    (.upArrow, names[0]), (.rightArrow, names[1]), (.leftArrow, names[0]),
+                                    (.rightArrow, names[1])] {
+                app.typeKey(key, modifierFlags: [])
+                assertQuickLookTitle(filename, panel: preview)
+                let tile = grid.descendants(matching: .any)[filename].firstMatch
+                XCTAssertTrue(tile.isSelected || tile.value as? String == "Selected")
+            }
+
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(right.isSelected || right.value as? String == "Selected")
+            app.typeKey(.leftArrow, modifierFlags: [])
+            XCTAssertTrue(first.isSelected || first.value as? String == "Selected")
         }
     }
 
@@ -1481,9 +1584,30 @@ final class ExplorerUITests: XCTestCase {
         document.closePDF()
     }
 
+    private func withQuickLookFiles(_ test: (XCUIApplication, [String]) throws -> Void) throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "Preview Fixtures", directoryHint: .isDirectory)
+            let names = ["A Preview.png"] + (1...12).map { "B Preview \($0).pdf" }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let pdf = folder.appending(path: names[1])
+            try writePreviewFixtures(image: folder.appending(path: names[0]), pdf: pdf)
+            for name in names.dropFirst(2) {
+                try FileManager.default.copyItem(at: pdf, to: folder.appending(path: name))
+            }
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            XCTAssertTrue(row(names[0], in: app).waitForExistence(timeout: 5))
+            try test(app, names)
+        }
+    }
+
     private func openQuickLook(for filename: String, panel: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         app.typeKey(.space, modifierFlags: [])
         XCTAssertTrue(panel.waitForExistence(timeout: 5), file: file, line: line)
+        assertQuickLookTitle(filename, panel: panel, file: file, line: line)
+    }
+
+    private func assertQuickLookTitle(_ filename: String, panel: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let title = NSPredicate { _, _ in panel.label.contains(filename) || panel.staticTexts[filename].exists }
         let expectation = XCTNSPredicateExpectation(predicate: title, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, panel.debugDescription, file: file, line: line)

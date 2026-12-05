@@ -11,6 +11,11 @@ struct ExplorerView: View {
         case details(BrowserSession.ID)
     }
 
+    private enum DefaultsKey {
+        static let browseLayout = "browseLayout"
+        static let detailsSize = "detailsSize"
+    }
+
     private struct Location {
         let name: String
         let icon: String
@@ -32,6 +37,7 @@ struct ExplorerView: View {
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let closeWindow: () -> Void
+    private let preferences: UserDefaults
 
     @State private var sidebarIsVisible = true
     @State private var tabs: BrowserTabs
@@ -40,11 +46,13 @@ struct ExplorerView: View {
     @State private var pathFocusRequest = UUID()
     @State private var gridFocusRequest: UUID?
     @State private var gridIsFocused = false
+    @State private var gridColumnCount = 1
     @State private var quickLook = QuickLookPreview()
+    @State private var previewedSelection: URL?
     @State private var windowReference = WindowReference()
     @State private var hoveredTabID: BrowserSession.ID?
     @State private var usesCompactSidebar = false
-    @State private var detailsSize = DetailsSize.standard
+    @State private var detailsSize: DetailsSize
     @State private var windowAnimationSize: CGSize?
     @FocusState private var focus: Control?
 
@@ -62,11 +70,18 @@ struct ExplorerView: View {
         } ?? home
     }
 
-    init(recentHistory: RecentHistory, sidebarFavorites: SidebarFavorites, closeWindow: @escaping () -> Void) {
+    init(recentHistory: RecentHistory, sidebarFavorites: SidebarFavorites, preferences: UserDefaults, closeWindow: @escaping () -> Void) {
         self.recentHistory = recentHistory
         self.sidebarFavorites = sidebarFavorites
+        self.preferences = preferences
         self.closeWindow = closeWindow
-        _tabs = State(initialValue: BrowserTabs { BrowserSession(recentHistory: recentHistory) })
+        let tabs = BrowserTabs { BrowserSession(recentHistory: recentHistory) }
+        if let savedLayout = preferences.string(forKey: DefaultsKey.browseLayout).flatMap(BrowseLayout.init(rawValue:)) {
+            tabs.active.browseLayout = savedLayout
+        }
+        _tabs = State(initialValue: tabs)
+        let savedSize = (preferences.object(forKey: DefaultsKey.detailsSize) as? Int).flatMap(DetailsSize.init(rawValue:))
+        _detailsSize = State(initialValue: savedSize ?? .standard)
     }
 
     var body: some View {
@@ -137,7 +152,7 @@ struct ExplorerView: View {
             }
         }
         .onChange(of: session.id) { quickLook.dismiss() }
-        .onChange(of: session.directory) { quickLook.dismiss() }
+        .onChange(of: session.itemScope) { quickLook.dismiss() }
         .onDisappear {
             quickLook.dismiss()
             tabs.closeAll()
@@ -149,7 +164,7 @@ struct ExplorerView: View {
         let showDetails = layout == .details
         let pendingCut = clipboard.pendingURLs
         return ZStack {
-            DetailsTable(session: session, size: detailsSize, pendingCut: pendingCut, isVisible: showDetails, contextActions: { urls in
+            DetailsTable(session: session, size: detailsSize, pendingCut: pendingCut, isVisible: showDetails, previewedSelection: previewedSelection, contextActions: { urls in
                 contextActions(for: urls, in: session, layout: .details)
             }, sizeActions: detailsSizeMenuItems) { entry in
                 if session === self.session { activate(entry) }
@@ -166,7 +181,8 @@ struct ExplorerView: View {
             if case let .icons(size) = layout {
                 IconGrid(
                     session: session, size: size, pendingCut: pendingCut, focusRequest: gridFocusRequest,
-                    isFocused: gridIsFocused,
+                    isFocused: gridIsFocused, previewedSelection: previewedSelection,
+                    columnsChanged: { gridColumnCount = $0 },
                     mayTakeFocus: {
                         session === self.session && session.visibleLayout != .details && !isEditingText && session.renameDraft == nil
                     },
@@ -463,6 +479,7 @@ struct ExplorerView: View {
     private func setLayout(_ layout: BrowseLayout) {
         guard session.search == nil, session.renameDraft == nil else { return }
         session.browseLayout = layout
+        preferences.set(layout.rawValue, forKey: DefaultsKey.browseLayout)
         if !isEditingText { focusBrowser() }
     }
 
@@ -954,7 +971,7 @@ struct ExplorerView: View {
         case .quickLook:
             guard available(action, targets: targets), let url = targets?.first?.url ?? previewURL, window.isKeyWindow else { return }
             if targets != nil { focusBrowser() }
-            quickLook.show(url, in: window)
+            showQuickLook(url, in: window)
         case .rename:
             if let entry = targets?.first { session.selection = [entry.url] }
             guard available(.rename) else { return }
@@ -988,6 +1005,7 @@ struct ExplorerView: View {
         case .increaseDetailsSize, .decreaseDetailsSize:
             guard available(action), let next = detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) else { return }
             detailsSize = next
+            preferences.set(next.rawValue, forKey: DefaultsKey.detailsSize)
         }
     }
 
@@ -1013,6 +1031,41 @@ struct ExplorerView: View {
     private var previewURL: URL? {
         guard let entry = session.selectedEntry, !entry.isFolder else { return nil }
         return entry.url
+    }
+
+    private func showQuickLook(_ url: URL, in window: NSWindow) {
+        let session = self.session
+        let scope = session.itemScope
+        let layout = session.visibleLayout
+        previewedSelection = nil
+        quickLook.show(url, in: window) { [weak session, tabs, columns = $gridColumnCount, revealed = $previewedSelection] current, arrow in
+            guard let session, session === tabs.active, session.itemScope == scope, session.visibleLayout == layout,
+                  let next = Self.previewNeighbor(of: current, in: session.rows, arrow: arrow,
+                                                  columns: layout == .details ? nil : columns.wrappedValue) else { return nil }
+            session.selection = [next]
+            revealed.wrappedValue = next
+            return next
+        }
+    }
+
+    private static func previewNeighbor(of url: URL, in rows: [FileEntry], arrow: BrowserArrow, columns: Int?) -> URL? {
+        guard let index = rows.firstIndex(where: { $0.url == url }) else { return nil }
+        let bounds: Range<Int>
+        switch arrow {
+        case .left, .right:
+            guard let columns else { return nil }
+            let rowStart = index / columns * columns
+            bounds = rowStart..<min(rowStart + columns, rows.count)
+        case .up, .down:
+            bounds = rows.indices
+        }
+        let offset = arrow.offset(columns: columns ?? 1)
+        var next = index + offset
+        while bounds.contains(next) {
+            if !rows[next].isFolder { return rows[next].url }
+            next += offset
+        }
+        return nil
     }
 
     private func activate(_ entry: FileEntry) {

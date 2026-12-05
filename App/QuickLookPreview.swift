@@ -6,8 +6,9 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
     private weak var browserWindow: NSWindow?
     private weak var browserResponder: NSResponder?
     private var item: NSURL?
+    private var moveSelection: ((URL, BrowserArrow) -> URL?)?
 
-    func show(_ url: URL, in window: NSWindow) {
+    func show(_ url: URL, in window: NSWindow, moveSelection: @escaping (URL, BrowserArrow) -> URL?) {
         guard let panel = QLPreviewPanel.shared() else { return }
         if browserWindow !== window {
             detach()
@@ -17,6 +18,7 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
         }
         browserResponder = window.firstResponder
         item = url as NSURL
+        self.moveSelection = moveSelection
         panel.updateController()
         panel.makeKeyAndOrderFront(nil)
         if panel.currentController as? QuickLookPreview === self {
@@ -34,10 +36,17 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        guard item != nil, event.type == .keyDown, let panel = event.window as? QLPreviewPanel,
+        guard let item, event.type == .keyDown, let panel = event.window as? QLPreviewPanel,
               panel.currentController as? QuickLookPreview === self,
-              event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
-              event.keyCode == kVK_Space || event.keyCode == kVK_Escape else { return false }
+              event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return false }
+        if let arrow = BrowserArrow(keyCode: event.keyCode) {
+            if let next = moveSelection?(item as URL, arrow) {
+                self.item = next as NSURL
+                panel.reloadData()
+            }
+            return true
+        }
+        guard event.keyCode == kVK_Space || event.keyCode == kVK_Escape else { return false }
         if !event.isARepeat { panel.close() }
         return true
     }
@@ -87,5 +96,6 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
         browserWindow = nil
         browserResponder = nil
         item = nil
+        moveSelection = nil
     }
 }

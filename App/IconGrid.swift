@@ -26,6 +26,8 @@ struct IconGrid: View {
     let pendingCut: Set<URL>
     let focusRequest: UUID?
     let isFocused: Bool
+    let previewedSelection: URL?
+    let columnsChanged: (Int) -> Void
     let mayTakeFocus: () -> Bool
     let focusChanged: (Bool) -> Void
     let takeFocus: () -> Void
@@ -78,6 +80,13 @@ struct IconGrid: View {
                 }
                 .onChange(of: session.renameDraft?.source) { _, source in
                     if let url = source ?? session.selectedEntry?.url { scroll.scrollTo(url) }
+                }
+                .onChange(of: columnCount, initial: true) { columnsChanged(columnCount) }
+                .onChange(of: previewedSelection) { _, url in
+                    guard let url, session.selection.contains(url) else { return }
+                    anchor = url
+                    lead = url
+                    scroll.scrollTo(url)
                 }
                 .background {
                     GridKeyboard(focusRequest: focusRequest, mayTakeFocus: mayTakeFocus, focusChanged: focusChanged, selectAll: {
@@ -179,25 +188,18 @@ struct IconGrid: View {
     }
 
     private func moveSelection(key: UInt16, extending: Bool, columns: Int, scroll: ScrollViewProxy) -> Bool {
-        let offset: Int
-        switch Int(key) {
-        case kVK_LeftArrow: offset = -1
-        case kVK_RightArrow: offset = 1
-        case kVK_UpArrow: offset = -columns
-        case kVK_DownArrow: offset = columns
-        default: return false
-        }
+        guard let arrow = BrowserArrow(keyCode: key) else { return false }
 
         let rows = session.rows
         guard !rows.isEmpty else { return true }
 
         let target: Int
         if let origin = selectionIndex(preferred: lead, in: rows) {
-            switch Int(key) {
-            case kVK_UpArrow where origin < columns, kVK_DownArrow where origin / columns == (rows.count - 1) / columns:
+            switch arrow {
+            case .up where origin < columns, .down where origin / columns == (rows.count - 1) / columns:
                 target = origin
             default:
-                target = min(rows.count - 1, max(0, origin + offset))
+                target = min(rows.count - 1, max(0, origin + arrow.offset(columns: columns)))
             }
         } else {
             target = 0

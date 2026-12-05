@@ -46,6 +46,7 @@ struct DetailsTable: View {
     let size: DetailsSize
     let pendingCut: Set<URL>
     let isVisible: Bool
+    let previewedSelection: URL?
     let contextActions: (Set<URL>) -> FileContextActions?
     let sizeActions: DetailsSizeMenuItems
     let activate: (FileEntry) -> Void
@@ -57,6 +58,9 @@ struct DetailsTable: View {
             table
                 .onChange(of: session.renameDraft?.source) { _, source in
                     if isVisible, let source { scroll.scrollTo(source) }
+                }
+                .onChange(of: previewedSelection) { _, url in
+                    if isVisible, let url, session.selection.contains(url) { scroll.scrollTo(url) }
                 }
         }
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 560 }) { usesCompactColumns = $0 }

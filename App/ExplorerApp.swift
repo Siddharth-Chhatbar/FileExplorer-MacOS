@@ -21,7 +21,7 @@ struct ExplorerApp: App {
 
     var body: some Scene {
         WindowGroup("File Explorer", id: "browser") {
-            ExplorerWindow(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, requestAccessSetup: requestAccessSetup) {
+            ExplorerWindow(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, preferences: Self.preferences, requestAccessSetup: requestAccessSetup) {
                 hasAcknowledgedAccessSetup = true
             }
         }
@@ -61,13 +61,14 @@ struct ExplorerApp: App {
 private struct ExplorerWindow: View {
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
+    let preferences: UserDefaults
     let requestAccessSetup: () -> Bool
     let acknowledgeAccessSetup: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var presentsAccessSetup = false
 
     var body: some View {
-        ExplorerView(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, closeWindow: { dismiss() })
+        ExplorerView(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, preferences: preferences, closeWindow: { dismiss() })
             .frame(minWidth: 720, minHeight: 360)
             .onAppear {
                 if requestAccessSetup() { presentsAccessSetup = true }
