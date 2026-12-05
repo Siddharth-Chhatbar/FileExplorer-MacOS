@@ -544,6 +544,58 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testPlainClicksReplaceOrClearDetailsSelection() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            submit(directory, in: app)
+            assertCommittedPath(directory, in: app)
+            let blank = row("5.txt", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 30))
+            assertPlainClicksReplaceOrClearSelection(
+                first: nameCell("1.txt", in: app), second: nameCell("2.txt", in: app), blank: blank,
+                selection: { self.selectedNames(in: app) }
+            )
+        }
+    }
+
+    func testPlainClicksReplaceOrClearIconGridSelection() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "C")
+            submit(directory, in: app)
+            assertCommittedPath(directory, in: app)
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layout.click()
+            layout.menuItems["Small Icons"].click()
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            @MainActor func tile(_ name: String) -> XCUIElement {
+                grid.descendants(matching: .any)[name].firstMatch
+            }
+            XCTAssertTrue(tile("1.txt").waitForExistence(timeout: 5))
+            let blank = tile("5.txt").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 30))
+            assertPlainClicksReplaceOrClearSelection(
+                first: tile("1.txt").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                second: tile("2.txt").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                blank: blank,
+                selection: { Set(self.files.filter { tile($0).isSelected || tile($0).value as? String == "Selected" }) }
+            )
+        }
+    }
+
+    private func assertPlainClicksReplaceOrClearSelection(
+        first: XCUICoordinate, second: XCUICoordinate, blank: XCUICoordinate, selection: () -> Set<String>
+    ) {
+        first.click()
+        XCUIElement.perform(withKeyModifiers: .command) { second.click() }
+        XCTAssertEqual(selection(), ["1.txt", "2.txt"])
+        first.click()
+        XCTAssertEqual(selection(), ["1.txt"])
+        XCUIElement.perform(withKeyModifiers: .shift) { second.click() }
+        XCTAssertEqual(selection(), ["1.txt", "2.txt"])
+        blank.click()
+        XCTAssertTrue(selection().isEmpty)
+    }
+
     func testDraggingFromEmptyFileAreaSelectsIntersectingRowsAndTiles() throws {
         try withExplorer { app, root in
             submit(root.appending(path: "C"), in: app)

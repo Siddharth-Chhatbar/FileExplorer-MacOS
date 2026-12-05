@@ -54,6 +54,7 @@ struct FilePaneDrag: NSViewRepresentable {
         private var forwardedMouseDown: NSEvent?
         private var marquee: CGRect?
         private var dropHighlight: CGRect?
+        private static let selectionModifiers: NSEvent.ModifierFlags = [.shift, .command, .option, .control]
 
         override var isFlipped: Bool { true }
 
@@ -128,16 +129,16 @@ struct FilePaneDrag: NSViewRepresentable {
                 guard window.isKeyWindow, event.clickCount == 1, bounds.contains(point),
                       !event.modifierFlags.contains(.control), isFileArea(at: point) else { return false }
                 let selection = session.selection
-                if let item = item(at: point) {
-                    if tileFrames == nil {
-                        guard event.modifierFlags.intersection([.shift, .command, .option]).isEmpty else { return false }
-                        return trackDetailsPress(event, at: point, item: item, selection: selection, in: window)
-                    }
-                    gesture = .item(origin: point, url: item.url, selection: selection)
-                    return false
+                let item = item(at: point)
+                if tileFrames == nil {
+                    guard event.modifierFlags.intersection(Self.selectionModifiers).isEmpty else { return false }
+                    return trackDetailsPress(event, at: point, item: item, selection: selection, in: window)
                 }
-                guard tileFrames != nil else { return false }
-                gesture = .empty(origin: point, selection: selection, modifiers: event.modifierFlags)
+                if let item {
+                    gesture = .item(origin: point, url: item.url, selection: selection)
+                } else {
+                    gesture = .empty(origin: point, selection: selection, modifiers: event.modifierFlags)
+                }
                 return false
             case .leftMouseDragged:
                 switch gesture {
@@ -158,11 +159,16 @@ struct FilePaneDrag: NSViewRepresentable {
                 }
             case .leftMouseUp:
                 defer { gesture = nil }
-                guard marquee != nil, case let .empty(origin, selection, modifiers) = gesture else { return false }
-                updateMarquee(from: origin, to: point, selection: selection, modifiers: modifiers)
-                marquee = nil
-                needsDisplay = true
-                return true
+                guard case let .empty(origin, selection, modifiers) = gesture else { return false }
+                if marquee != nil {
+                    updateMarquee(from: origin, to: point, selection: selection, modifiers: modifiers)
+                    marquee = nil
+                    needsDisplay = true
+                    return true
+                }
+                guard modifiers.intersection(Self.selectionModifiers).isEmpty else { return false }
+                clearSelection(at: point)
+                return false
             case .keyDown where event.keyCode == kVK_Escape:
                 guard marquee != nil, case let .empty(_, selection, _) = gesture else { return false }
                 marquee = nil
@@ -231,19 +237,29 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private func trackDetailsPress(
-            _ mouseDown: NSEvent, at origin: CGPoint, item: FileItemFrame, selection: Set<URL>, in window: NSWindow
+            _ mouseDown: NSEvent, at origin: CGPoint, item: FileItemFrame?, selection: Set<URL>, in window: NSWindow
         ) -> Bool {
             while let event = window.nextEvent(
                 matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true
             ) {
+                let point = convert(event.locationInWindow, from: nil)
                 if event.type == .leftMouseUp {
-                    forwardedMouseDown = mouseDown
-                    NSApp.postEvent(event, atStart: true)
-                    NSApp.postEvent(mouseDown, atStart: true)
+                    if let item {
+                        if selection.count > 1, selection.contains(item.url), self.item(at: point)?.url == item.url,
+                           let session, scope == session.itemScope {
+                            session.selection = [item.url]
+                        }
+                    } else {
+                        clearSelection(at: point)
+                    }
+                    forwardDetailsPress(mouseDown, followedBy: event)
                     return true
                 }
-                let point = convert(event.locationInWindow, from: nil)
                 if hypot(origin.x - point.x, origin.y - point.y) >= 4 {
+                    guard let item else {
+                        forwardDetailsPress(mouseDown, followedBy: event)
+                        return true
+                    }
                     let urls: Set<URL> = selection.contains(item.url) ? selection : [item.url]
                     guard let session, scope == session.itemScope, let entries = session.entries(matching: urls) else { return true }
                     startDrag(entries, primary: item.url, with: event)
@@ -251,6 +267,18 @@ struct FilePaneDrag: NSViewRepresentable {
                 }
             }
             return false
+        }
+
+        private func clearSelection(at point: CGPoint) {
+            guard let session, scope == session.itemScope, isFileArea(at: point), item(at: point) == nil else { return }
+            takeFocus?()
+            session.selection = []
+        }
+
+        private func forwardDetailsPress(_ mouseDown: NSEvent, followedBy event: NSEvent) {
+            forwardedMouseDown = mouseDown
+            NSApp.postEvent(event, atStart: true)
+            NSApp.postEvent(mouseDown, atStart: true)
         }
 
         private func startDrag(_ entries: [FileEntry], primary: URL, with event: NSEvent) {
