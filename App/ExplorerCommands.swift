@@ -3,6 +3,29 @@ import Carbon.HIToolbox
 import Observation
 import SwiftUI
 
+enum BrowserArrow {
+    case left, right, up, down
+
+    init?(keyCode: UInt16) {
+        switch Int(keyCode) {
+        case kVK_LeftArrow: self = .left
+        case kVK_RightArrow: self = .right
+        case kVK_UpArrow: self = .up
+        case kVK_DownArrow: self = .down
+        default: return nil
+        }
+    }
+
+    func offset(columns: Int) -> Int {
+        switch self {
+        case .left: -1
+        case .right: 1
+        case .up: -columns
+        case .down: columns
+        }
+    }
+}
+
 enum ExplorerAction: CaseIterable {
     case back, forward, parent, editPath, find, clearSearch, open, quickLook, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
     case increaseDetailsSize, decreaseDetailsSize

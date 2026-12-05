@@ -610,38 +610,61 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
-    func testQuickLookArrowsBrowseFilesInListingOrderInDetailsAndIconGrid() throws {
-        try withExplorer { app, root in
-            let folder = root.appending(path: "Preview Fixtures", directoryHint: .isDirectory)
-            let first = "A Preview.png"
-            let middle = "B Preview.pdf"
-            let last = "C Preview.pdf"
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try writePreviewFixtures(image: folder.appending(path: first), pdf: folder.appending(path: middle))
-            try FileManager.default.copyItem(at: folder.appending(path: middle), to: folder.appending(path: last))
-
-            submit(folder, in: app)
-            assertCommittedPath(folder, in: app)
+    func testQuickLookArrowsMoveDetailsSelectionWithThePreview() throws {
+        try withQuickLookFiles { app, names in
             let preview = app.windows["quick-look-preview"]
-            XCTAssertTrue(row(middle, in: app).waitForExistence(timeout: 5))
-            nameCell(middle, in: app).click()
-            assertQuickLookArrowNavigation(first: first, middle: middle, last: last, panel: preview, in: app)
-            XCTAssertEqual(selectedNames(in: app), [middle])
-            app.typeKey(.downArrow, modifierFlags: [])
-            XCTAssertEqual(selectedNames(in: app), [last])
+            let first = names[0]
+            let second = names[1]
+            nameCell(first, in: app).click()
+            openQuickLook(for: first, panel: preview, in: app)
 
+            for (key, filename) in [(XCUIKeyboardKey.upArrow, first), (.downArrow, second),
+                                    (.upArrow, first), (.downArrow, second)] {
+                app.typeKey(key, modifierFlags: [])
+                assertQuickLookTitle(filename, panel: preview)
+                XCTAssertEqual(selectedNames(in: app), [filename])
+            }
+
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(selectedNames(in: app), [second])
+            app.typeKey(.downArrow, modifierFlags: [])
+            XCTAssertEqual(selectedNames(in: app), [names[2]])
+        }
+    }
+
+    func testQuickLookArrowsMoveGridSelectionInThePressedDirection() throws {
+        try withQuickLookFiles { app, names in
             let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
             layout.click()
-            layout.menuItems["Medium Icons"].click()
+            layout.menuItems["Large Icons"].click()
             let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
-            let middleIcon = grid.descendants(matching: .any)[middle].firstMatch
-            let lastIcon = grid.descendants(matching: .any)[last].firstMatch
-            XCTAssertTrue(middleIcon.waitForExistence(timeout: 5))
-            middleIcon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-            assertQuickLookArrowNavigation(first: first, middle: middle, last: last, panel: preview, in: app)
-            XCTAssertTrue(middleIcon.isSelected || middleIcon.value as? String == "Selected")
-            app.typeKey(.rightArrow, modifierFlags: [])
-            XCTAssertTrue(lastIcon.isSelected || lastIcon.value as? String == "Selected")
+            let first = grid.descendants(matching: .any)[names[0]].firstMatch
+            let right = grid.descendants(matching: .any)[names[1]].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            let origin = first.frame
+            let below = try XCTUnwrap(names.dropFirst(2).first { name in
+                let tile = grid.descendants(matching: .any)[name].firstMatch
+                return tile.exists && abs(tile.frame.midX - origin.midX) < 1 && tile.frame.minY > origin.minY
+            })
+
+            let preview = app.windows["quick-look-preview"]
+            first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            openQuickLook(for: names[0], panel: preview, in: app)
+            for (key, filename) in [(XCUIKeyboardKey.leftArrow, names[0]), (.downArrow, below),
+                                    (.upArrow, names[0]), (.rightArrow, names[1]), (.leftArrow, names[0]),
+                                    (.rightArrow, names[1])] {
+                app.typeKey(key, modifierFlags: [])
+                assertQuickLookTitle(filename, panel: preview)
+                let tile = grid.descendants(matching: .any)[filename].firstMatch
+                XCTAssertTrue(tile.isSelected || tile.value as? String == "Selected")
+            }
+
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(right.isSelected || right.value as? String == "Selected")
+            app.typeKey(.leftArrow, modifierFlags: [])
+            XCTAssertTrue(first.isSelected || first.value as? String == "Selected")
         }
     }
 
@@ -1561,15 +1584,21 @@ final class ExplorerUITests: XCTestCase {
         document.closePDF()
     }
 
-    private func assertQuickLookArrowNavigation(first: String, middle: String, last: String, panel: XCUIElement, in app: XCUIApplication) {
-        openQuickLook(for: middle, panel: panel, in: app)
-        for (key, filename) in [(XCUIKeyboardKey.upArrow, first), (.upArrow, first),
-                                (.downArrow, middle), (.downArrow, last), (.downArrow, last)] {
-            app.typeKey(key, modifierFlags: [])
-            assertQuickLookTitle(filename, panel: panel)
+    private func withQuickLookFiles(_ test: (XCUIApplication, [String]) throws -> Void) throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "Preview Fixtures", directoryHint: .isDirectory)
+            let names = ["A Preview.png"] + (1...12).map { "B Preview \($0).pdf" }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let pdf = folder.appending(path: names[1])
+            try writePreviewFixtures(image: folder.appending(path: names[0]), pdf: pdf)
+            for name in names.dropFirst(2) {
+                try FileManager.default.copyItem(at: pdf, to: folder.appending(path: name))
+            }
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            XCTAssertTrue(row(names[0], in: app).waitForExistence(timeout: 5))
+            try test(app, names)
         }
-        app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
     }
 
     private func openQuickLook(for filename: String, panel: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

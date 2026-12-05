@@ -5,11 +5,11 @@ import QuickLookUI
 final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     private weak var browserWindow: NSWindow?
     private weak var browserResponder: NSResponder?
-    private var files: [URL] = []
-    private var fileIndex = 0
+    private var item: NSURL?
+    private var moveSelection: ((URL, BrowserArrow) -> URL?)?
 
-    func show(_ url: URL, among files: [URL], in window: NSWindow) {
-        guard let index = files.firstIndex(of: url), let panel = QLPreviewPanel.shared() else { return }
+    func show(_ url: URL, in window: NSWindow, moveSelection: @escaping (URL, BrowserArrow) -> URL?) {
+        guard let panel = QLPreviewPanel.shared() else { return }
         if browserWindow !== window {
             detach()
             browserWindow = window
@@ -17,8 +17,8 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
             window.nextResponder = self
         }
         browserResponder = window.firstResponder
-        self.files = files
-        fileIndex = index
+        item = url as NSURL
+        self.moveSelection = moveSelection
         panel.updateController()
         panel.makeKeyAndOrderFront(nil)
         if panel.currentController as? QuickLookPreview === self {
@@ -28,7 +28,7 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
     }
 
     func dismiss() {
-        guard !files.isEmpty else { return }
+        guard item != nil else { return }
         if let panel = QLPreviewPanel.shared(), panel.currentController as? QuickLookPreview === self {
             panel.close()
         }
@@ -36,27 +36,23 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        guard !files.isEmpty, event.type == .keyDown, let panel = event.window as? QLPreviewPanel,
+        guard let item, event.type == .keyDown, let panel = event.window as? QLPreviewPanel,
               panel.currentController as? QuickLookPreview === self,
               event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return false }
-        switch Int(event.keyCode) {
-        case kVK_UpArrow, kVK_DownArrow:
-            let next = fileIndex + (event.keyCode == kVK_UpArrow ? -1 : 1)
-            if files.indices.contains(next) {
-                fileIndex = next
+        if let arrow = BrowserArrow(keyCode: event.keyCode) {
+            if let next = moveSelection?(item as URL, arrow) {
+                self.item = next as NSURL
                 panel.reloadData()
             }
             return true
-        case kVK_Space, kVK_Escape:
-            if !event.isARepeat { panel.close() }
-            return true
-        default:
-            return false
         }
+        guard event.keyCode == kVK_Space || event.keyCode == kVK_Escape else { return false }
+        if !event.isARepeat { panel.close() }
+        return true
     }
 
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
-        MainActor.assumeIsolated { !files.isEmpty }
+        MainActor.assumeIsolated { item != nil }
     }
 
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
@@ -71,10 +67,10 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
         }
     }
 
-    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { files.isEmpty ? 0 : 1 }
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { item == nil ? 0 : 1 }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
-        files.isEmpty ? nil : files[fileIndex] as NSURL
+        item
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -99,6 +95,7 @@ final class QuickLookPreview: NSResponder, @MainActor QLPreviewPanelDataSource, 
         nextResponder = nil
         browserWindow = nil
         browserResponder = nil
-        files = []
+        item = nil
+        moveSelection = nil
     }
 }
