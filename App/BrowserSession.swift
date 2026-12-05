@@ -5,13 +5,30 @@ enum EntryColumn: Sendable {
     case name, modified, kind, size
 }
 
-enum BrowseLayout: Hashable {
-    enum IconSize: CaseIterable {
+enum BrowseLayout: Hashable, RawRepresentable {
+    enum IconSize: String, CaseIterable {
         case small, medium, large
     }
 
     case details
     case icons(IconSize)
+
+    init?(rawValue: String) {
+        if rawValue == "details" {
+            self = .details
+        } else if let size = IconSize(rawValue: rawValue) {
+            self = .icons(size)
+        } else {
+            return nil
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .details: "details"
+        case .icons(let size): size.rawValue
+        }
+    }
 }
 
 struct EntrySort: SortComparator, Sendable {

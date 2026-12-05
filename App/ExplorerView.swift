@@ -11,6 +11,11 @@ struct ExplorerView: View {
         case details(BrowserSession.ID)
     }
 
+    private enum DefaultsKey {
+        static let browseLayout = "browseLayout"
+        static let detailsSize = "detailsSize"
+    }
+
     private struct Location {
         let name: String
         let icon: String
@@ -32,6 +37,7 @@ struct ExplorerView: View {
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let closeWindow: () -> Void
+    private let preferences: UserDefaults
 
     @State private var sidebarIsVisible = true
     @State private var tabs: BrowserTabs
@@ -44,7 +50,7 @@ struct ExplorerView: View {
     @State private var windowReference = WindowReference()
     @State private var hoveredTabID: BrowserSession.ID?
     @State private var usesCompactSidebar = false
-    @State private var detailsSize = DetailsSize.standard
+    @State private var detailsSize: DetailsSize
     @State private var windowAnimationSize: CGSize?
     @FocusState private var focus: Control?
 
@@ -62,11 +68,18 @@ struct ExplorerView: View {
         } ?? home
     }
 
-    init(recentHistory: RecentHistory, sidebarFavorites: SidebarFavorites, closeWindow: @escaping () -> Void) {
+    init(recentHistory: RecentHistory, sidebarFavorites: SidebarFavorites, preferences: UserDefaults, closeWindow: @escaping () -> Void) {
         self.recentHistory = recentHistory
         self.sidebarFavorites = sidebarFavorites
+        self.preferences = preferences
         self.closeWindow = closeWindow
-        _tabs = State(initialValue: BrowserTabs { BrowserSession(recentHistory: recentHistory) })
+        let tabs = BrowserTabs { BrowserSession(recentHistory: recentHistory) }
+        if let savedLayout = preferences.string(forKey: DefaultsKey.browseLayout).flatMap(BrowseLayout.init(rawValue:)) {
+            tabs.active.browseLayout = savedLayout
+        }
+        _tabs = State(initialValue: tabs)
+        let savedSize = (preferences.object(forKey: DefaultsKey.detailsSize) as? Int).flatMap(DetailsSize.init(rawValue:))
+        _detailsSize = State(initialValue: savedSize ?? .standard)
     }
 
     var body: some View {
@@ -463,6 +476,7 @@ struct ExplorerView: View {
     private func setLayout(_ layout: BrowseLayout) {
         guard session.search == nil, session.renameDraft == nil else { return }
         session.browseLayout = layout
+        preferences.set(layout.rawValue, forKey: DefaultsKey.browseLayout)
         if !isEditingText { focusBrowser() }
     }
 
@@ -989,6 +1003,7 @@ struct ExplorerView: View {
         case .increaseDetailsSize, .decreaseDetailsSize:
             guard available(action), let next = detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) else { return }
             detailsSize = next
+            preferences.set(next.rawValue, forKey: DefaultsKey.detailsSize)
         }
     }
 
