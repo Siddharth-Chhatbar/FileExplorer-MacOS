@@ -652,6 +652,10 @@ final class ExplorerUITests: XCTestCase {
                     XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                     let generation = clipboard.changeCount
                     item(clicked).rightClick()
+                    for title in ["Open With", "Set Default App", "Share"] {
+                        XCTAssertEqual(app.menuItems.matching(identifier: title).allElementsBoundByIndex
+                            .contains(where: { $0.isHittable && $0.isEnabled }), expected.count == 1, title)
+                    }
                     let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
                         .allElementsBoundByIndex.first(where: { $0.isHittable }))
                     copy.click()

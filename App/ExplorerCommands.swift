@@ -107,18 +107,61 @@ enum ExplorerAction: CaseIterable {
     }
 }
 
+enum FileApplicationAction: CaseIterable, Sendable {
+    case open, setDefault
+
+    var title: String {
+        switch self {
+        case .open: "Open With"
+        case .setDefault: "Set Default App"
+        }
+    }
+
+    @MainActor
+    func perform(on file: URL, with application: URL) async throws {
+        let workspace = NSWorkspace.shared
+        switch self {
+        case .open:
+            _ = try await workspace.open([file], withApplicationAt: application, configuration: NSWorkspace.OpenConfiguration())
+        case .setDefault:
+            try await workspace.setDefaultApplication(at: application, toOpenContentTypeOfFileAt: file)
+        }
+    }
+}
+
 @MainActor
 struct FileContextActions {
+    enum Action {
+        case explorer(ExplorerAction)
+        case application(FileApplicationAction, URL)
+        case share
+    }
+
     let groups: [[ExplorerAction]]
-    let perform: (ExplorerAction) -> Void
+    let applications: [URL]
+    let canShare: Bool
+    let perform: (Action) -> Void
 
     @ViewBuilder
     var buttons: some View {
         ForEach(groups, id: \.self) { group in
             if group != groups.first { Divider() }
             ForEach(group, id: \.self) { action in
-                Button(action.title) { perform(action) }
+                Button(action.title) { perform(.explorer(action)) }
             }
+        }
+        if canShare {
+            Divider()
+            if !applications.isEmpty {
+                ForEach(FileApplicationAction.allCases, id: \.self) { action in
+                    Menu(action.title) {
+                        ForEach(applications, id: \.self) { url in
+                            Button(Self.applicationName(url)) { perform(.application(action, url)) }
+                        }
+                    }
+                }
+            }
+            Button("Share") { perform(.share) }
         }
     }
 
@@ -127,10 +170,29 @@ struct FileContextActions {
         for group in groups {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             for action in group {
-                menu.addItem(Item(title: action.title) { perform(action) })
+                menu.addItem(Item(title: action.title) { perform(.explorer(action)) })
             }
         }
+        if canShare {
+            menu.addItem(.separator())
+            if !applications.isEmpty {
+                for action in FileApplicationAction.allCases {
+                    let submenu = NSMenu(title: action.title)
+                    for url in applications {
+                        submenu.addItem(Item(title: Self.applicationName(url)) { perform(.application(action, url)) })
+                    }
+                    let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
+                    item.submenu = submenu
+                    menu.addItem(item)
+                }
+            }
+            menu.addItem(Item(title: "Share") { perform(.share) })
+        }
         return menu
+    }
+
+    private static func applicationName(_ url: URL) -> String {
+        url.deletingPathExtension().lastPathComponent
     }
 
     private final class Item: NSMenuItem {

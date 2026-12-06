@@ -810,6 +810,10 @@ struct ExplorerView: View {
     private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
         let name = failure.source.lastPathComponent
         switch failure.kind {
+        case let .application(.open, application, reason):
+            return "Couldn’t open “\(name)” with \(application.deletingPathExtension().lastPathComponent). \(reason)"
+        case let .application(.setDefault, application, reason):
+            return "Couldn’t set \(application.deletingPathExtension().lastPathComponent) as the default app for files of the same type as “\(name)”. \(reason)"
         case let .clipboard(operation):
             let verb = operation == .move ? "cut" : "copy"
             return "Couldn’t \(verb) \(name) to the clipboard. The clipboard rejected the file."
@@ -894,12 +898,32 @@ struct ExplorerView: View {
         let groups = ExplorerAction.fileContextGroups.map { group in
             group.filter { available($0, targets: entries) }
         }.filter { !$0.isEmpty }
-        return FileContextActions(groups: groups) { action in
+        let file = entries.count == 1 && entries.first?.isFolder == false ? entries.first?.url : nil
+        let applications = file.map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
+        let menuLocation = window.mouseLocationOutsideOfEventStream
+        return FileContextActions(groups: groups, applications: applications, canShare: file != nil) { action in
             guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
                   !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
-                  tabActivation == activation, session.itemScope == scope, let entries = session.entries(matching: urls),
-                  available(action, targets: entries) else { return }
-            perform(action, targets: entries)
+                  tabActivation == activation, session.itemScope == scope, let entries = session.entries(matching: urls) else { return }
+            switch action {
+            case let .explorer(action):
+                guard available(action, targets: entries) else { return }
+                perform(action, targets: entries)
+            case let .application(action, application):
+                guard let file, entries.first?.isFolder == false else { return }
+                Task { [weak session] in
+                    do {
+                        try await action.perform(on: file, with: application)
+                    } catch {
+                        session?.reportApplicationFailure(action, application: application, file: file, scope: scope, error: error)
+                    }
+                }
+            case .share:
+                guard let file, entries.first?.isFolder == false, let view = window.contentView else { return }
+                let point = view.convert(menuLocation, from: nil)
+                let anchor = view.bounds.contains(point) ? NSRect(origin: point, size: .zero) : view.bounds
+                NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
+            }
         }
     }
 
