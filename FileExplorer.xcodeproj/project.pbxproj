@@ -150,6 +150,7 @@
 				"0000000000000000000000A0",
 				"0000000000000000000000A2",
 				"0000000000000000000000A4",
+				"0000000000000000000000A6",
 			);
 			path = "App";
 			sourceTree = "<group>";
@@ -196,6 +197,7 @@
 				"0000000000000000000000A1",
 				"0000000000000000000000A3",
 				"0000000000000000000000A5",
+				"0000000000000000000000A7",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -273,6 +275,7 @@
 				"00000000000000000000001B",
 				"000000000000000000000032",
 				"000000000000000000000036",
+				"0000000000000000000000A8",
 			);
 			path = "Tests";
 			sourceTree = "<group>";
@@ -288,6 +291,7 @@
 				"00000000000000000000001D",
 				"000000000000000000000033",
 				"000000000000000000000037",
+				"0000000000000000000000A9",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -563,6 +567,26 @@
 		0000000000000000000000A5 = {
 			isa = "PBXBuildFile";
 			fileRef = "0000000000000000000000A4";
+		};
+		0000000000000000000000A6 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "ReleaseUpdates.swift";
+			sourceTree = "<group>";
+		};
+		0000000000000000000000A7 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000A6";
+		};
+		0000000000000000000000A8 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "ReleaseUpdatesTests.swift";
+			sourceTree = "<group>";
+		};
+		0000000000000000000000A9 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000A8";
 		};
 	};
 	rootObject = "000000000000000000000004";

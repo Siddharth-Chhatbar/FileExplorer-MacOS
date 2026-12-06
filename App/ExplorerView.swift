@@ -14,6 +14,7 @@ struct ExplorerView: View {
     private enum DefaultsKey {
         static let browseLayout = "browseLayout"
         static let detailsSize = "detailsSize"
+        static let iconGridSize = "iconGridSize"
     }
 
     private struct Location {
@@ -442,6 +443,12 @@ struct ExplorerView: View {
 
     private var layoutMenu: some View {
         Menu {
+            if session.visibleLayout == .details {
+                Button("Icon Grid") {
+                    let size = preferences.string(forKey: DefaultsKey.iconGridSize).flatMap(BrowseLayout.IconSize.init(rawValue:))
+                    setLayout(.icons(size ?? .medium))
+                }
+            }
             Picker("View", selection: Binding(get: { session.visibleLayout }, set: setLayout)) {
                 Text("Details")
                     .tag(BrowseLayout.details)
@@ -478,6 +485,11 @@ struct ExplorerView: View {
 
     private func setLayout(_ layout: BrowseLayout) {
         guard session.search == nil, session.renameDraft == nil else { return }
+        if case let .icons(size) = layout {
+            preferences.set(size.rawValue, forKey: DefaultsKey.iconGridSize)
+        } else if case let .icons(size) = session.browseLayout {
+            preferences.set(size.rawValue, forKey: DefaultsKey.iconGridSize)
+        }
         session.browseLayout = layout
         preferences.set(layout.rawValue, forKey: DefaultsKey.browseLayout)
         if !isEditingText { focusBrowser() }

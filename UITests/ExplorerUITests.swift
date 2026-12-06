@@ -383,6 +383,11 @@ final class ExplorerUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(detailsRow.waitForExistence(timeout: 5))
             XCTAssertEqual(detailsRow.frame.height, resizedHeight)
+
+            layout.click()
+            layout.menuItems["Icon Grid"].click()
+            XCTAssertTrue(tile.waitForExistence(timeout: 5))
+            XCTAssertEqual(tile.frame.height, previousTileHeight)
         }
     }
 

@@ -8,6 +8,7 @@ struct ExplorerApp: App {
     @State private var hasOfferedAccessSetup = false
     @State private var recentHistory = RecentHistory(preferences: ExplorerApp.preferences)
     @State private var sidebarFavorites = SidebarFavorites(preferences: ExplorerApp.preferences)
+    @State private var softwareUpdates = SoftwareUpdates(preferences: ExplorerApp.preferences)
 
     private static let preferences: UserDefaults = {
         guard let suite = ProcessInfo.processInfo.environment["FILE_EXPLORER_PREFERENCES_SUITE"],
@@ -24,6 +25,7 @@ struct ExplorerApp: App {
             ExplorerWindow(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, preferences: Self.preferences, requestAccessSetup: requestAccessSetup) {
                 hasAcknowledgedAccessSetup = true
             }
+            .task { await softwareUpdates.checkPeriodically() }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 960, height: 580)
@@ -34,6 +36,8 @@ struct ExplorerApp: App {
 
         Settings {
             VStack(alignment: .leading, spacing: 16) {
+                SoftwareUpdateSettings(updates: softwareUpdates)
+                Divider()
                 FilesystemAccessView()
                 Divider()
                 FinderFavoritesControl(sidebarFavorites: sidebarFavorites)
@@ -55,6 +59,28 @@ struct ExplorerApp: App {
         guard !hasAcknowledgedAccessSetup, !hasOfferedAccessSetup else { return false }
         hasOfferedAccessSetup = true
         return true
+    }
+}
+
+private struct SoftwareUpdateSettings: View {
+    let updates: SoftwareUpdates
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Software Updates").font(.headline)
+            Text(updates.status).foregroundStyle(.secondary)
+            HStack {
+                Button("Check for Updates") { Task { await updates.check() } }
+                if let release = updates.available {
+                    if release.canInstallInApp {
+                        Button("Install and Relaunch") { Task { await updates.install() } }
+                    } else {
+                        Link("Download Disk Image", destination: release.downloadURL)
+                    }
+                }
+            }
+            .disabled(updates.isBusy)
+        }
     }
 }
 
