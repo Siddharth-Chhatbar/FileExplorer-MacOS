@@ -909,20 +909,33 @@ struct ExplorerView: View {
             case let .explorer(action):
                 guard available(action, targets: entries) else { return }
                 perform(action, targets: entries)
-            case let .application(action, application):
+            case let .openWith(application):
                 guard let file, entries.first?.isFolder == false else { return }
-                Task { [weak session] in
-                    do {
-                        try await action.perform(on: file, with: application)
-                    } catch {
-                        session?.reportApplicationFailure(action, application: application, file: file, scope: scope, error: error)
-                    }
+                performFileApplicationAction(.open, application: application, file: file, in: session, scope: scope)
+            case .selectDefaultApplication:
+                guard let file, entries.first?.isFolder == false, !applications.isEmpty else { return }
+                Task { @MainActor in
+                    guard let application = await FileContextActions.selectDefaultApplication(for: file, from: applications, in: window),
+                          windowReference.window === window, session === self.session, tabActivation == activation,
+                          session.visibleLayout == layout, session.itemScope == scope,
+                          session.entries(matching: urls)?.first?.isFolder == false else { return }
+                    performFileApplicationAction(.setDefault, application: application, file: file, in: session, scope: scope)
                 }
             case .share:
                 guard let file, entries.first?.isFolder == false, let view = window.contentView else { return }
                 let point = view.convert(menuLocation, from: nil)
                 let anchor = view.bounds.contains(point) ? NSRect(origin: point, size: .zero) : view.bounds
                 NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
+            }
+        }
+    }
+
+    private func performFileApplicationAction(_ action: FileApplicationAction, application: URL, file: URL, in session: BrowserSession, scope: UUID) {
+        Task { [weak session] in
+            do {
+                try await action.perform(on: file, with: application)
+            } catch {
+                session?.reportApplicationFailure(action, application: application, file: file, scope: scope, error: error)
             }
         }
     }

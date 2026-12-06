@@ -107,15 +107,8 @@ enum ExplorerAction: CaseIterable {
     }
 }
 
-enum FileApplicationAction: CaseIterable, Sendable {
+enum FileApplicationAction: Sendable {
     case open, setDefault
-
-    var title: String {
-        switch self {
-        case .open: "Open With"
-        case .setDefault: "Set Default App"
-        }
-    }
 
     @MainActor
     func perform(on file: URL, with application: URL) async throws {
@@ -133,7 +126,8 @@ enum FileApplicationAction: CaseIterable, Sendable {
 struct FileContextActions {
     enum Action {
         case explorer(ExplorerAction)
-        case application(FileApplicationAction, URL)
+        case openWith(URL)
+        case selectDefaultApplication
         case share
     }
 
@@ -153,12 +147,21 @@ struct FileContextActions {
         if canShare {
             Divider()
             if !applications.isEmpty {
-                ForEach(FileApplicationAction.allCases, id: \.self) { action in
-                    Menu(action.title) {
-                        ForEach(applications, id: \.self) { url in
-                            Button(Self.applicationName(url)) { perform(.application(action, url)) }
+                Menu("Open With") {
+                    ForEach(applications, id: \.self) { url in
+                        Button {
+                            perform(.openWith(url))
+                        } label: {
+                            Label {
+                                Text(Self.applicationName(url))
+                            } icon: {
+                                Image(nsImage: Self.applicationIcon(url))
+                            }
+                            .labelStyle(.titleAndIcon)
                         }
                     }
+                    Divider()
+                    Button("Select Default App…") { perform(.selectDefaultApplication) }
                 }
             }
             Button("Share") { perform(.share) }
@@ -176,19 +179,52 @@ struct FileContextActions {
         if canShare {
             menu.addItem(.separator())
             if !applications.isEmpty {
-                for action in FileApplicationAction.allCases {
-                    let submenu = NSMenu(title: action.title)
-                    for url in applications {
-                        submenu.addItem(Item(title: Self.applicationName(url)) { perform(.application(action, url)) })
-                    }
-                    let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
-                    item.submenu = submenu
-                    menu.addItem(item)
+                let submenu = NSMenu(title: "Open With")
+                for url in applications {
+                    let item = Item(title: Self.applicationName(url)) { perform(.openWith(url)) }
+                    item.image = Self.applicationIcon(url)
+                    submenu.addItem(item)
                 }
+                submenu.addItem(.separator())
+                submenu.addItem(Item(title: "Select Default App…") { perform(.selectDefaultApplication) })
+                let item = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
+                item.submenu = submenu
+                menu.addItem(item)
             }
             menu.addItem(Item(title: "Share") { perform(.share) })
         }
         return menu
+    }
+
+    static func selectDefaultApplication(for file: URL, from applications: [URL], in window: NSWindow) async -> URL? {
+        let picker = NSPopUpButton()
+        picker.setAccessibilityLabel("Default app")
+        for application in applications {
+            let item = NSMenuItem(title: applicationName(application), action: nil, keyEquivalent: "")
+            item.image = applicationIcon(application)
+            picker.menu?.addItem(item)
+        }
+        let current = NSWorkspace.shared.urlForApplication(toOpen: file)
+        picker.selectItem(at: current.flatMap { applications.firstIndex(of: $0) } ?? 0)
+        picker.sizeToFit()
+
+        let alert = NSAlert()
+        alert.messageText = "Select Default App"
+        alert.informativeText = "Choose the app macOS should use for all files of the same type as “\(file.lastPathComponent)”."
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Set Default")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = picker
+
+        guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn,
+              applications.indices.contains(picker.indexOfSelectedItem) else { return nil }
+        return applications[picker.indexOfSelectedItem]
+    }
+
+    private static func applicationIcon(_ url: URL) -> NSImage {
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.size = NSSize(width: 16, height: 16)
+        return icon
     }
 
     private static func applicationName(_ url: URL) -> String {

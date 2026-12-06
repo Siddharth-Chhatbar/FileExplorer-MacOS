@@ -652,9 +652,26 @@ final class ExplorerUITests: XCTestCase {
                     XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                     let generation = clipboard.changeCount
                     item(clicked).rightClick()
-                    for title in ["Open With", "Set Default App", "Share"] {
+                    for title in ["Open With", "Share"] {
                         XCTAssertEqual(app.menuItems.matching(identifier: title).allElementsBoundByIndex
                             .contains(where: { $0.isHittable && $0.isEnabled }), expected.count == 1, title)
+                    }
+                    XCTAssertFalse(app.menuItems["Set Default App"].exists)
+                    if expected.count == 1 {
+                        let openWith = try XCTUnwrap(app.menuItems.matching(identifier: "Open With")
+                            .allElementsBoundByIndex.first(where: { $0.isHittable }))
+                        openWith.hover()
+                        let selectDefault = app.menuItems["Select Default App…"].firstMatch
+                        XCTAssertTrue(selectDefault.waitForExistence(timeout: 5))
+                        selectDefault.click()
+
+                        let sheet = app.sheets.firstMatch
+                        XCTAssertTrue(sheet.staticTexts["Select Default App"].waitForExistence(timeout: 5))
+                        XCTAssertTrue(sheet.popUpButtons.firstMatch.exists)
+                        XCTAssertTrue(sheet.buttons["Set Default"].isEnabled)
+                        sheet.buttons["Cancel"].click()
+                        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+                        item(clicked).rightClick()
                     }
                     let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
                         .allElementsBoundByIndex.first(where: { $0.isHittable }))
