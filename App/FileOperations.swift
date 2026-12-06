@@ -188,6 +188,36 @@ struct TransferJob: Sendable {
 
 enum FileOperations {
     private static let queue = DispatchQueue(label: "local.fileexplorer.transfer", qos: .userInitiated)
+    private struct WriteState {
+        var pending = 0
+        var updating = false
+    }
+    private static let writes = OSAllocatedUnfairLock(initialState: WriteState())
+    private static let updatingMessage = "File Explorer is installing an update."
+
+    static func reserveForAppUpdate() -> Bool {
+        writes.withLock { state in
+            guard state.pending == 0, !state.updating else { return false }
+            state.updating = true
+            return true
+        }
+    }
+
+    static func finishAppUpdate() {
+        writes.withLock { $0.updating = false }
+    }
+
+    private static func beginWrite() -> Bool {
+        writes.withLock { state in
+            guard !state.updating else { return false }
+            state.pending += 1
+            return true
+        }
+    }
+
+    private static func finishWrite() {
+        writes.withLock { $0.pending -= 1 }
+    }
 
     static func trash(
         _ sources: [URL],
@@ -195,7 +225,9 @@ enum FileOperations {
             try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
         }
     ) async -> [TrashResult] {
-        await withCheckedContinuation { continuation in
+        guard beginWrite() else { return sources.map { TrashResult(source: $0, failure: updatingMessage) } }
+        defer { finishWrite() }
+        return await withCheckedContinuation { continuation in
             queue.async {
                 let results = sources.map { source in
                     do {
@@ -211,7 +243,9 @@ enum FileOperations {
     }
 
     static func rename(_ source: URL, to name: String) async -> Result<URL, RenameFailure> {
-        await withCheckedContinuation { continuation in
+        guard beginWrite() else { return .failure(.filesystem(updatingMessage)) }
+        defer { finishWrite() }
+        return await withCheckedContinuation { continuation in
             queue.async {
                 continuation.resume(returning: renameItem(source, to: name))
             }
@@ -250,7 +284,16 @@ enum FileOperations {
         beforeReplacementPublication: (@Sendable () -> Void)? = nil
     ) -> AsyncStream<TransferEvent> {
         AsyncStream { continuation in
+            guard beginWrite() else {
+                for source in job.batch.sources {
+                    continuation.yield(.itemFinished(TransferResult(source: source, outcome: .failure(.filesystem(updatingMessage)))))
+                }
+                job.finish()
+                continuation.finish()
+                return
+            }
             queue.async {
+                defer { finishWrite() }
                 func emit(_ event: TransferEvent) {
                     continuation.yield(event)
                     observe?(event)

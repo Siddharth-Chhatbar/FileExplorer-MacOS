@@ -10,6 +10,12 @@ The test build requires an Apple silicon Mac and macOS 15 Sequoia or later. Open
 
 To build from source, open `FileExplorer.xcodeproj` in Xcode and run the `FileExplorer` scheme on **My Mac**.
 
+## Update File Explorer
+
+File Explorer checks GitHub for newer releases and prereleases when it starts and periodically while it runs. Open **File Explorer → Settings** to check immediately or choose **Install and Relaunch**. Updating replaces the app bundle and preserves your Favorites, layout, and display sizes.
+
+For in-app updates, attach a ZIP containing the signed `FileExplorer.app` at the archive root to the GitHub release tagged `vX.Y.Z`. Name it `FileExplorer-vX.Y.Z-arm64.zip`, `FileExplorer-vX.Y.Z-x86_64.zip`, or `FileExplorer-vX.Y.Z-universal.zip`. You can create the ZIP with `ditto -c -k --keepParent FileExplorer.app FileExplorer-vX.Y.Z-arm64.zip`. Keep the same bundle identifier and match the app’s version to the tag. File Explorer verifies the GitHub asset’s SHA-256 digest and the app bundle’s code signature before installation. For releases with only a matching DMG, Settings offers the disk image for manual installation.
+
 ## Try it
 
 1. Create a temporary folder with a few sample files. Start File Explorer and choose **Continue Without Full Disk Access** if prompted.
