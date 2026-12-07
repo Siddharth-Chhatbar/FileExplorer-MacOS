@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum BrowserArrow {
     case left, right, up, down
@@ -31,12 +32,19 @@ enum ExplorerAction: CaseIterable {
     case increaseDetailsSize, decreaseDetailsSize
     case addToFavorites
     case copyPath, copyCurrentFolderPath
+    case refresh, newFolder, openInTerminal, openInCodeEditor
 
     static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites]
     static let clipboardActions: [Self] = [.copyFiles, .copyPath, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
     static let detailsSizeActions: [Self] = [.increaseDetailsSize, .decreaseDetailsSize]
-    static let fileContextGroups: [[Self]] = [[.open, .quickLook, .rename, .addToFavorites], [.cutFiles, .copyFiles, .copyPath, .trash]]
+    static let developmentActions: Set<Self> = [.openInTerminal, .openInCodeEditor]
+    static let fileContextGroups: [[Self]] = [
+        [.open, .quickLook, .rename, .addToFavorites],
+        [.openInTerminal, .openInCodeEditor],
+        [.cutFiles, .copyFiles, .copyPath, .trash]
+    ]
+    static let folderContextGroups: [[Self]] = [[.newFolder], [.openInTerminal, .openInCodeEditor], [.copyCurrentFolderPath]]
 
     var title: String {
         switch self {
@@ -53,6 +61,10 @@ enum ExplorerAction: CaseIterable {
         case .copyFiles: "Copy Files"
         case .copyPath: "Copy Path"
         case .copyCurrentFolderPath: "Copy Current Folder Path"
+        case .refresh: "Refresh"
+        case .newFolder: "New Folder"
+        case .openInTerminal: "Open in Terminal"
+        case .openInCodeEditor: "Open in Code Editor"
         case .cutFiles: "Cut Files"
         case .pasteFiles: "Paste Files"
         case .newTab: "New Tab"
@@ -77,6 +89,10 @@ enum ExplorerAction: CaseIterable {
         case .trash: "trash"
         case .copyFiles: "doc.on.doc"
         case .copyPath, .copyCurrentFolderPath: "doc.text"
+        case .refresh: "arrow.clockwise"
+        case .newFolder: "folder.badge.plus"
+        case .openInTerminal: "terminal"
+        case .openInCodeEditor: "chevron.left.forwardslash.chevron.right"
         case .cutFiles: "scissors"
         case .pasteFiles: "clipboard"
         case .newTab: "plus"
@@ -102,6 +118,8 @@ enum ExplorerAction: CaseIterable {
         case .copyFiles: KeyboardShortcut("c", modifiers: .command)
         case .copyPath: KeyboardShortcut("c", modifiers: [.command, .shift])
         case .copyCurrentFolderPath: nil
+        case .newFolder: KeyboardShortcut("n", modifiers: [.command, .shift])
+        case .refresh, .openInTerminal, .openInCodeEditor: nil
         case .cutFiles: KeyboardShortcut("x", modifiers: .command)
         case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
         case .newTab: KeyboardShortcut("t", modifiers: .command)
@@ -110,6 +128,22 @@ enum ExplorerAction: CaseIterable {
         case .decreaseDetailsSize: KeyboardShortcut("-", modifiers: .command)
         case .addToFavorites: nil
         }
+    }
+}
+
+enum CodeEditor {
+    static let pathKey = "codeEditorPath"
+
+    @MainActor
+    static func choose(in window: NSWindow) async -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Code Editor"
+        panel.prompt = "Choose"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.resolvesAliases = true
+        panel.directoryURL = URL(filePath: "/Applications", directoryHint: .isDirectory)
+        guard await panel.beginSheetModal(for: window) == .OK else { return nil }
+        return panel.url
     }
 }
 
@@ -266,7 +300,7 @@ struct ExplorerCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            actionItems([.newTab])
+            actionItems([.newTab, .newFolder])
         }
         CommandGroup(replacing: .saveItem) {
             if actions != nil {
@@ -465,6 +499,9 @@ struct BrowserInputAliases: NSViewRepresentable {
                 action = .copyFiles
             } else if modifiers == [.command, .shift], key == "c" {
                 action = .copyPath
+            } else if modifiers == [.command, .shift], key == "n" {
+                guard !event.isARepeat else { return event }
+                action = .newFolder
             } else if modifiers == .command, key == "x" {
                 action = .cutFiles
             } else if modifiers == .command, key == "v" {

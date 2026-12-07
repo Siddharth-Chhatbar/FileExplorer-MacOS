@@ -110,6 +110,7 @@ final class BrowserSession: Identifiable {
         enum Kind: Equatable {
             case application(FileApplicationAction, application: URL, reason: String)
             case clipboard(operation: TransferOperation)
+            case createFolder(name: String, reason: FileNameFailure)
             case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
             case renameRefresh(destination: URL, reason: String)
             case refresh(reason: String)
@@ -129,7 +130,7 @@ final class BrowserSession: Identifiable {
         }
 
         enum State {
-            case editing(RenameFailure?)
+            case editing(FileNameFailure?)
             case awaitingConfirmation(ExtensionChange)
             case submitting
             case renamed(URL)
@@ -142,7 +143,7 @@ final class BrowserSession: Identifiable {
         private(set) var failureID = UUID()
         fileprivate var state: State = .editing(nil)
 
-        var failure: RenameFailure? {
+        var failure: FileNameFailure? {
             guard case let .editing(failure) = state else { return nil }
             return failure
         }
@@ -180,7 +181,7 @@ final class BrowserSession: Identifiable {
             if failure != nil { state = .editing(nil) }
         }
 
-        fileprivate func reportFailure(_ failure: RenameFailure) {
+        fileprivate func reportFailure(_ failure: FileNameFailure) {
             failureID = UUID()
             state = .editing(failure)
         }
@@ -437,6 +438,26 @@ final class BrowserSession: Identifiable {
         return navigate(to: .history(cursor + 1))
     }
 
+    func refreshCurrentFolder() {
+        guard let directory else { return }
+        _ = refresh(afterChanging: [directory.path], searchRoots: [directory])
+    }
+
+    @discardableResult
+    func createFolder(named name: String) -> Task<Void, Never>? {
+        guard let directory, Self.openSessions.contains(self) else { return nil }
+        let scope = itemScope
+        return Task { [weak self] in
+            switch await FileOperations.createFolder(named: name, in: directory) {
+            case .success:
+                await Self.refreshOpenSessions(afterChanging: [directory])
+            case let .failure(reason):
+                guard let self, itemScope == scope, Self.openSessions.contains(self) else { return }
+                operationFailures.append(OperationFailure(source: directory, kind: .createFolder(name: name, reason: reason)))
+            }
+        }
+    }
+
     func cancelNavigation() {
         itemScope = UUID()
         load?.task.cancel()
@@ -468,7 +489,7 @@ final class BrowserSession: Identifiable {
     func submitRename(_ draft: RenameDraft) -> Task<Void, Never>? {
         guard renameDraft === draft, draft.isEditing else { return nil }
         let name = draft.text
-        if let failure = FileOperations.invalidRenameName(name) {
+        if let failure = FileOperations.invalidFileName(name) {
             draft.reportFailure(failure)
             return nil
         }

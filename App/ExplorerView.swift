@@ -129,7 +129,8 @@ struct ExplorerView: View {
                     perform(action)
                     return true
                 }
-                if (action == .rename || action == .trash || ExplorerAction.clipboardActions.contains(action)), !available(action) { return false }
+                if (action == .rename || action == .trash || action == .newFolder || ExplorerAction.clipboardActions.contains(action)),
+                   !available(action) { return false }
             } else {
                 guard available(action) else { return false }
             }
@@ -432,6 +433,7 @@ struct ExplorerView: View {
                 .padding(.horizontal, 3)
             chromeButton(.rename)
             chromeButton(.trash)
+            chromeButton(.refresh)
             Spacer(minLength: 0)
             layoutMenu
         }
@@ -829,6 +831,8 @@ struct ExplorerView: View {
         case let .clipboard(operation):
             let verb = operation == .move ? "cut" : "copy"
             return "Couldn’t \(verb) \(name) to the clipboard. The clipboard rejected the file."
+        case let .createFolder(folderName, reason):
+            return "Couldn’t create folder “\(folderName)” in “\(name)”. \(reason.description)"
         case let .paste(_, destination, .nameCollision):
             return "Skipped \(name). That name already exists in \(destination.lastPathComponent)."
         case let .paste(_, destination, .destinationInsideSource):
@@ -907,9 +911,9 @@ struct ExplorerView: View {
               let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return nil }
         let activation = tabActivation
         let scope = session.itemScope
-        let candidates: [[ExplorerAction]] = urls.isEmpty ? [[.copyCurrentFolderPath]] : ExplorerAction.fileContextGroups
+        let candidates = urls.isEmpty ? ExplorerAction.folderContextGroups : ExplorerAction.fileContextGroups
         let groups = candidates.map { group in
-            group.filter { available($0, targets: entries) }
+            group.filter { available($0, targets: contextTargets(for: $0, entries: entries, clickedURL: clickedURL)) }
         }.filter { !$0.isEmpty }
         guard !groups.isEmpty else { return nil }
         let file = entries.count == 1 && entries.first?.isFolder == false ? entries.first?.url : nil
@@ -922,12 +926,9 @@ struct ExplorerView: View {
                   let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return }
             switch action {
             case let .explorer(action):
-                guard available(action, targets: entries) else { return }
-                if action == .copyPath, let clickedURL, let clickedEntry = entries.first(where: { $0.url == clickedURL }) {
-                    perform(action, targets: [clickedEntry])
-                    return
-                }
-                perform(action, targets: entries)
+                let targets = contextTargets(for: action, entries: entries, clickedURL: clickedURL)
+                guard available(action, targets: targets) else { return }
+                perform(action, targets: targets)
             case let .openWith(application):
                 guard let file, entries.first?.isFolder == false else { return }
                 performFileApplicationAction(.open, application: application, file: file, in: session, scope: scope)
@@ -947,6 +948,14 @@ struct ExplorerView: View {
                 NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
             }
         }
+    }
+
+    private func contextTargets(for action: ExplorerAction, entries: [FileEntry], clickedURL: URL?) -> [FileEntry] {
+        if action == .copyPath || ExplorerAction.developmentActions.contains(action),
+           let clickedURL, let entry = entries.first(where: { $0.url == clickedURL }) {
+            return [entry]
+        }
+        return entries
     }
 
     private func performFileApplicationAction(_ action: FileApplicationAction, application: URL, file: URL, in session: BrowserSession, scope: UUID) {
@@ -975,7 +984,9 @@ struct ExplorerView: View {
         case .trash: targets.map { !$0.isEmpty && session.canMoveToTrash } ?? session.canMoveSelectionToTrash
         case .copyFiles, .cutFiles: targets.map { !$0.isEmpty } ?? !session.selection.isEmpty
         case .copyPath: targets.map { !$0.isEmpty } ?? (session.directory != nil)
-        case .pasteFiles, .copyCurrentFolderPath: session.directory != nil
+        case .pasteFiles, .copyCurrentFolderPath, .refresh: session.directory != nil
+        case .newFolder: session.directory != nil && session.renameDraft == nil && !isEditingText
+        case .openInTerminal, .openInCodeEditor: session.directory != nil && (targets?.count ?? 0) <= 1
         case .addToFavorites: folderToFavorite(from: targets) != nil
         case .newTab, .closeTab: true
         case .increaseDetailsSize, .decreaseDetailsSize:
@@ -1008,6 +1019,13 @@ struct ExplorerView: View {
             follow(session.forward())
         case .parent:
             if let parent = session.parent { follow(session.visit(parent)) }
+        case .refresh:
+            session.refreshCurrentFolder()
+        case .newFolder:
+            guard available(action) else { return }
+            requestNewFolder(in: window)
+        case .openInTerminal, .openInCodeEditor:
+            openDevelopmentTool(action, entry: targets?.first, in: window)
         case .editPath:
             session.cancelRename()
             gridFocusRequest = nil
@@ -1066,6 +1084,57 @@ struct ExplorerView: View {
             guard available(action), let next = detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) else { return }
             detailsSize = next
             preferences.set(next.rawValue, forKey: DefaultsKey.detailsSize)
+        }
+    }
+
+    private func requestNewFolder(in window: NSWindow) {
+        let session = self.session
+        let scope = session.itemScope
+        let activation = tabActivation
+        Task { @MainActor in
+            guard commandWindow === window, session === self.session, tabActivation == activation,
+                  session.itemScope == scope, available(.newFolder) else { return }
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
+            field.placeholderString = "Folder Name"
+            field.setAccessibilityLabel("Folder Name")
+            let alert = NSAlert()
+            alert.messageText = "New Folder"
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Create")
+            alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = field
+            let response = await alert.beginSheetModal(for: window)
+            guard windowReference.window === window, session === self.session, tabActivation == activation,
+                  session.itemScope == scope else { return }
+            if response == .alertFirstButtonReturn { session.createFolder(named: field.stringValue) }
+            restoreFocus(afterPromptFor: session)
+        }
+    }
+
+    private func openDevelopmentTool(_ action: ExplorerAction, entry: FileEntry?, in window: NSWindow) {
+        let session = self.session
+        guard let directory = session.directory else { return }
+        let scope = session.itemScope
+        let target = entry?.url ?? directory
+        if action == .openInTerminal {
+            let folder = entry?.isFolder == false ? target.deletingLastPathComponent() : target
+            let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+                ?? URL(filePath: "/System/Applications/Utilities/Terminal.app")
+            performFileApplicationAction(.open, application: terminal, file: folder, in: session, scope: scope)
+            return
+        }
+        if let path = preferences.string(forKey: CodeEditor.pathKey), !path.isEmpty {
+            performFileApplicationAction(.open, application: URL(filePath: path), file: target, in: session, scope: scope)
+            return
+        }
+        let activation = tabActivation
+        Task { @MainActor in
+            guard commandWindow === window, session === self.session, tabActivation == activation, session.itemScope == scope,
+                  let editor = await CodeEditor.choose(in: window), windowReference.window === window,
+                  session === self.session, tabActivation == activation, session.itemScope == scope else { return }
+            if let entry, session.entries(matching: [entry.url]) == nil { return }
+            preferences.set(editor.path, forKey: CodeEditor.pathKey)
+            performFileApplicationAction(.open, application: editor, file: target, in: session, scope: scope)
         }
     }
 
