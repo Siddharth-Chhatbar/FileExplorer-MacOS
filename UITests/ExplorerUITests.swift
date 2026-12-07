@@ -688,6 +688,73 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testCopyPathUsesTheSelectionClickedItemOrCurrentFolderInBothLayouts() throws {
+        try withExplorer { app, root in
+            let filename = "File with spaces.txt"
+            let file = root.appending(path: filename)
+            try Data().write(to: file)
+            submit(root, in: app)
+            assertCommittedPath(root, in: app)
+
+            for icons in [false, true] {
+                let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+                if icons {
+                    let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+                    layout.click()
+                    layout.menuItems["Medium Icons"].click()
+                    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+                }
+
+                @MainActor func item(_ name: String) -> XCUICoordinate {
+                    if icons {
+                        return grid.descendants(matching: .any)[name].firstMatch
+                            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    }
+                    return nameCell(name, in: app)
+                }
+
+                let pane = icons ? grid : app.outlines["folder-contents"]
+                let blank = pane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                let clipboard = NSPasteboard.general
+                blank.click()
+                let generation = clipboard.changeCount
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertGreaterThan(clipboard.changeCount, generation)
+                XCTAssertEqual(clipboard.string(forType: .string), root.path)
+
+                item(filename).click()
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertEqual(clipboard.string(forType: .string), file.path)
+                app.typeKey("l", modifierFlags: .command)
+                app.typeKey("v", modifierFlags: .command)
+                assertPathDraft(file.path, in: app)
+                app.typeKey(.escape, modifierFlags: [])
+                item(filename).click()
+                copyFiles([file], in: app)
+
+                item("A").click()
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: "A").path)
+                XCUIElement.perform(withKeyModifiers: .command) { item("B").click() }
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertEqual(clipboard.string(forType: .string), ["A", "B"].map { root.appending(path: $0).path }.joined(separator: "\n"))
+
+                for name in ["B", "A", filename] {
+                    item(name).rightClick()
+                    try XCTUnwrap(app.menuItems.matching(identifier: "Copy Path")
+                        .allElementsBoundByIndex.first(where: { $0.isHittable })).click()
+                    XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: name).path)
+                }
+
+                blank.rightClick()
+                let copyFolder = app.menuItems["Copy Current Folder Path"].firstMatch
+                XCTAssertTrue(copyFolder.waitForExistence(timeout: 5))
+                copyFolder.click()
+                XCTAssertEqual(clipboard.string(forType: .string), root.path)
+            }
+        }
+    }
+
     func testQuickLookArrowsMoveDetailsSelectionWithThePreview() throws {
         try withQuickLookFiles { app, names in
             let preview = app.windows["quick-look-preview"]

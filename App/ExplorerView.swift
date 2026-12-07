@@ -165,8 +165,8 @@ struct ExplorerView: View {
         let showDetails = layout == .details
         let pendingCut = clipboard.pendingURLs
         return ZStack {
-            DetailsTable(session: session, size: detailsSize, pendingCut: pendingCut, isVisible: showDetails, previewedSelection: previewedSelection, contextActions: { urls in
-                contextActions(for: urls, in: session, layout: .details)
+            DetailsTable(session: session, size: detailsSize, pendingCut: pendingCut, isVisible: showDetails, previewedSelection: previewedSelection, contextActions: { urls, clickedURL in
+                contextActions(for: urls, clickedURL: clickedURL, in: session, layout: .details)
             }, sizeActions: detailsSizeMenuItems) { entry in
                 if session === self.session { activate(entry) }
             }
@@ -198,8 +198,8 @@ struct ExplorerView: View {
                     activate: {
                         if session === self.session { perform(.open) }
                     },
-                    contextActions: { urls in
-                        contextActions(for: urls, in: session, layout: layout)
+                    contextActions: { urls, clickedURL in
+                        contextActions(for: urls, clickedURL: clickedURL, in: session, layout: layout)
                     }
                 )
                 .id(session.id)
@@ -901,25 +901,32 @@ struct ExplorerView: View {
         return window
     }
 
-    private func contextActions(for urls: Set<URL>, in session: BrowserSession, layout: BrowseLayout) -> FileContextActions? {
+    private func contextActions(for urls: Set<URL>, clickedURL: URL?, in session: BrowserSession, layout: BrowseLayout) -> FileContextActions? {
         guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
               !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
-              let entries = session.entries(matching: urls) else { return nil }
+              let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return nil }
         let activation = tabActivation
         let scope = session.itemScope
-        let groups = ExplorerAction.fileContextGroups.map { group in
+        let candidates: [[ExplorerAction]] = urls.isEmpty ? [[.copyCurrentFolderPath]] : ExplorerAction.fileContextGroups
+        let groups = candidates.map { group in
             group.filter { available($0, targets: entries) }
         }.filter { !$0.isEmpty }
+        guard !groups.isEmpty else { return nil }
         let file = entries.count == 1 && entries.first?.isFolder == false ? entries.first?.url : nil
         let applications = file.map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
         let menuLocation = window.mouseLocationOutsideOfEventStream
         return FileContextActions(groups: groups, applications: applications, canShare: file != nil) { action in
             guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
                   !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
-                  tabActivation == activation, session.itemScope == scope, let entries = session.entries(matching: urls) else { return }
+                  tabActivation == activation, session.itemScope == scope,
+                  let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return }
             switch action {
             case let .explorer(action):
                 guard available(action, targets: entries) else { return }
+                if action == .copyPath, let clickedURL, let clickedEntry = entries.first(where: { $0.url == clickedURL }) {
+                    perform(action, targets: [clickedEntry])
+                    return
+                }
                 perform(action, targets: entries)
             case let .openWith(application):
                 guard let file, entries.first?.isFolder == false else { return }
@@ -967,7 +974,8 @@ struct ExplorerView: View {
         case .rename: session.renameDraft == nil && (targets.map { $0.count == 1 } ?? (session.selectedEntry != nil))
         case .trash: targets.map { !$0.isEmpty && session.canMoveToTrash } ?? session.canMoveSelectionToTrash
         case .copyFiles, .cutFiles: targets.map { !$0.isEmpty } ?? !session.selection.isEmpty
-        case .pasteFiles: session.directory != nil
+        case .copyPath: targets.map { !$0.isEmpty } ?? (session.directory != nil)
+        case .pasteFiles, .copyCurrentFolderPath: session.directory != nil
         case .addToFavorites: folderToFavorite(from: targets) != nil
         case .newTab, .closeTab: true
         case .increaseDetailsSize, .decreaseDetailsSize:
@@ -1040,6 +1048,9 @@ struct ExplorerView: View {
             if !urls.isEmpty, !clipboard.write(urls, for: operation) {
                 session.reportClipboardFailure(for: urls, operation: operation)
             }
+        case .copyPath, .copyCurrentFolderPath:
+            let urls = action == .copyPath ? targets?.map(\.url) ?? session.selectedURLs : []
+            clipboard.writePaths(urls.isEmpty ? [session.directory].compactMap { $0 } : urls)
         case .pasteFiles:
             session.paste(from: clipboard)
         case .addToFavorites:
