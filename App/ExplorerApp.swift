@@ -5,8 +5,10 @@ import SwiftUI
 struct ExplorerApp: App {
     @AppStorage("hasAcknowledgedAccessSetup", store: ExplorerApp.preferences)
     private var hasAcknowledgedAccessSetup = false
-    @AppStorage(CodeEditor.pathKey, store: ExplorerApp.preferences)
+    @AppStorage(DevelopmentApplication.codeEditor.pathKey, store: ExplorerApp.preferences)
     private var codeEditorPath = ""
+    @AppStorage(DevelopmentApplication.terminal.pathKey, store: ExplorerApp.preferences)
+    private var terminalPath = ""
     @State private var hasOfferedAccessSetup = false
     @State private var recentHistory = RecentHistory(preferences: ExplorerApp.preferences)
     @State private var sidebarFavorites = SidebarFavorites(preferences: ExplorerApp.preferences)
@@ -44,16 +46,8 @@ struct ExplorerApp: App {
                 Divider()
                 FinderFavoritesControl(sidebarFavorites: sidebarFavorites)
                 Divider()
-                HStack {
-                    Text("Code Editor")
-                    Spacer()
-                    Button(codeEditorPath.isEmpty ? "Choose…" : URL(filePath: codeEditorPath).deletingPathExtension().lastPathComponent) {
-                        guard let window = NSApp.keyWindow else { return }
-                        Task {
-                            if let editor = await CodeEditor.choose(in: window) { codeEditorPath = editor.path }
-                        }
-                    }
-                }
+                applicationSetting(.terminal, path: $terminalPath, defaultLabel: "Terminal (Default)")
+                applicationSetting(.codeEditor, path: $codeEditorPath, defaultLabel: "Choose…")
                 Divider()
                 HStack {
                     Text("Recent Searches and Locations")
@@ -66,6 +60,23 @@ struct ExplorerApp: App {
             .padding(24)
         }
         .restorationBehavior(.disabled)
+    }
+
+    private func applicationSetting(_ application: DevelopmentApplication, path: Binding<String>, defaultLabel: String) -> some View {
+        HStack {
+            Text(application.title)
+            Spacer()
+            if application == .terminal, !path.wrappedValue.isEmpty {
+                Button("Use Default") { path.wrappedValue = "" }
+            }
+            Button(path.wrappedValue.isEmpty ? defaultLabel : URL(filePath: path.wrappedValue).deletingPathExtension().lastPathComponent) {
+                guard let window = NSApp.keyWindow else { return }
+                Task {
+                    if let url = await application.choose(in: window) { path.wrappedValue = url.path }
+                }
+            }
+            .accessibilityIdentifier(application.pathKey)
+        }
     }
 
     private func requestAccessSetup() -> Bool {

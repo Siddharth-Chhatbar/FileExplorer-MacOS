@@ -34,7 +34,7 @@ enum ExplorerAction: CaseIterable {
     case copyPath, copyCurrentFolderPath
     case refresh, newFolder, openInTerminal, openInCodeEditor
 
-    static let navigationActions: [Self] = [.back, .forward, .parent, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites]
+    static let navigationActions: [Self] = [.back, .forward, .parent, .refresh, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites]
     static let clipboardActions: [Self] = [.copyFiles, .copyPath, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
     static let detailsSizeActions: [Self] = [.increaseDetailsSize, .decreaseDetailsSize]
@@ -119,7 +119,8 @@ enum ExplorerAction: CaseIterable {
         case .copyPath: KeyboardShortcut("c", modifiers: [.command, .shift])
         case .copyCurrentFolderPath: nil
         case .newFolder: KeyboardShortcut("n", modifiers: [.command, .shift])
-        case .refresh, .openInTerminal, .openInCodeEditor: nil
+        case .refresh: KeyboardShortcut("r", modifiers: .command)
+        case .openInTerminal, .openInCodeEditor: nil
         case .cutFiles: KeyboardShortcut("x", modifiers: .command)
         case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
         case .newTab: KeyboardShortcut("t", modifiers: .command)
@@ -131,13 +132,16 @@ enum ExplorerAction: CaseIterable {
     }
 }
 
-enum CodeEditor {
-    static let pathKey = "codeEditorPath"
+enum DevelopmentApplication {
+    case terminal, codeEditor
+
+    var title: String { self == .terminal ? "Terminal" : "Code Editor" }
+    var pathKey: String { self == .terminal ? "terminalPath" : "codeEditorPath" }
 
     @MainActor
-    static func choose(in window: NSWindow) async -> URL? {
+    func choose(in window: NSWindow) async -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "Choose Code Editor"
+        panel.title = "Choose \(title)"
         panel.prompt = "Choose"
         panel.allowedContentTypes = [.applicationBundle]
         panel.resolvesAliases = true

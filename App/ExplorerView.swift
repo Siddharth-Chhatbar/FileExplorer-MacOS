@@ -1118,24 +1118,30 @@ struct ExplorerView: View {
         let target = entry?.url ?? directory
         if action == .openInTerminal {
             let folder = entry?.isFolder == false ? target.deletingLastPathComponent() : target
-            let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+            let terminal = configuredApplication(.terminal)
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
                 ?? URL(filePath: "/System/Applications/Utilities/Terminal.app")
             performFileApplicationAction(.open, application: terminal, file: folder, in: session, scope: scope)
             return
         }
-        if let path = preferences.string(forKey: CodeEditor.pathKey), !path.isEmpty {
-            performFileApplicationAction(.open, application: URL(filePath: path), file: target, in: session, scope: scope)
+        if let editor = configuredApplication(.codeEditor) {
+            performFileApplicationAction(.open, application: editor, file: target, in: session, scope: scope)
             return
         }
         let activation = tabActivation
         Task { @MainActor in
             guard commandWindow === window, session === self.session, tabActivation == activation, session.itemScope == scope,
-                  let editor = await CodeEditor.choose(in: window), windowReference.window === window,
+                  let editor = await DevelopmentApplication.codeEditor.choose(in: window), windowReference.window === window,
                   session === self.session, tabActivation == activation, session.itemScope == scope else { return }
             if let entry, session.entries(matching: [entry.url]) == nil { return }
-            preferences.set(editor.path, forKey: CodeEditor.pathKey)
+            preferences.set(editor.path, forKey: DevelopmentApplication.codeEditor.pathKey)
             performFileApplicationAction(.open, application: editor, file: target, in: session, scope: scope)
         }
+    }
+
+    private func configuredApplication(_ application: DevelopmentApplication) -> URL? {
+        guard let path = preferences.string(forKey: application.pathKey), !path.isEmpty else { return nil }
+        return URL(filePath: path)
     }
 
     private func closeTab(_ tab: BrowserSession) {
