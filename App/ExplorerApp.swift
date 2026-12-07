@@ -5,6 +5,8 @@ import SwiftUI
 struct ExplorerApp: App {
     @AppStorage("hasAcknowledgedAccessSetup", store: ExplorerApp.preferences)
     private var hasAcknowledgedAccessSetup = false
+    @AppStorage(CodeEditor.pathKey, store: ExplorerApp.preferences)
+    private var codeEditorPath = ""
     @State private var hasOfferedAccessSetup = false
     @State private var recentHistory = RecentHistory(preferences: ExplorerApp.preferences)
     @State private var sidebarFavorites = SidebarFavorites(preferences: ExplorerApp.preferences)
@@ -41,6 +43,17 @@ struct ExplorerApp: App {
                 FilesystemAccessView()
                 Divider()
                 FinderFavoritesControl(sidebarFavorites: sidebarFavorites)
+                Divider()
+                HStack {
+                    Text("Code Editor")
+                    Spacer()
+                    Button(codeEditorPath.isEmpty ? "Choose…" : URL(filePath: codeEditorPath).deletingPathExtension().lastPathComponent) {
+                        guard let window = NSApp.keyWindow else { return }
+                        Task {
+                            if let editor = await CodeEditor.choose(in: window) { codeEditorPath = editor.path }
+                        }
+                    }
+                }
                 Divider()
                 HStack {
                     Text("Recent Searches and Locations")

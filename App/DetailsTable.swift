@@ -47,7 +47,7 @@ struct DetailsTable: View {
     let pendingCut: Set<URL>
     let isVisible: Bool
     let previewedSelection: URL?
-    let contextActions: (Set<URL>) -> FileContextActions?
+    let contextActions: (Set<URL>, URL?) -> FileContextActions?
     let sizeActions: DetailsSizeMenuItems
     let activate: (FileEntry) -> Void
 
@@ -109,7 +109,7 @@ struct DetailsTable: View {
         .accessibilityLabel("Folder contents")
         .accessibilityIdentifier("folder-contents")
         .contextMenu(forSelectionType: URL.self) { urls in
-            if let actions = contextActions(urls) {
+            if let actions = contextActions(urls, clickedURL(in: urls)) {
                 actions.buttons
                 Divider()
             }
@@ -117,6 +117,29 @@ struct DetailsTable: View {
         } primaryAction: { urls in
             if let entry = singleEntry(in: urls) { activate(entry) }
         }
+    }
+
+    private func clickedURL(in urls: Set<URL>) -> URL? {
+        guard urls.count > 1, let event = NSApp.currentEvent,
+              let window = event.window, window.isKeyWindow, let content = window.contentView else { return nil }
+        switch event.type {
+        case .rightMouseDown, .rightMouseUp: break
+        case .leftMouseDown where event.modifierFlags.contains(.control),
+             .leftMouseUp where event.modifierFlags.contains(.control): break
+        default: return nil
+        }
+        let point = event.locationInWindow
+        var hit = content.hitTest(content.convert(point, from: nil))
+        while let view = hit {
+            if let table = view as? NSTableView {
+                let index = table.row(at: table.convert(point, from: nil))
+                guard session.rows.indices.contains(index) else { return nil }
+                let url = session.rows[index].url
+                return urls.contains(url) ? url : nil
+            }
+            hit = view.superview
+        }
+        return nil
     }
 
     @ViewBuilder

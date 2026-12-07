@@ -32,7 +32,7 @@ struct IconGrid: View {
     let focusChanged: (Bool) -> Void
     let takeFocus: () -> Void
     let activate: () -> Void
-    let contextActions: (Set<URL>) -> FileContextActions?
+    let contextActions: (Set<URL>, URL?) -> FileContextActions?
 
     @State private var anchor: URL?
     @State private var lead: URL?
@@ -56,6 +56,9 @@ struct IconGrid: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(.horizontal, inset)
                     .padding(.vertical, compact ? 8 : 12)
+                }
+                .contextMenu {
+                    if let actions = contextActions([], nil) { actions.buttons }
                 }
                 .overlayPreferenceValue(FileTileFrames.self) { anchors in
                     GeometryReader { geometry in
@@ -145,7 +148,7 @@ struct IconGrid: View {
                     if count == 2, modifiers.intersection([.shift, .command]).isEmpty { activate() }
                 } makeMenu: {
                     let selection = session.selection
-                    return contextActions(selection.contains(entry.url) ? selection : [entry.url])?.menu
+                    return contextActions(selection.contains(entry.url) ? selection : [entry.url], entry.url)?.menu
                 }
             }
         }

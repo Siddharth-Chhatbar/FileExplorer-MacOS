@@ -6,6 +6,20 @@ import Testing
 
 @MainActor
 struct FileOperationsTests {
+    @Test func creatingAFolderRejectsExistingDirectoriesAndNamesOutsideTheParent() async throws {
+        try await withFixture { root in
+            let parent = root.appending(path: "A")
+            let folder = parent.appending(path: "Mock Folder")
+            try await FileOperations.createFolder(named: "Mock Folder", in: parent).get()
+            #expect(try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            let collision = await FileOperations.createFolder(named: "Mock Folder", in: parent)
+            #expect(throws: FileNameFailure.nameCollision) { try collision.get() }
+            let invalid = await FileOperations.createFolder(named: "../Outside", in: parent)
+            #expect(throws: FileNameFailure.invalidCharacter) { try invalid.get() }
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "Outside").path))
+        }
+    }
+
     @Test func trashReportsEachFailureAndContinuesToMoveOtherItems() async throws {
         try await withFixture { root in
             let source = root.appending(path: "A")

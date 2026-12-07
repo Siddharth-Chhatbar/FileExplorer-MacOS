@@ -657,6 +657,10 @@ final class ExplorerUITests: XCTestCase {
                     XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                     let generation = clipboard.changeCount
                     item(clicked).rightClick()
+                    for title in ["Open in Terminal", "Open in Code Editor"] {
+                        XCTAssertTrue(app.menuItems.matching(identifier: title).allElementsBoundByIndex
+                            .contains(where: { $0.isHittable && $0.isEnabled }), title)
+                    }
                     for title in ["Open With", "Share"] {
                         XCTAssertEqual(app.menuItems.matching(identifier: title).allElementsBoundByIndex
                             .contains(where: { $0.isHittable && $0.isEnabled }), expected.count == 1, title)
@@ -684,6 +688,73 @@ final class ExplorerUITests: XCTestCase {
                     XCTAssertGreaterThan(clipboard.changeCount, generation)
                     assertClipboardURLs(expected.map { directory.appending(path: $0) })
                 }
+            }
+        }
+    }
+
+    func testCopyPathUsesTheSelectionClickedItemOrCurrentFolderInBothLayouts() throws {
+        try withExplorer { app, root in
+            let filename = "File with spaces.txt"
+            let file = root.appending(path: filename)
+            try Data().write(to: file)
+            submit(root, in: app)
+            assertCommittedPath(root, in: app)
+
+            for icons in [false, true] {
+                let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+                if icons {
+                    let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+                    layout.click()
+                    layout.menuItems["Medium Icons"].click()
+                    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+                }
+
+                @MainActor func item(_ name: String) -> XCUICoordinate {
+                    if icons {
+                        return grid.descendants(matching: .any)[name].firstMatch
+                            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    }
+                    return nameCell(name, in: app)
+                }
+
+                let pane = icons ? grid : app.outlines["folder-contents"]
+                let blank = pane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                let clipboard = NSPasteboard.general
+                blank.click()
+                let generation = clipboard.changeCount
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertGreaterThan(clipboard.changeCount, generation)
+                XCTAssertEqual(clipboard.string(forType: .string), root.path)
+
+                item(filename).click()
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertEqual(clipboard.string(forType: .string), file.path)
+                app.typeKey("l", modifierFlags: .command)
+                app.typeKey("v", modifierFlags: .command)
+                assertPathDraft(file.path, in: app)
+                app.typeKey(.escape, modifierFlags: [])
+                item(filename).click()
+                copyFiles([file], in: app)
+
+                item("A").click()
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: "A").path)
+                XCUIElement.perform(withKeyModifiers: .command) { item("B").click() }
+                app.typeKey("c", modifierFlags: [.command, .shift])
+                XCTAssertEqual(clipboard.string(forType: .string), ["A", "B"].map { root.appending(path: $0).path }.joined(separator: "\n"))
+
+                for name in ["B", "A", filename] {
+                    item(name).rightClick()
+                    try XCTUnwrap(app.menuItems.matching(identifier: "Copy Path")
+                        .allElementsBoundByIndex.first(where: { $0.isHittable })).click()
+                    XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: name).path)
+                }
+
+                blank.rightClick()
+                let copyFolder = app.menuItems["Copy Current Folder Path"].firstMatch
+                XCTAssertTrue(copyFolder.waitForExistence(timeout: 5))
+                copyFolder.click()
+                XCTAssertEqual(clipboard.string(forType: .string), root.path)
             }
         }
     }
@@ -910,6 +981,108 @@ final class ExplorerUITests: XCTestCase {
             back.click()
             assertCommittedPath(leaf, in: app)
             XCTAssertEqual(selectedNames(in: app), ["leaf.txt"])
+        }
+    }
+
+    func testRefreshUpdatesOnlyTheActiveTabAndKeepsItsHistorySortAndSurvivingSelection() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let c = root.appending(path: "C")
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            nameCell("1.txt", in: app).click()
+            app.typeKey("t", modifierFlags: .command)
+            submit(a, in: app)
+            assertCommittedPath(a, in: app)
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            nameHeader(in: app).click()
+            XCTAssertEqual(names(in: app), Array(files.reversed()))
+            nameCell("3.txt", in: app).click()
+            XCUIElement.perform(withKeyModifiers: .command) { nameCell("2.txt", in: app).click() }
+            XCTAssertEqual(selectedNames(in: app), ["2.txt", "3.txt"])
+
+            let manager = FileManager.default
+            try manager.removeItem(at: c.appending(path: "2.txt"))
+            try manager.moveItem(at: c.appending(path: "5.txt"), to: c.appending(path: "6.txt"))
+            try Data().write(to: c.appending(path: "7.txt"))
+            app.buttons["Refresh"].click()
+            XCTAssertTrue(row("7.txt", in: app).waitForExistence(timeout: 5))
+            assertCommittedPath(c, in: app)
+            XCTAssertEqual(names(in: app), ["7.txt", "6.txt", "4.txt", "3.txt", "1.txt"])
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+            app.buttons["Back"].click()
+            assertCommittedPath(a, in: app)
+            app.buttons["Forward"].click()
+            assertCommittedPath(c, in: app)
+
+            app.buttons.matching(identifier: "browser-tab").element(boundBy: 0).click()
+            assertCommittedPath(c, in: app)
+            XCTAssertEqual(names(in: app), files)
+            XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+        }
+    }
+
+    func testNewFolderUsesTheShortcutFileMenuAndBlankSpaceInBothLayouts() throws {
+        try withExplorer { app, root in
+            let directory = root.appending(path: "B")
+            submit(directory, in: app)
+            assertCommittedPath(directory, in: app)
+            let sheet = app.sheets.firstMatch
+            let field = sheet.textFields["Folder Name"]
+            let fileMenu = app.menuBars.menuBarItems["File"]
+
+            @MainActor func nameFolder(_ name: String, confirm: Bool = true) {
+                XCTAssertTrue(field.waitForExistence(timeout: 5))
+                field.click()
+                field.typeText(name)
+                sheet.buttons[confirm ? "Create" : "Cancel"].click()
+            }
+
+            app.typeKey("n", modifierFlags: [.command, .shift])
+            nameFolder("From Shortcut")
+            XCTAssertTrue(row("From Shortcut", in: app).waitForExistence(timeout: 5))
+            fileMenu.click()
+            fileMenu.menuItems["New Folder"].click()
+            nameFolder("From File Menu")
+            XCTAssertTrue(row("From File Menu", in: app).waitForExistence(timeout: 5))
+
+            for icons in [false, true] {
+                let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+                if icons {
+                    let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+                    layout.click()
+                    layout.menuItems["Medium Icons"].click()
+                    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+                }
+                let pane = icons ? grid : app.outlines["folder-contents"]
+                pane.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.85)).rightClick()
+                for title in ["Open in Terminal", "Open in Code Editor"] {
+                    XCTAssertTrue(app.menuItems.matching(identifier: title).allElementsBoundByIndex
+                        .contains(where: { $0.isHittable && $0.isEnabled }), title)
+                }
+                let item = try XCTUnwrap(app.menuItems.matching(identifier: "New Folder")
+                    .allElementsBoundByIndex.first(where: { $0.isHittable }))
+                item.click()
+                let name = icons ? "From Icon Grid" : "From Details"
+                nameFolder(name)
+                let folder = icons ? grid.descendants(matching: .any)[name].firstMatch : row(name, in: app)
+                XCTAssertTrue(folder.waitForExistence(timeout: 5))
+                XCTAssertTrue(try directory.appending(path: name).resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            }
+
+            app.typeKey("n", modifierFlags: [.command, .shift])
+            nameFolder("Canceled", confirm: false)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "Canceled").path))
+
+            let existing = directory.appending(path: "File with spaces.txt")
+            let contents = Data("keep this file".utf8)
+            try contents.write(to: existing)
+            app.typeKey("n", modifierFlags: [.command, .shift])
+            nameFolder(existing.lastPathComponent)
+            XCTAssertTrue(operationError(in: app).waitForExistence(timeout: 5))
+            assertAlertMessage("That name already exists in this folder.", in: app)
+            XCTAssertEqual(try Data(contentsOf: existing), contents)
         }
     }
 

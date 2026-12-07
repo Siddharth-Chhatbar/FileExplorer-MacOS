@@ -89,7 +89,7 @@ struct CopyReplacement: Equatable, Identifiable, Sendable {
     }
 }
 
-enum RenameFailure: Error, Equatable, Sendable {
+enum FileNameFailure: Error, Equatable, Sendable {
     case emptyName
     case invalidCharacter
     case reservedName
@@ -242,7 +242,7 @@ enum FileOperations {
         }
     }
 
-    static func rename(_ source: URL, to name: String) async -> Result<URL, RenameFailure> {
+    static func rename(_ source: URL, to name: String) async -> Result<URL, FileNameFailure> {
         guard beginWrite() else { return .failure(.filesystem(updatingMessage)) }
         defer { finishWrite() }
         return await withCheckedContinuation { continuation in
@@ -252,15 +252,33 @@ enum FileOperations {
         }
     }
 
-    static func invalidRenameName(_ name: String) -> RenameFailure? {
+    static func createFolder(named name: String, in directory: URL) async -> Result<Void, FileNameFailure> {
+        if let failure = invalidFileName(name) { return .failure(failure) }
+        guard beginWrite() else { return .failure(.filesystem(updatingMessage)) }
+        defer { finishWrite() }
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                let destination = directory.appending(component: name, directoryHint: .notDirectory)
+                let failure: FileNameFailure? = destination.withUnsafeFileSystemRepresentation { path in
+                    guard let path else { return .invalidCharacter }
+                    guard mkdir(path, 0o777) != 0 else { return nil }
+                    let code = errno
+                    return code == EEXIST ? .nameCollision : .filesystem(posixError(code).localizedDescription)
+                }
+                continuation.resume(returning: failure.map(Result.failure) ?? .success(()))
+            }
+        }
+    }
+
+    static func invalidFileName(_ name: String) -> FileNameFailure? {
         guard !name.isEmpty else { return .emptyName }
         guard !name.utf8.contains(0), !name.utf8.contains(47) else { return .invalidCharacter }
         guard name != ".", name != ".." else { return .reservedName }
         return nil
     }
 
-    private static func renameItem(_ source: URL, to name: String) -> Result<URL, RenameFailure> {
-        if let failure = invalidRenameName(name) { return .failure(failure) }
+    private static func renameItem(_ source: URL, to name: String) -> Result<URL, FileNameFailure> {
+        if let failure = invalidFileName(name) { return .failure(failure) }
         do {
             if source.lastPathComponent.utf8.elementsEqual(name.utf8) {
                 _ = try fileInfo(at: source, followingSymlinks: false)
