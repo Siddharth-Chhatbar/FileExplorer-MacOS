@@ -114,10 +114,19 @@ struct IconGrid: View {
 
     private func tile(for entry: FileEntry) -> some View {
         let selected = session.selection.contains(entry.url)
+        let focused = isFocused && selected && (lead == entry.url || session.selection.count == 1)
         let cut = pendingCut.contains(entry.url)
         return VStack(spacing: 5) {
             FileEntryIcon(entry: entry, size: size.symbolSize, showsPreview: true)
                 .frame(height: size.symbolSize + 6)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                            .fill(Color.primary.opacity(0.11))
+                            .frame(width: size.symbolSize + 14, height: size.symbolSize + 12)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .accessibilityHidden(true)
             if let draft = session.renameDraft, draft.source == entry.url {
                 RenameField(draft: draft, submit: { session.submitRename(draft) }, cancel: session.cancelRename)
@@ -127,19 +136,28 @@ struct IconGrid: View {
             } else {
                 Text(entry.name)
                     .font(.callout)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2)
                     .truncationMode(.middle)
                     .multilineTextAlignment(.center)
+                    .foregroundStyle(focused ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color(nsColor: focused
+                                    ? .selectedContentBackgroundColor
+                                    : .unemphasizedSelectedContentBackgroundColor))
+                                .padding(.horizontal, -4)
+                                .padding(.vertical, -1)
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
         }
         .opacity(cut ? 0.5 : 1)
         .padding(5)
         .frame(maxWidth: .infinity)
         .frame(height: size.symbolSize + 53, alignment: .top)
-        .modifier(IconTileAppearance(
-            isSelected: selected,
-            isFocused: isFocused && selected && (lead == entry.url || session.selection.count == 1)
-        ))
+        .modifier(IconTileHover(isSelected: selected))
         .overlay {
             if session.renameDraft?.source != entry.url {
                 IconClickSurface { modifiers, count in
@@ -224,19 +242,22 @@ struct IconGrid: View {
     }
 }
 
-private struct IconTileAppearance: ViewModifier {
+private struct IconTileHover: ViewModifier {
     let isSelected: Bool
-    let isFocused: Bool
     @State private var isHovered = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
         return content
-            .background(isSelected ? Color.accentColor.opacity(0.2) : .clear, in: shape)
-            .background(isHovered ? Color.primary.opacity(0.07) : .clear, in: shape)
+            .background {
+                if isHovered && !isSelected {
+                    shape.fill(Color.primary.opacity(0.07))
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay {
-                if isFocused || isHovered {
-                    shape.strokeBorder(isFocused ? Color.accentColor : Color.primary.opacity(0.25), lineWidth: isFocused ? 2 : 1)
+                if isHovered && !isSelected {
+                    shape.strokeBorder(Color.primary.opacity(0.25))
                         .allowsHitTesting(false)
                 }
             }
