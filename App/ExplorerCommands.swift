@@ -151,16 +151,20 @@ enum DevelopmentApplication {
     }
 }
 
-enum FileApplicationAction: Sendable {
-    case open, setDefault
+enum FileApplicationAction: Equatable, Sendable {
+    case open
+    case openWith(URL)
+    case setDefault(URL)
 
     @MainActor
-    func perform(on file: URL, with application: URL) async throws {
+    func perform(on file: URL) async throws {
         let workspace = NSWorkspace.shared
         switch self {
         case .open:
+            _ = try await workspace.open(file, configuration: NSWorkspace.OpenConfiguration())
+        case let .openWith(application):
             _ = try await workspace.open([file], withApplicationAt: application, configuration: NSWorkspace.OpenConfiguration())
-        case .setDefault:
+        case let .setDefault(application):
             try await workspace.setDefaultApplication(at: application, toOpenContentTypeOfFileAt: file)
         }
     }
