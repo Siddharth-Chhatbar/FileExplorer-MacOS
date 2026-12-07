@@ -824,9 +824,11 @@ struct ExplorerView: View {
     private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
         let name = failure.source.lastPathComponent
         switch failure.kind {
-        case let .application(.open, application, reason):
+        case let .application(.open, reason):
+            return "Couldn’t open “\(name)”. \(reason)"
+        case let .application(.openWith(application), reason):
             return "Couldn’t open “\(name)” with \(application.deletingPathExtension().lastPathComponent). \(reason)"
-        case let .application(.setDefault, application, reason):
+        case let .application(.setDefault(application), reason):
             return "Couldn’t set \(application.deletingPathExtension().lastPathComponent) as the default app for files of the same type as “\(name)”. \(reason)"
         case let .clipboard(operation):
             let verb = operation == .move ? "cut" : "copy"
@@ -931,7 +933,7 @@ struct ExplorerView: View {
                 perform(action, targets: targets)
             case let .openWith(application):
                 guard let file, entries.first?.isFolder == false else { return }
-                performFileApplicationAction(.open, application: application, file: file, in: session, scope: scope)
+                performFileApplicationAction(.openWith(application), file: file, in: session, scope: scope)
             case .selectDefaultApplication:
                 guard let file, entries.first?.isFolder == false, !applications.isEmpty else { return }
                 Task { @MainActor in
@@ -939,7 +941,7 @@ struct ExplorerView: View {
                           windowReference.window === window, session === self.session, tabActivation == activation,
                           session.visibleLayout == layout, session.itemScope == scope,
                           session.entries(matching: urls)?.first?.isFolder == false else { return }
-                    performFileApplicationAction(.setDefault, application: application, file: file, in: session, scope: scope)
+                    performFileApplicationAction(.setDefault(application), file: file, in: session, scope: scope)
                 }
             case .share:
                 guard let file, entries.first?.isFolder == false, let view = window.contentView else { return }
@@ -958,12 +960,12 @@ struct ExplorerView: View {
         return entries
     }
 
-    private func performFileApplicationAction(_ action: FileApplicationAction, application: URL, file: URL, in session: BrowserSession, scope: UUID) {
+    private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: UUID) {
         Task { [weak session] in
             do {
-                try await action.perform(on: file, with: application)
+                try await action.perform(on: file)
             } catch {
-                session?.reportApplicationFailure(action, application: application, file: file, scope: scope, error: error)
+                session?.reportApplicationFailure(action, file: file, scope: scope, error: error)
             }
         }
     }
@@ -1121,11 +1123,11 @@ struct ExplorerView: View {
             let terminal = configuredApplication(.terminal)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
                 ?? URL(filePath: "/System/Applications/Utilities/Terminal.app")
-            performFileApplicationAction(.open, application: terminal, file: folder, in: session, scope: scope)
+            performFileApplicationAction(.openWith(terminal), file: folder, in: session, scope: scope)
             return
         }
         if let editor = configuredApplication(.codeEditor) {
-            performFileApplicationAction(.open, application: editor, file: target, in: session, scope: scope)
+            performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
             return
         }
         let activation = tabActivation
@@ -1135,7 +1137,7 @@ struct ExplorerView: View {
                   session === self.session, tabActivation == activation, session.itemScope == scope else { return }
             if let entry, session.entries(matching: [entry.url]) == nil { return }
             preferences.set(editor.path, forKey: DevelopmentApplication.codeEditor.pathKey)
-            performFileApplicationAction(.open, application: editor, file: target, in: session, scope: scope)
+            performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
         }
     }
 
@@ -1208,7 +1210,7 @@ struct ExplorerView: View {
         if entry.isFolder {
             follow(session.visit(entry.url))
         } else {
-            NSWorkspace.shared.open(entry.url)
+            performFileApplicationAction(.open, file: entry.url, in: session, scope: session.itemScope)
         }
     }
 

@@ -108,7 +108,7 @@ final class BrowserSession: Identifiable {
 
     struct OperationFailure: Identifiable {
         enum Kind: Equatable {
-            case application(FileApplicationAction, application: URL, reason: String)
+            case application(FileApplicationAction, reason: String)
             case clipboard(operation: TransferOperation)
             case createFolder(name: String, reason: FileNameFailure)
             case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
@@ -536,9 +536,9 @@ final class BrowserSession: Identifiable {
         operationFailures.append(contentsOf: sources.map { OperationFailure(source: $0, kind: .clipboard(operation: operation)) })
     }
 
-    func reportApplicationFailure(_ action: FileApplicationAction, application: URL, file: URL, scope: UUID, error: Error) {
+    func reportApplicationFailure(_ action: FileApplicationAction, file: URL, scope: UUID, error: Error) {
         guard itemScope == scope, Self.openSessions.contains(self) else { return }
-        operationFailures.append(OperationFailure(source: file, kind: .application(action, application: application, reason: error.localizedDescription)))
+        operationFailures.append(OperationFailure(source: file, kind: .application(action, reason: error.localizedDescription)))
     }
 
     @discardableResult
