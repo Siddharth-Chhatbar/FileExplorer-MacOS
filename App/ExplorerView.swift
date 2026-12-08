@@ -23,6 +23,13 @@ struct ExplorerView: View {
         let url: URL
     }
 
+    private struct PathCopyConfirmation {
+        let id = UUID()
+        let count: Int
+
+        var message: String { count == 1 ? "Path copied" : "\(count) paths copied" }
+    }
+
     private struct FavoriteFrames: PreferenceKey {
         static let defaultValue: [URL: Anchor<CGRect>] = [:]
 
@@ -55,6 +62,7 @@ struct ExplorerView: View {
     @State private var usesCompactSidebar = false
     @State private var detailsSize: DetailsSize
     @State private var windowAnimationSize: CGSize?
+    @State private var pathCopyConfirmation: PathCopyConfirmation?
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -231,7 +239,13 @@ struct ExplorerView: View {
                 Divider()
             }
             folderContents(for: session)
-                .overlay(alignment: .bottomTrailing) { operationProgress(for: session) }
+                .overlay(alignment: .bottomTrailing) {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        pathCopyToast
+                        operationProgress(for: session)
+                    }
+                    .padding(10)
+                }
         }
         .background(BrowserSheetPresenter(prompt: prompt(for: session)))
     }
@@ -702,6 +716,27 @@ struct ExplorerView: View {
     }
 
     @ViewBuilder
+    private var pathCopyToast: some View {
+        if let confirmation = pathCopyConfirmation {
+            Label(confirmation.message, systemImage: "checkmark.circle.fill")
+                .font(.callout.weight(.medium))
+                .symbolRenderingMode(.hierarchical)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: .capsule)
+                .overlay { Capsule().strokeBorder(.quaternary) }
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+                .allowsHitTesting(false)
+                .accessibilityLabel(confirmation.message)
+                .task(id: confirmation.id) {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    guard pathCopyConfirmation?.id == confirmation.id else { return }
+                    pathCopyConfirmation = nil
+                }
+        }
+    }
+
+    @ViewBuilder
     private func operationProgress(for session: BrowserSession) -> some View {
         if session.transferPresentation != nil || session.showsTrashProgress {
             VStack(alignment: .trailing, spacing: 6) {
@@ -713,7 +748,6 @@ struct ExplorerView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .padding(10)
         }
     }
 
@@ -1069,8 +1103,13 @@ struct ExplorerView: View {
                 session.reportClipboardFailure(for: urls, operation: operation)
             }
         case .copyPath, .copyCurrentFolderPath:
-            let urls = action == .copyPath ? targets?.map(\.url) ?? session.selectedURLs : []
-            clipboard.writePaths(urls.isEmpty ? [session.directory].compactMap { $0 } : urls)
+            let selection = action == .copyPath ? targets?.map(\.url) ?? session.selectedURLs : []
+            let urls = selection.isEmpty ? [session.directory].compactMap { $0 } : selection
+            if clipboard.writePaths(urls) {
+                let confirmation = PathCopyConfirmation(count: urls.count)
+                pathCopyConfirmation = confirmation
+                AccessibilityNotification.Announcement(confirmation.message).post()
+            }
         case .pasteFiles:
             session.paste(from: clipboard)
         case .addToFavorites:

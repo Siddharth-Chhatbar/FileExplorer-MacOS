@@ -692,7 +692,7 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
-    func testCopyPathUsesTheSelectionClickedItemOrCurrentFolderInBothLayouts() throws {
+    func testCopyPathConfirmsTheSelectionClickedItemOrCurrentFolderInBothLayouts() throws {
         try withExplorer { app, root in
             let filename = "File with spaces.txt"
             let file = root.appending(path: filename)
@@ -720,15 +720,20 @@ final class ExplorerUITests: XCTestCase {
                 let pane = icons ? grid : app.outlines["folder-contents"]
                 let blank = pane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
                 let clipboard = NSPasteboard.general
+                let confirmation = app.staticTexts.matching(NSPredicate(
+                    format: "label == %@ OR label ENDSWITH %@", "Path copied", " paths copied"
+                )).firstMatch
                 blank.click()
                 let generation = clipboard.changeCount
                 app.typeKey("c", modifierFlags: [.command, .shift])
                 XCTAssertGreaterThan(clipboard.changeCount, generation)
                 XCTAssertEqual(clipboard.string(forType: .string), root.path)
+                XCTAssertEqual(confirmation.label, "Path copied")
 
                 item(filename).click()
                 app.typeKey("c", modifierFlags: [.command, .shift])
                 XCTAssertEqual(clipboard.string(forType: .string), file.path)
+                XCTAssertEqual(confirmation.label, "Path copied")
                 app.typeKey("l", modifierFlags: .command)
                 app.typeKey("v", modifierFlags: .command)
                 assertPathDraft(file.path, in: app)
@@ -739,15 +744,18 @@ final class ExplorerUITests: XCTestCase {
                 item("A").click()
                 app.typeKey("c", modifierFlags: [.command, .shift])
                 XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: "A").path)
+                XCTAssertEqual(confirmation.label, "Path copied")
                 XCUIElement.perform(withKeyModifiers: .command) { item("B").click() }
                 app.typeKey("c", modifierFlags: [.command, .shift])
                 XCTAssertEqual(clipboard.string(forType: .string), ["A", "B"].map { root.appending(path: $0).path }.joined(separator: "\n"))
+                XCTAssertEqual(confirmation.label, "2 paths copied")
 
                 for name in ["B", "A", filename] {
                     item(name).rightClick()
                     try XCTUnwrap(app.menuItems.matching(identifier: "Copy Path")
                         .allElementsBoundByIndex.first(where: { $0.isHittable })).click()
                     XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: name).path)
+                    XCTAssertEqual(confirmation.label, "Path copied")
                 }
 
                 blank.rightClick()
@@ -755,6 +763,8 @@ final class ExplorerUITests: XCTestCase {
                 XCTAssertTrue(copyFolder.waitForExistence(timeout: 5))
                 copyFolder.click()
                 XCTAssertEqual(clipboard.string(forType: .string), root.path)
+                XCTAssertEqual(confirmation.label, "Path copied")
+                XCTAssertTrue(confirmation.waitForNonExistence(timeout: 4))
             }
         }
     }
