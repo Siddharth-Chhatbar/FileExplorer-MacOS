@@ -371,11 +371,11 @@ final class FileClipboard {
         self.pasteboard = pasteboard
     }
 
-    func writePaths(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    func writePaths(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty else { return false }
         clearPendingCut()
         pasteboard.clearContents()
-        pasteboard.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+        return pasteboard.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
     }
 
     func write(_ urls: [URL], for operation: TransferOperation) -> Bool {
