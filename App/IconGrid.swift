@@ -137,7 +137,7 @@ struct IconGrid: View {
                 Text(entry.name)
                     .font(.callout)
                     .lineLimit(2)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(focused ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary)
                     .background {
