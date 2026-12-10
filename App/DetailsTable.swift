@@ -156,7 +156,7 @@ struct DetailsTable: View {
             Label {
                 Text(entry.name)
                     .font(size.font)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
             } icon: {
                 FileEntryIcon(entry: entry, size: size.iconSize)
             }
