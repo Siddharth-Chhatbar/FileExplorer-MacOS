@@ -874,7 +874,9 @@ struct ExplorerView: View {
                 .overlay { Capsule().strokeBorder(.quaternary) }
                 .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
                 .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(confirmation.message)
+                .accessibilityIdentifier("path-copy-confirmation")
                 .task(id: confirmation.id) {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard pathCopyConfirmation?.id == confirmation.id else { return }

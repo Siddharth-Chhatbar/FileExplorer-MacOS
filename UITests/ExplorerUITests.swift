@@ -779,9 +779,7 @@ final class ExplorerUITests: XCTestCase {
                 let pane = icons ? grid : app.outlines["folder-contents"]
                 let blank = pane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
                 let clipboard = NSPasteboard.general
-                let confirmation = app.staticTexts.matching(NSPredicate(
-                    format: "label == %@ OR label ENDSWITH %@", "Path copied", " paths copied"
-                )).firstMatch
+                let confirmation = app.descendants(matching: .any)["path-copy-confirmation"].firstMatch
                 blank.click()
                 let generation = clipboard.changeCount
                 app.typeKey("c", modifierFlags: [.command, .shift])
@@ -1247,15 +1245,22 @@ final class ExplorerUITests: XCTestCase {
             let original = window.frame
             let titlebar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0))
                 .withOffset(CGVector(dx: 0, dy: 22))
-            titlebar.doubleClick()
-            let filled = window.frame
-            XCTAssertGreaterThan(filled.width, original.width)
-            XCTAssertTrue(window.buttons["sidebar-toggle"].isHittable)
-            titlebar.doubleClick()
-            XCTAssertEqual(window.frame, original)
+            let desktopTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
+            let center = CGPoint(x: original.midX, y: desktopTop - original.midY)
+            let visible = try XCTUnwrap(NSScreen.screens.first { $0.frame.contains(center) }).visibleFrame
+            let filled = CGRect(x: visible.minX, y: desktopTop - visible.maxY, width: visible.width, height: visible.height)
+            func doubleClickAndWait(for frame: CGRect) {
+                titlebar.doubleClick()
+                let predicate = NSPredicate { _, _ in window.frame == frame }
+                let reachedFrame = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [reachedFrame], timeout: 3), .completed, "Expected \(frame), got \(window.frame)")
+            }
 
-            titlebar.doubleClick()
-            XCTAssertEqual(window.frame, filled)
+            XCTAssertGreaterThan(filled.width, original.width)
+            doubleClickAndWait(for: filled)
+            XCTAssertTrue(window.buttons["sidebar-toggle"].isHittable)
+            doubleClickAndWait(for: original)
+            doubleClickAndWait(for: filled)
             let delta = CGVector(dx: 76, dy: 128)
             titlebar.click(forDuration: 0.15, thenDragTo: titlebar.withOffset(delta))
             let restored = window.frame
