@@ -42,6 +42,12 @@ struct DetailsSizeMenuItems: View {
 }
 
 struct DetailsTable: View {
+    static let hoverColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? .systemBlue.withAlphaComponent(0.20)
+            : .systemBlue.withAlphaComponent(0.10)
+    }
+
     @Bindable var session: BrowserSession
     let size: DetailsSize
     let pendingCut: Set<URL>
@@ -81,7 +87,7 @@ struct DetailsTable: View {
                         .font(size.font)
                         .truncationMode(.head)
                         .help(folder.path)
-                        .opacity(opacity(for: entry))
+                        .opacity(metadataOpacity(for: entry))
                         .accessibilityLabel(folder.path)
                         .accessibilityIdentifier("search-containing-folder")
                 }
@@ -91,24 +97,26 @@ struct DetailsTable: View {
                 let style = Date.FormatStyle(date: usesCompactColumns ? .numeric : .abbreviated, time: .shortened)
                 Text(entry.modified?.formatted(style) ?? "")
                     .font(size.font)
-                    .opacity(opacity(for: entry))
+                    .opacity(metadataOpacity(for: entry))
             }
             .width(min: 140, ideal: 152)
             TableColumn("Type", sortUsing: EntrySort(column: .kind)) { entry in
                 Text(entry.kind)
                     .help(entry.kind)
                     .font(size.font)
-                    .opacity(opacity(for: entry))
+                    .opacity(metadataOpacity(for: entry))
             }
             .width(min: 80, ideal: 144)
             TableColumn("Size", sortUsing: EntrySort(column: .size)) { entry in
                 Text(entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "")
                     .font(size.font)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .opacity(opacity(for: entry))
+                    .opacity(metadataOpacity(for: entry))
             }
             .width(min: 64, ideal: 84)
         }
+        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .scrollContentBackground(.hidden)
         .accessibilityLabel("Folder contents")
         .accessibilityIdentifier("folder-contents")
         .contextMenu(forSelectionType: URL.self) { urls in
@@ -132,7 +140,7 @@ struct DetailsTable: View {
         default: return nil
         }
         let point = event.locationInWindow
-        var hit = content.hitTest(content.convert(point, from: nil))
+        var hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
         while let view = hit {
             if let table = view as? NSTableView {
                 let index = table.row(at: table.convert(point, from: nil))
@@ -160,6 +168,7 @@ struct DetailsTable: View {
                 Text(entry.name)
                     .font(size.font)
                     .truncationMode(.tail)
+                    .help(entry.name)
             } icon: {
                 FileEntryIcon(entry: entry, size: size.iconSize)
             }
@@ -167,6 +176,10 @@ struct DetailsTable: View {
             .accessibilityValue(pendingCut.contains(entry.url) ? "Pending move" : "")
             .accessibilityIdentifier(entry.name)
         }
+    }
+
+    private func metadataOpacity(for entry: FileEntry) -> Double {
+        session.selection.contains(entry.url) ? opacity(for: entry) : min(0.72, opacity(for: entry))
     }
 
     private func opacity(for entry: FileEntry) -> Double {
@@ -226,14 +239,17 @@ struct FileEntryIcon: View {
         let previewKey = "\(fileKey)\0\(size)\0\(scale)"
         let key = showsPreview ? previewKey : fileKey
         let fallback = entry.isFolder ? Self.folderIcon : Self.fileIcon
-        Image(nsImage: rendered?.key == key ? rendered?.image ?? fallback : fallback)
+        let current = rendered?.key == key ? rendered?.image : nil
+        let cachedPreview = showsPreview ? Self.previews.object(forKey: previewKey as NSString) : nil
+        let image = current ?? cachedPreview ?? Self.icons.object(forKey: fileKey as NSString) ?? fallback
+        Image(nsImage: image)
             .resizable()
             .interpolation(.high)
             .scaledToFit()
             .frame(width: size, height: size)
             .task(id: key) {
                 guard !Task.isCancelled else { return }
-                if showsPreview, let cached = Self.previews.object(forKey: previewKey as NSString) {
+                if let cached = cachedPreview {
                     rendered = RenderedIcon(key: key, image: cached)
                     return
                 }

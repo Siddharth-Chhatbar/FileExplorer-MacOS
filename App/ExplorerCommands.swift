@@ -103,6 +103,26 @@ enum ExplorerAction: CaseIterable {
         }
     }
 
+    var tooltip: String {
+        guard let shortcut else { return title }
+        let modifiers = shortcut.modifiers
+        let prefix = (modifiers.contains(.option) ? "⌥" : "")
+            + (modifiers.contains(.shift) ? "⇧" : "")
+            + (modifiers.contains(.command) ? "⌘" : "")
+        let key = switch shortcut.key {
+        case .leftArrow: "←"
+        case .rightArrow: "→"
+        case .upArrow: "↑"
+        case .escape: "Esc"
+        case .delete: "⌫"
+        case .return: "↩"
+        case .space: "Space"
+        case KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)): "F2"
+        default: String(shortcut.key.character).uppercased()
+        }
+        return "\(title) (\(prefix)\(key))"
+    }
+
     var shortcut: KeyboardShortcut? {
         switch self {
         case .back: KeyboardShortcut(.leftArrow, modifiers: .option)

@@ -307,9 +307,17 @@ final class BrowserSession: Identifiable {
         return directory.deletingLastPathComponent()
     }
 
+    @ObservationIgnored private var lastSelectedIndex: Int?
+
     var selectedEntry: FileEntry? {
+        let selection = selection
         guard selection.count == 1, let selected = selection.first else { return nil }
-        return rows.first { $0.url == selected }
+        let rows = rows
+        if let index = lastSelectedIndex, rows.indices.contains(index), rows[index].url == selected {
+            return rows[index]
+        }
+        lastSelectedIndex = rows.firstIndex { $0.url == selected }
+        return lastSelectedIndex.map { rows[$0] }
     }
 
     var selectedURLs: [URL] {

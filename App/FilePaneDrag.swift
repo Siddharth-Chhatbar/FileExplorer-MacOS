@@ -49,10 +49,18 @@ struct FilePaneDrag: NSViewRepresentable {
         private var tileFrames: [FileItemFrame]?
         private var takeFocus: (() -> Void)?
         private weak var table: NSTableView?
+        private weak var observedClip: NSClipView?
+        private weak var hoveredRow: NSTableRowView?
+        private var hoverArea: NSTrackingArea?
+        private var backgroundObservation: NSKeyValueObservation?
         private var monitor: Any?
         private var gesture: Gesture?
         private var forwardedMouseDown: NSEvent?
-        private var marquee: CGRect?
+        private var marquee: CGRect? {
+            didSet {
+                if (oldValue == nil) != (marquee == nil), tileFrames == nil { updateRows() }
+            }
+        }
         private var dropHighlight: CGRect?
         private static let selectionModifiers: NSEvent.ModifierFlags = [.shift, .command, .option, .control]
 
@@ -76,6 +84,88 @@ struct FilePaneDrag: NSViewRepresentable {
             self.session = session
             self.tileFrames = tileFrames
             self.takeFocus = takeFocus
+            if tileFrames == nil { needsLayout = true }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let hoverArea {
+                removeTrackingArea(hoverArea)
+                self.hoverArea = nil
+            }
+            guard tileFrames == nil else { return }
+            let area = NSTrackingArea(
+                rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self
+            )
+            addTrackingArea(area)
+            hoverArea = area
+        }
+
+        override func layout() {
+            super.layout()
+            guard tileFrames == nil, let table = detailsTable, let clip = table.enclosingScrollView?.contentView else { return }
+            if observedClip !== clip {
+                stopObservingRows()
+                observedClip = clip
+                backgroundObservation = table.observe(\.usesAlternatingRowBackgroundColors) { [weak self] _, _ in
+                    DispatchQueue.main.async { self?.updateRows() }
+                }
+                clip.postsBoundsChangedNotifications = true
+                let center = NotificationCenter.default
+                center.addObserver(self, selector: #selector(updateRows), name: NSView.boundsDidChangeNotification, object: clip)
+                center.addObserver(self, selector: #selector(updateRows), name: NSTableView.selectionDidChangeNotification, object: table)
+            }
+            updateRows()
+        }
+
+        @objc private func updateRows() {
+            guard let table, let observedClip else { return }
+            let last = table.numberOfRows - 1
+            let fillsViewport = last >= 0 && table.rect(ofRow: last).maxY >= observedClip.bounds.height
+            if table.usesAlternatingRowBackgroundColors != fillsViewport {
+                table.usesAlternatingRowBackgroundColors = fillsViewport
+            }
+            table.enumerateAvailableRowViews { row, _ in
+                let preview = self.marquee != nil && row.isSelected
+                let style: NSTableView.SelectionHighlightStyle = preview ? .none : table.selectionHighlightStyle
+                if row.selectionHighlightStyle != style { row.selectionHighlightStyle = style }
+                let color: NSColor = preview ? DetailsTable.hoverColor : .clear
+                if row !== self.hoveredRow, row.backgroundColor != color { row.backgroundColor = color }
+            }
+            updateHover()
+        }
+
+        private func stopObservingRows() {
+            backgroundObservation = nil
+            setHoveredRow(nil)
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: observedClip)
+            NotificationCenter.default.removeObserver(self, name: NSTableView.selectionDidChangeNotification, object: nil)
+            observedClip = nil
+        }
+
+        override func mouseEntered(with event: NSEvent) { updateHover() }
+        override func mouseMoved(with event: NSEvent) { updateHover() }
+        override func mouseExited(with event: NSEvent) { setHoveredRow(nil) }
+
+        private func updateHover() {
+            guard let window, window.isKeyWindow, window.attachedSheet == nil, let table,
+                  !isHiddenOrHasHiddenAncestor, gesture == nil else { return setHoveredRow(nil) }
+            let point = window.mouseLocationOutsideOfEventStream
+            let index = table.row(at: table.convert(point, from: nil))
+            guard index >= 0, !table.isRowSelected(index), fileArea.contains(convert(point, from: nil)) else {
+                return setHoveredRow(nil)
+            }
+            setHoveredRow(table.rowView(atRow: index, makeIfNecessary: false))
+        }
+
+        private func setHoveredRow(_ row: NSTableRowView?) {
+            if hoveredRow !== row {
+                hoveredRow?.backgroundColor = .clear
+                hoveredRow = row
+            }
+            if let row, row.backgroundColor != DetailsTable.hoverColor {
+                row.backgroundColor = DetailsTable.hoverColor
+            }
         }
 
         override func viewDidMoveToWindow() {
@@ -91,10 +181,11 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         func stopMonitoring() {
+            marquee = nil
+            stopObservingRows()
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             gesture = nil
-            marquee = nil
             dropHighlight = nil
             needsDisplay = true
         }
@@ -129,16 +220,16 @@ struct FilePaneDrag: NSViewRepresentable {
                 guard window.isKeyWindow, event.clickCount == 1, bounds.contains(point),
                       !event.modifierFlags.contains(.control), isFileArea(at: point) else { return false }
                 let selection = session.selection
-                let item = item(at: point)
+                guard let item = item(at: point) else {
+                    setHoveredRow(nil)
+                    gesture = .empty(origin: point, selection: selection, modifiers: event.modifierFlags)
+                    return true
+                }
                 if tileFrames == nil {
                     guard event.modifierFlags.intersection(Self.selectionModifiers).isEmpty else { return false }
                     return trackDetailsPress(event, at: point, item: item, selection: selection, in: window)
                 }
-                if let item {
-                    gesture = .item(origin: point, url: item.url, selection: selection)
-                } else {
-                    gesture = .empty(origin: point, selection: selection, modifiers: event.modifierFlags)
-                }
+                gesture = .item(origin: point, url: item.url, selection: selection)
                 return false
             case .leftMouseDragged:
                 switch gesture {
@@ -158,7 +249,10 @@ struct FilePaneDrag: NSViewRepresentable {
                     return false
                 }
             case .leftMouseUp:
-                defer { gesture = nil }
+                defer {
+                    gesture = nil
+                    if tileFrames == nil { updateHover() }
+                }
                 guard case let .empty(origin, selection, modifiers) = gesture else { return false }
                 if marquee != nil {
                     updateMarquee(from: origin, to: point, selection: selection, modifiers: modifiers)
@@ -166,9 +260,8 @@ struct FilePaneDrag: NSViewRepresentable {
                     needsDisplay = true
                     return true
                 }
-                guard modifiers.intersection(Self.selectionModifiers).isEmpty else { return false }
-                clearSelection(at: point)
-                return false
+                if modifiers.intersection(Self.selectionModifiers).isEmpty { clearSelection(at: point) }
+                return true
             case .keyDown where event.keyCode == kVK_Escape:
                 guard marquee != nil, case let .empty(_, selection, _) = gesture else { return false }
                 marquee = nil
@@ -189,23 +282,37 @@ struct FilePaneDrag: NSViewRepresentable {
                 width: max(1, abs(origin.x - point.x)), height: max(1, abs(origin.y - point.y))
             ).intersection(fileArea)
             marquee = rect
-            let hits = Set((tileFrames ?? []).lazy.filter { $0.rect.intersects(rect) }.map(\.url))
+            let hits = itemsIntersecting(rect)
             let selected = modifiers.contains(.command) ? selection.symmetricDifference(hits)
                 : modifiers.contains(.shift) ? selection.union(hits) : hits
             if session?.selection != selected { session?.selection = selected }
             needsDisplay = true
         }
 
+        private func itemsIntersecting(_ rect: CGRect) -> Set<URL> {
+            guard !rect.isEmpty else { return [] }
+            if let tileFrames {
+                return Set(tileFrames.lazy.filter { $0.rect.intersects(rect) }.map(\.url))
+            }
+            guard let table = detailsTable, let rows = session?.rows else { return [] }
+            let range = table.rows(in: table.convert(rect, from: self))
+            guard range.length > 0, range.location < rows.count else { return [] }
+            return Set(rows[range.location..<min(NSMaxRange(range), rows.count)].lazy.map(\.url))
+        }
+
         private var fileArea: CGRect {
             if tileFrames != nil { return bounds }
-            guard let clip = detailsTable?.enclosingScrollView?.contentView else { return .null }
-            return convert(clip.bounds, from: clip).intersection(bounds)
+            guard let table = detailsTable, let clip = table.enclosingScrollView?.contentView else { return .null }
+            let area = convert(clip.bounds, from: clip).intersection(bounds)
+            guard let header = table.headerView, header.window != nil else { return area }
+            let top = convert(header.bounds, from: header).maxY
+            return area.divided(atDistance: max(0, top - area.minY), from: .minYEdge).remainder
         }
 
         private func isFileArea(at point: CGPoint) -> Bool {
             guard fileArea.contains(point), let content = window?.contentView else { return false }
             let windowPoint = convert(point, to: nil)
-            var hit = content.hitTest(content.convert(windowPoint, from: nil))
+            var hit = content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
             while let view = hit {
                 if view is NSScroller || view is NSTableHeaderView { return false }
                 hit = view.superview
@@ -237,29 +344,21 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private func trackDetailsPress(
-            _ mouseDown: NSEvent, at origin: CGPoint, item: FileItemFrame?, selection: Set<URL>, in window: NSWindow
+            _ mouseDown: NSEvent, at origin: CGPoint, item: FileItemFrame, selection: Set<URL>, in window: NSWindow
         ) -> Bool {
             while let event = window.nextEvent(
                 matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true
             ) {
                 let point = convert(event.locationInWindow, from: nil)
                 if event.type == .leftMouseUp {
-                    if let item {
-                        if selection.count > 1, selection.contains(item.url), self.item(at: point)?.url == item.url,
-                           let session, scope == session.itemScope {
-                            session.selection = [item.url]
-                        }
-                    } else {
-                        clearSelection(at: point)
+                    if selection.count > 1, selection.contains(item.url), self.item(at: point)?.url == item.url,
+                       let session, scope == session.itemScope {
+                        session.selection = [item.url]
                     }
                     forwardDetailsPress(mouseDown, followedBy: event)
                     return true
                 }
                 if hypot(origin.x - point.x, origin.y - point.y) >= 4 {
-                    guard let item else {
-                        forwardDetailsPress(mouseDown, followedBy: event)
-                        return true
-                    }
                     let urls: Set<URL> = selection.contains(item.url) ? selection : [item.url]
                     guard let session, scope == session.itemScope, let entries = session.entries(matching: urls) else { return true }
                     startDrag(entries, primary: item.url, with: event)

@@ -77,9 +77,10 @@ struct IconGrid: View {
                     if let first = session.rows.first { scroll.scrollTo(first.url, anchor: .topLeading) }
                 }
                 .onChange(of: size, initial: true) {
-                    if let selected = session.rows.first(where: { session.selection.contains($0.url) }) {
-                        scroll.scrollTo(selected.url)
-                    }
+                    let selection = session.selection
+                    guard !selection.isEmpty else { return }
+                    let first = selection.count == 1 ? selection.first : session.rows.first { selection.contains($0.url) }?.url
+                    if let first { scroll.scrollTo(first) }
                 }
                 .onChange(of: session.renameDraft?.source) { _, source in
                     if let url = source ?? session.selectedEntry?.url { scroll.scrollTo(url) }

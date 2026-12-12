@@ -6,6 +6,38 @@ enum BrowserChrome {
     static let tabHeight: CGFloat = 34
     static let cornerRadius: CGFloat = 8
     static let pane = Color(nsColor: .controlBackgroundColor)
+    static let icon = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+            return NSColor(srgbRed: 112 / 255, green: 181 / 255, blue: 237 / 255, alpha: 1)
+        }
+        return NSColor(srgbRed: 48 / 255, green: 112 / 255, blue: 172 / 255, alpha: 1)
+    })
+    static let selectedIcon = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+            return NSColor(srgbRed: 80 / 255, green: 168 / 255, blue: 245 / 255, alpha: 1)
+        }
+        return NSColor(srgbRed: 24 / 255, green: 104 / 255, blue: 185 / 255, alpha: 1)
+    })
+}
+
+private enum FolderSymbols {
+    static let home = FileManager.default.homeDirectoryForCurrentUser.path
+    static let icons = [
+        "/": "internaldrive",
+        "/Users": "person.2",
+        "/Volumes": "externaldrive",
+        "/Applications": "square.grid.2x2",
+        home: "house.fill",
+        "\(home)/Applications": "square.grid.2x2",
+        "\(home)/Desktop": "macwindow",
+        "\(home)/Documents": "doc.text",
+        "\(home)/Downloads": "arrow.down.circle",
+        "\(home)/Music": "music.note",
+        "\(home)/Pictures": "photo",
+        "\(home)/Movies": "film",
+        "\(home)/Library": "books.vertical",
+        "\(home)/Public": "person.2.fill"
+    ]
 }
 
 struct ExplorerView: View {
@@ -185,7 +217,6 @@ struct ExplorerView: View {
             }, sizeActions: detailsSizeMenuItems) { entry in
                 if session === self.session { activate(entry) }
             }
-            .alternatingRowBackgrounds(.disabled)
             .environment(\.defaultMinListRowHeight, detailsSize.iconSize + 10)
             .focused($focus, equals: .details(session.id))
             .opacity(showDetails ? 1 : 0)
@@ -222,6 +253,7 @@ struct ExplorerView: View {
                 .id(session.id)
             }
         }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
     private var visibleSidebarWidth: CGFloat {
@@ -268,7 +300,7 @@ struct ExplorerView: View {
 
     private var browserDetail: some View {
         let session = self.session
-        let emptyState = EmptyFolderView(session: session)
+        let emptyState = EmptyFolderView(session: session) { perform(.newFolder) }
         return VStack(spacing: 0) {
             navigationBar
             Divider()
@@ -281,7 +313,7 @@ struct ExplorerView: View {
                 Divider()
             }
             folderContents(for: session)
-                .overlay { emptyState }
+                .overlay { emptyState?.disabled(!available(.newFolder)) }
                 .overlay(alignment: .bottomTrailing) {
                     VStack(alignment: .trailing, spacing: 6) {
                         pathCopyToast
@@ -343,11 +375,12 @@ struct ExplorerView: View {
     }
 
     private func tabBar(windowWidth: CGFloat) -> some View {
-        GeometryReader { geometry in
+        let items = tabItems
+        return GeometryReader { geometry in
             let width = min(236, max(156, (156 + (windowWidth - 720) / 6).rounded()))
             let spacing: CGFloat = 4
             let stride = width + spacing
-            let contentWidth = CGFloat(tabs.sessions.count) * stride - spacing
+            let contentWidth = CGFloat(items.count) * stride - spacing
             let tabSpace = geometry.size.width - 30
             let overflowing = contentWidth > tabSpace
             let available = max(0, tabSpace - (overflowing ? 44 : 0))
@@ -357,8 +390,8 @@ struct ExplorerView: View {
                 ScrollViewReader { scroll in
                     ScrollView(.horizontal) {
                         HStack(spacing: spacing) {
-                            ForEach(tabs.sessions) { tab in
-                                tabButton(tab, width: width)
+                            ForEach(items, id: \.tab.id) { tab, label in
+                                tabButton(tab, title: label, width: width)
                                     .id(tab.id)
                             }
                         }
@@ -379,7 +412,7 @@ struct ExplorerView: View {
                 .titleBarRegion(.viewport)
                 if overflowing {
                     Spacer(minLength: 0)
-                    tabOverflowMenu
+                    tabOverflowMenu(items)
                         .frame(width: 36)
                         .titleBarRegion(.overflow)
                 }
@@ -395,23 +428,15 @@ struct ExplorerView: View {
         .accessibilityIdentifier("browser-tabs")
     }
 
-    private var tabOverflowMenu: some View {
-        let counts = Dictionary(grouping: tabs.sessions, by: tabTitle)
-        return Menu {
+    private func tabOverflowMenu(_ items: [(tab: BrowserSession, label: String)]) -> some View {
+        Menu {
             Picker("Tabs", selection: Binding(get: { session.id }, set: { id in
                 if let tab = tabs.sessions.first(where: { $0.id == id }) { selectTab(tab) }
             })) {
-                ForEach(Array(tabs.sessions.enumerated()), id: \.element.id) { index, tab in
-                    let title = tabTitle(tab)
-                    let parent = tab.directory?.deletingLastPathComponent().lastPathComponent
-                    let duplicates = counts[title] ?? []
-                    let sameParent = duplicates.filter { $0.directory?.deletingLastPathComponent().lastPathComponent == parent }
-                    let label = if duplicates.count == 1 { title }
-                        else if sameParent.count == 1, let parent, !parent.isEmpty { "\(title) — \(parent)" }
-                        else { "\(title) (Tab \(index + 1))" }
+                ForEach(items, id: \.tab.id) { tab, label in
                     Text(label)
                         .tag(tab.id)
-                        .help(tab.directory?.path ?? title)
+                        .help(tab.directory?.path ?? label)
                 }
             }
             .pickerStyle(.inline)
@@ -426,8 +451,21 @@ struct ExplorerView: View {
         .accessibilityIdentifier("tab-overflow")
     }
 
-    private func tabTitle(_ tab: BrowserSession) -> String {
-        tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
+    private var tabItems: [(tab: BrowserSession, label: String)] {
+        let titles = tabs.sessions.map { tab in
+            tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
+        }
+        let counts = Dictionary(grouping: titles, by: { $0 })
+        let labels = tabs.sessions.enumerated().map { index, tab in
+            let title = titles[index]
+            guard counts[title]?.count != 1, let url = tab.directory, url.path != "/" else { return title }
+            let parent = url.deletingLastPathComponent()
+            return "\(title) — \(parent.path == "/" ? "/" : parent.lastPathComponent)"
+        }
+        let duplicates = Dictionary(grouping: labels, by: { $0 })
+        return labels.enumerated().map { index, label in
+            (tabs.sessions[index], duplicates[label]?.count == 1 ? label : "\(label) (Tab \(index + 1))")
+        }
     }
 
     private func selectTab(_ tab: BrowserSession) {
@@ -436,9 +474,8 @@ struct ExplorerView: View {
         didSwitchTab(from: previous)
     }
 
-    private func tabButton(_ tab: BrowserSession, width: CGFloat) -> some View {
-        let title = tabTitle(tab)
-        return BrowserTabButton(id: tab.id, title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
+    private func tabButton(_ tab: BrowserSession, title: String, width: CGFloat) -> some View {
+        BrowserTabButton(id: tab.id, title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
             hover: hoveredTab, select: { selectTab(tab) }, close: { closeTab(tab) })
             .titleBarRegion(.tab(tab.id))
     }
@@ -449,12 +486,16 @@ struct ExplorerView: View {
                 chromeButton(.back)
                 chromeButton(.forward)
                 chromeButton(.parent)
+                chromeButton(.refresh)
             }
             .padding(.horizontal, 5)
             .frame(height: 30)
             .background {
                 if #available(macOS 26, *), !reduceTransparency {
                     Capsule().fill(.clear).glassEffect()
+                } else {
+                    RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                        .fill(.quaternary)
                 }
             }
             addressBar
@@ -474,7 +515,7 @@ struct ExplorerView: View {
                     Label("Search", systemImage: ExplorerAction.find.icon)
                 }
                 .controlSize(.regular)
-                .help(ExplorerAction.find.title)
+                .help(ExplorerAction.find.tooltip)
                 .accessibilityIdentifier(ExplorerAction.find.title)
                 .disabled(!available(.find))
                 if #available(macOS 26, *), !reduceTransparency {
@@ -500,6 +541,7 @@ struct ExplorerView: View {
             }
             .buttonStyle(.borderless)
             .tint(.primary)
+            .help(ExplorerAction.newFolder.tooltip)
             .modifier(HoverHighlight())
             .disabled(!available(.newFolder))
             Divider().frame(height: 14).padding(.horizontal, 4)
@@ -510,14 +552,14 @@ struct ExplorerView: View {
                 .frame(height: 14)
                 .padding(.horizontal, 3)
             chromeButton(.rename)
+            Divider().frame(height: 14).padding(.horizontal, 3)
             chromeButton(.trash)
-            chromeButton(.refresh)
             Spacer(minLength: 0)
             if session.search == nil, session.directory != nil {
                 ViewThatFits(in: .horizontal) {
                     Text(session.selection.isEmpty
                          ? (session.rows.count == 1 ? "1 item" : "\(session.rows.count.formatted()) items")
-                         : "\(session.selection.count.formatted()) selected")
+                         : "\(session.selection.count.formatted()) of \(session.rows.count.formatted()) selected")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize()
@@ -732,7 +774,7 @@ struct ExplorerView: View {
 
     private var sidebar: some View {
         List {
-            Section("Favorites") {
+            Section {
                 ForEach(sidebarFavorites.folders, id: \.self) { folder in
                     favoriteRow(folder)
                 }
@@ -742,9 +784,13 @@ struct ExplorerView: View {
                         sidebarButton(favoriteLocation(for: url))
                     }
                 }
+            } header: {
+                Text("Favorites").foregroundStyle(.secondary)
             }
-            Section("Locations") {
-                sidebarButton(Location(name: "Home", icon: "house", url: home))
+            Section {
+                sidebarButton(Location(name: "Home", icon: FolderSymbols.icons[home.path] ?? "house", url: home))
+            } header: {
+                Text("Locations").foregroundStyle(.secondary)
             }
         }
         .listStyle(.sidebar)
@@ -782,7 +828,7 @@ struct ExplorerView: View {
                 Image(systemName: location.icon)
                     .font(.system(size: 15, weight: .medium))
                     .symbolVariant(selected ? .fill : .none)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(selected ? BrowserChrome.selectedIcon : BrowserChrome.icon)
                     .frame(width: 18)
                 Text(location.name)
                     .fontWeight(selected ? .semibold : .regular)
@@ -983,20 +1029,7 @@ struct ExplorerView: View {
     }
 
     private func favoriteLocation(for folder: URL) -> Location {
-        let name = folder.lastPathComponent
-        let icon: String
-        if sidebarFavorites.finderStyleFolders.contains(folder) {
-            icon = switch name {
-            case "Applications": "square.grid.2x2"
-            case "Desktop": "macwindow"
-            case "Documents": "doc.text"
-            case "Downloads": "arrow.down.circle"
-            default: "folder"
-            }
-        } else {
-            icon = "folder"
-        }
-        return Location(name: name, icon: icon, url: folder)
+        Location(name: folder.lastPathComponent, icon: FolderSymbols.icons[folder.path] ?? "folder", url: folder)
     }
 
     private func chromeButton(_ action: ExplorerAction) -> some View {
@@ -1006,9 +1039,9 @@ struct ExplorerView: View {
                 .frame(width: 26, height: 24)
                 .contentShape(.rect)
         }
-        .buttonStyle(.borderless)
-        .modifier(HoverHighlight())
-        .help(action.title)
+        .buttonStyle(.plain)
+        .modifier(HoverHighlight(destructive: action == .trash))
+        .help(action.tooltip)
         .accessibilityLabel(action.title)
         .accessibilityIdentifier(action.title)
         .disabled(!available(action))
@@ -1376,13 +1409,15 @@ struct ExplorerView: View {
 
 private struct EmptyFolderView: View {
     let isSearch: Bool
+    let newFolder: () -> Void
 
-    init?(session: BrowserSession) {
+    init?(session: BrowserSession, newFolder: @escaping () -> Void) {
         guard session.directory != nil, session.error == nil, session.rows.isEmpty else { return nil }
         if let search = session.search {
             guard !search.query.isEmpty, !search.isSearching, search.skippedFolders.isEmpty else { return nil }
         }
         isSearch = session.search != nil
+        self.newFolder = newFolder
     }
 
     var body: some View {
@@ -1392,14 +1427,22 @@ private struct EmptyFolderView: View {
                 .foregroundStyle(Color.blue.gradient)
                 .accessibilityHidden(true)
                 .padding(.bottom, 8)
+                .allowsHitTesting(false)
             Text(isSearch ? "No matching files" : "This folder is empty")
                 .font(.title3.weight(.semibold))
                 .accessibilityIdentifier(isSearch ? "search-status" : "empty-folder")
-            Text(isSearch ? "Try a shorter name or press Esc to exit search." : "Press ⇧⌘N to create a folder here.")
-                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
+            if isSearch {
+                Text("Try a shorter name or press Esc to exit search.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button(ExplorerAction.newFolder.tooltip, action: newFolder)
+                    .buttonStyle(.link)
+                    .font(.body.weight(.medium))
+                    .accessibilityIdentifier("empty-new-folder")
+            }
         }
         .multilineTextAlignment(.center)
-        .allowsHitTesting(false)
     }
 }
 
@@ -1426,10 +1469,11 @@ private struct BrowserTabButton: View {
             Button(action: select) {
                 HStack(spacing: 6) {
                     Image(systemName: "folder.fill")
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(BrowserChrome.icon.opacity(isSelected ? 1 : 0.65))
                         .accessibilityHidden(true)
                     Text(title)
                         .fontWeight(isSelected ? .semibold : .regular)
+                        .truncationMode(.middle)
                         .foregroundStyle(isSelected || isHovered ? .primary : .secondary)
                         .lineLimit(1)
                 }
@@ -1479,6 +1523,7 @@ private struct BrowserTabButton: View {
             .accessibilityHidden(!showsClose)
             .accessibilityLabel("Close \(title) Tab")
             .accessibilityIdentifier("browser-tab-close")
+            .help(isSelected ? ExplorerAction.closeTab.tooltip : "Close Tab")
         }
     }
 }
@@ -1699,24 +1744,6 @@ private struct Breadcrumbs: View {
     let edit: () -> Void
     let open: (FileEntry) -> Void
 
-    private static let home = FileManager.default.homeDirectoryForCurrentUser.path
-    private static let icons = [
-        "/": "internaldrive",
-        "/Users": "person.2",
-        "/Volumes": "externaldrive",
-        "/Applications": "square.grid.2x2",
-        home: "house.fill",
-        "\(home)/Applications": "square.grid.2x2",
-        "\(home)/Desktop": "macwindow",
-        "\(home)/Documents": "doc.text",
-        "\(home)/Downloads": "arrow.down.circle",
-        "\(home)/Music": "music.note",
-        "\(home)/Pictures": "photo",
-        "\(home)/Movies": "film",
-        "\(home)/Library": "books.vertical",
-        "\(home)/Public": "person.2.fill"
-    ]
-
     private let iconWidth: CGFloat = 18
     private let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
     private let spacing: CGFloat = 4
@@ -1728,9 +1755,9 @@ private struct Breadcrumbs: View {
 
     var body: some View {
         let parents = directory.map(ancestorURLs) ?? []
-        let start = directory.flatMap { Self.icons[$0.path] } != nil
+        let start = directory.flatMap { FolderSymbols.icons[$0.path] } != nil
             ? parents.count
-            : parents.lastIndex { Self.icons[$0.path] != nil } ?? 0
+            : parents.lastIndex { FolderSymbols.icons[$0.path] != nil } ?? 0
         let ancestors = Array(parents.dropFirst(start))
         GeometryReader { geometry in
             let hiddenCount = hiddenAncestorCount(ancestors, width: geometry.size.width)
@@ -1742,12 +1769,12 @@ private struct Breadcrumbs: View {
                 }
                 ForEach(ancestors.dropFirst(hiddenCount), id: \.self) { ancestor in
                     pathButton(ancestor, current: false, parents: parents.prefix(start))
-                    contentsButton(ancestor)
+                    contentsButton(ancestor, parents: parents.prefix(start))
                 }
                 if let directory {
                     pathButton(directory, current: true, parents: parents.prefix(start))
                         .frame(width: min(currentLabelWidth, labelSpace) + 2 * segmentPadding)
-                    contentsButton(directory)
+                    contentsButton(directory, parents: parents.prefix(start))
                 }
                 Button(action: edit) {
                     Image(systemName: "pencil")
@@ -1758,7 +1785,7 @@ private struct Breadcrumbs: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .help("Edit Path")
+                .help(ExplorerAction.editPath.tooltip)
                 .accessibilityLabel("Edit Path")
                 .accessibilityIdentifier("edit-path")
             }
@@ -1770,7 +1797,7 @@ private struct Breadcrumbs: View {
     }
 
     private func pathButton(_ url: URL, current: Bool, parents: ArraySlice<URL>) -> some View {
-        let icon = Self.icons[url.path]
+        let icon = FolderSymbols.icons[url.path]
         return Button {
             if current { edit() } else { visit(url) }
         } label: {
@@ -1778,7 +1805,7 @@ private struct Breadcrumbs: View {
                 if let icon {
                     Image(systemName: icon)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(BrowserChrome.icon)
                         .frame(width: iconWidth)
                 } else {
                     Text(folderName(url))
@@ -1805,8 +1832,25 @@ private struct Breadcrumbs: View {
         }
     }
 
-    private func contentsButton(_ folder: URL) -> some View {
-        FolderContentsButton(session: session, folder: folder, name: folderName(folder), open: open)
+    private func contentsButton(_ folder: URL, parents: ArraySlice<URL>) -> some View {
+        FolderContentsButton(session: session, folder: folder, name: folderName(folder), open: open) { dismiss in
+            if FolderSymbols.icons[folder.path] != nil, !parents.isEmpty {
+                Menu("Parent Folders") {
+                    ForEach(parents.reversed(), id: \.self) { parent in
+                        Button {
+                            dismiss()
+                            visit(parent)
+                        } label: {
+                            Text(verbatim: folderName(parent))
+                        }
+                        .help(parent.path)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .padding(10)
+                Divider()
+            }
+        }
             .frame(width: chevronWidth)
     }
 
@@ -1828,7 +1872,7 @@ private struct Breadcrumbs: View {
     }
 
     private func folderName(_ url: URL) -> String {
-        if url.path == Self.home { return "Home" }
+        if url.path == FolderSymbols.home { return "Home" }
         return url.path == "/" ? "/" : url.lastPathComponent
     }
 
@@ -1846,7 +1890,7 @@ private struct Breadcrumbs: View {
 
     private var currentLabelWidth: CGFloat {
         guard let directory else { return 0 }
-        if Self.icons[directory.path] != nil { return iconWidth }
+        if FolderSymbols.icons[directory.path] != nil { return iconWidth }
         let currentFont = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
         return min(labelWidth(folderName(directory), font: currentFont) + 2, 150)
     }
@@ -1854,7 +1898,7 @@ private struct Breadcrumbs: View {
     private func hiddenAncestorCount(_ ancestors: [URL], width: CGFloat) -> Int {
         let availableWidth = width - reservedWidth - currentLabelWidth
         let widths = ancestors.map { url in
-            let width = Self.icons[url.path] == nil ? labelWidth(folderName(url), font: font) : iconWidth
+            let width = FolderSymbols.icons[url.path] == nil ? labelWidth(folderName(url), font: font) : iconWidth
             return width + 2 * segmentPadding + chevronWidth + 2 * spacing
         }
         if widths.reduce(0, +) <= availableWidth { return 0 }
@@ -1875,43 +1919,51 @@ private struct Breadcrumbs: View {
 
 private struct HoverHighlight: ViewModifier {
     var color: Color = .primary
+    var destructive = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     func body(content: Content) -> some View {
-        content
+        let highlighted = isEnabled && hovered
+        return content
             .contentShape(.rect)
-            .background(color.opacity(isEnabled && hovered ? 0.12 : 0), in: .rect(cornerRadius: 6))
+            .foregroundColor(destructive && highlighted ? .red : nil)
+            .background((destructive ? Color.red : color).opacity(highlighted ? 0.12 : 0), in: .rect(cornerRadius: 6))
             .onHover { hovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovered)
     }
 }
 
-private struct FolderContentsButton: View {
+private struct FolderContentsButton<Parents: View>: View {
     let session: BrowserSession
     let folder: URL
     let name: String
     let open: (FileEntry) -> Void
+    @ViewBuilder let parents: (@escaping () -> Void) -> Parents
     @State private var presented = false
 
     var body: some View {
         Button { presented.toggle() } label: {
             Image(systemName: presented ? "chevron.down" : "chevron.right")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(presented ? Color.blue : Color.secondary)
+                .foregroundStyle(presented ? BrowserChrome.icon : Color.secondary)
                 .frame(maxWidth: .infinity, minHeight: 24)
                 .modifier(HoverHighlight(color: .blue))
         }
         .buttonStyle(.plain)
-        .help("Show contents of \(name)")
+        .help(folder.path)
         .accessibilityLabel("Show contents of \(name)")
         .accessibilityIdentifier("breadcrumb-contents-\(folder.path)")
         .popover(isPresented: $presented, arrowEdge: .bottom) {
-            BreadcrumbItems(session: session, folder: folder) { entry in
-                presented = false
-                open(entry)
+            VStack(spacing: 0) {
+                parents { presented = false }
+                BreadcrumbItems(session: session, folder: folder) { entry in
+                    presented = false
+                    open(entry)
+                }
             }
+            .frame(width: 264)
         }
     }
 }
@@ -1942,7 +1994,7 @@ private struct BreadcrumbItems: View {
                                     if item.url == session.directory {
                                         Spacer()
                                         Image(systemName: "checkmark")
-                                            .foregroundStyle(.blue)
+                                            .foregroundStyle(BrowserChrome.icon)
                                             .accessibilityHidden(true)
                                     }
                                 }
@@ -1960,7 +2012,6 @@ private struct BreadcrumbItems: View {
                 .padding(6)
             }
         }
-        .frame(width: 264)
         .task {
             do {
                 let items = try await session.breadcrumbItems(in: folder)
