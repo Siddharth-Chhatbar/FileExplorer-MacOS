@@ -361,9 +361,9 @@ struct ExplorerView: View {
                 .titleBarRegion(.sidebar)
 
                 tabBar(windowWidth: geometry.size.width)
-                    .padding(.leading, max(8, visibleSidebarWidth - windowControlsWidth - sidebarButtonWidth))
+                    .padding(.leading, 8)
             }
-            .padding(.leading, windowControlsWidth)
+            .padding(.leading, max(windowControlsWidth, visibleSidebarWidth - sidebarButtonWidth - 8))
         }
         .frame(height: BrowserChrome.tabHeight)
         .padding(.top, BrowserChrome.windowInset)
