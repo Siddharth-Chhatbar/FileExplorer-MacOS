@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 enum BrowserChrome {
+    static let windowInset: CGFloat = 5.6
+    static let tabHeight: CGFloat = 34
     static let cornerRadius: CGFloat = 8
     static let pane = Color(nsColor: .controlBackgroundColor)
 }
@@ -62,7 +64,7 @@ struct ExplorerView: View {
     @State private var quickLook = QuickLookPreview()
     @State private var previewedSelection: URL?
     @State private var windowReference = WindowReference()
-    @State private var hoveredTabID: BrowserSession.ID?
+    @State private var hoveredTab: TabHover?
     @State private var usesCompactSidebar = false
     @State private var detailsSize: DetailsSize
     @State private var windowAnimationSize: CGSize?
@@ -103,7 +105,6 @@ struct ExplorerView: View {
             titleBar
             browserSplit
         }
-        .background(Color.blue.opacity(0.055), ignoresSafeAreaEdges: .all)
         .background(.regularMaterial)
         .frame(width: windowAnimationSize?.width, height: windowAnimationSize?.height)
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
@@ -252,9 +253,12 @@ struct ExplorerView: View {
             browserDetail
                 .frame(minWidth: 360, maxWidth: .infinity)
                 .background(BrowserChrome.pane)
-                .clipShape(.rect(cornerRadius: 16))
-                .padding(.leading, sidebarIsVisible ? 0 : 10)
-                .padding([.bottom, .trailing], 10)
+                .clipShape(UnevenRoundedRectangle(
+                    topLeadingRadius: sidebarIsVisible && tabs.sessions.first === session ? 0 : 16,
+                    bottomLeadingRadius: 16, bottomTrailingRadius: 16, topTrailingRadius: 16
+                ))
+                .padding(.leading, sidebarIsVisible ? 0 : BrowserChrome.windowInset)
+                .padding([.bottom, .trailing], BrowserChrome.windowInset)
         }
     }
 
@@ -311,11 +315,12 @@ struct ExplorerView: View {
                 .titleBarRegion(.sidebar)
 
                 tabBar(windowWidth: geometry.size.width)
-                    .padding(.leading, max(0, visibleSidebarWidth + 8 - windowControlsWidth - sidebarButtonWidth))
+                    .padding(.leading, max(8, visibleSidebarWidth - windowControlsWidth - sidebarButtonWidth))
             }
             .padding(.leading, windowControlsWidth)
         }
-        .frame(height: 44)
+        .frame(height: BrowserChrome.tabHeight)
+        .padding(.top, BrowserChrome.windowInset)
         .background {
             Rectangle()
                 .fill(.clear)
@@ -326,8 +331,8 @@ struct ExplorerView: View {
             GeometryReader { geometry in
                 TitleBarMouseEvents(regions: anchors.mapValues { geometry[$0] }) { id in
                     if let tab = tabs.sessions.first(where: { $0.id == id }) { closeTab(tab) }
-                } hover: { id in
-                    if hoveredTabID != id { hoveredTabID = id }
+                } hover: { target in
+                    if hoveredTab != target { hoveredTab = target }
                 } animationSizeChanged: { size in
                     windowAnimationSize = size
                 }
@@ -358,7 +363,6 @@ struct ExplorerView: View {
                             }
                         }
                         .scrollTargetLayout()
-                        .padding(.top, 10)
                     }
                     .scrollIndicators(.never)
                     .scrollTargetBehavior(.viewAligned)
@@ -380,13 +384,12 @@ struct ExplorerView: View {
                         .titleBarRegion(.overflow)
                 }
                 chromeButton(.newTab)
-                    .padding(.top, 10)
                     .titleBarRegion(.newTab)
                 if !overflowing { Spacer(minLength: 0) }
             }
             .frame(height: geometry.size.height)
         }
-        .padding(.horizontal, 8)
+        .padding(.trailing, BrowserChrome.windowInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .accessibilityIdentifier("browser-tabs")
@@ -435,8 +438,8 @@ struct ExplorerView: View {
 
     private func tabButton(_ tab: BrowserSession, width: CGFloat) -> some View {
         let title = tabTitle(tab)
-        return BrowserTabButton(title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
-            isHovered: hoveredTabID == tab.id, select: { selectTab(tab) }, close: { closeTab(tab) })
+        return BrowserTabButton(id: tab.id, title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
+            hover: hoveredTab, select: { selectTab(tab) }, close: { closeTab(tab) })
             .titleBarRegion(.tab(tab.id))
     }
 
@@ -1274,7 +1277,7 @@ struct ExplorerView: View {
 
     private func closeTab(_ tab: BrowserSession) {
         guard commandWindow != nil else { return }
-        if hoveredTabID == tab.id { hoveredTabID = nil }
+        if hoveredTab?.id == tab.id { hoveredTab = nil }
         let previous = session
         if tabs.close(tab) {
             didSwitchTab(from: previous)
@@ -1400,16 +1403,24 @@ private struct EmptyFolderView: View {
     }
 }
 
+private struct TabHover: Equatable {
+    let id: BrowserSession.ID
+    let overClose: Bool
+}
+
 private struct BrowserTabButton: View {
+    let id: BrowserSession.ID
     let title: String
     let help: String
     let width: CGFloat
     let isSelected: Bool
-    let isHovered: Bool
+    let hover: TabHover?
     let select: () -> Void
     let close: () -> Void
 
     var body: some View {
+        let isHovered = hover?.id == id
+        let closeHovered = isHovered && hover?.overClose == true
         let showsClose = isSelected || isHovered
         ZStack(alignment: .trailing) {
             Button(action: select) {
@@ -1425,7 +1436,7 @@ private struct BrowserTabButton: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 12)
                 .padding(.trailing, 34)
-                .frame(width: width, height: 34)
+                .frame(width: width, height: BrowserChrome.tabHeight)
                 .background {
                     if isSelected {
                         UnevenRoundedRectangle(topLeadingRadius: 9, topTrailingRadius: 9)
@@ -1455,10 +1466,13 @@ private struct BrowserTabButton: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(closeHovered ? .primary : .secondary)
                     .frame(width: 20, height: 20)
-                    .modifier(HoverHighlight())
+                    .background(Color.primary.opacity(closeHovered ? 0.16 : 0), in: .rect(cornerRadius: 5))
+                    .contentShape(.rect)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
+            .titleBarRegion(.close(id))
             .padding(.trailing, 7)
             .opacity(showsClose ? 1 : 0)
             .allowsHitTesting(showsClose)
@@ -1471,7 +1485,7 @@ private struct BrowserTabButton: View {
 
 private struct TitleBarRegions: PreferenceKey {
     enum Region: Hashable {
-        case sidebar, viewport, overflow, newTab, tab(BrowserSession.ID)
+        case sidebar, viewport, overflow, newTab, tab(BrowserSession.ID), close(BrowserSession.ID)
     }
 
     static var defaultValue: [Region: Anchor<CGRect>] { [:] }
@@ -1492,7 +1506,7 @@ private extension View {
 private struct TitleBarMouseEvents: NSViewRepresentable {
     let regions: [TitleBarRegions.Region: CGRect]
     let close: (BrowserSession.ID) -> Void
-    let hover: (BrowserSession.ID?) -> Void
+    let hover: (TabHover?) -> Void
     let animationSizeChanged: (CGSize?) -> Void
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
@@ -1522,7 +1536,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
 
         var regions: [TitleBarRegions.Region: CGRect] = [:]
         var close: ((BrowserSession.ID) -> Void)?
-        var hover: ((BrowserSession.ID?) -> Void)?
+        var hover: ((TabHover?) -> Void)?
         var animationSizeChanged: ((CGSize?) -> Void)?
         private var monitor: Any?
         private var middleClickTab: BrowserSession.ID?
@@ -1594,12 +1608,12 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
                 restoreDrag = nil
                 return true
             case .otherMouseDown where event.buttonNumber == 2:
-                middleClickTab = tab(at: point)
+                middleClickTab = tab(at: point)?.id
                 return middleClickTab != nil
             case .otherMouseUp where event.buttonNumber == 2:
                 guard let target = middleClickTab else { return false }
                 middleClickTab = nil
-                if target == tab(at: point) { close?(target) }
+                if target == tab(at: point)?.id { close?(target) }
                 return true
             default:
                 return false
@@ -1613,6 +1627,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             guard window.isZoomable, !window.styleMask.contains(.fullScreen), bounds.contains(point),
                   !regions.contains(where: { region, frame in
                       if region == .viewport { return false }
+                      if case .close = region { return false }
                       if case .tab = region { return frame.intersection(regions[.viewport] ?? .null).contains(point) }
                       return frame.contains(point)
                   }),
@@ -1665,10 +1680,12 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             }
         }
 
-        private func tab(at point: CGPoint) -> BrowserSession.ID? {
+        private func tab(at point: CGPoint) -> TabHover? {
             guard bounds.contains(point), regions[.viewport]?.contains(point) == true else { return nil }
             for (region, frame) in regions where frame.contains(point) {
-                if case let .tab(id) = region { return id }
+                if case let .tab(id) = region {
+                    return TabHover(id: id, overClose: regions[.close(id)]?.contains(point) == true)
+                }
             }
             return nil
         }
