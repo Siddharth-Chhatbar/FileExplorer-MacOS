@@ -99,7 +99,6 @@ struct ExplorerView: View {
     @State private var hoveredTab: TabHover?
     @State private var usesCompactSidebar = false
     @State private var detailsSize: DetailsSize
-    @State private var windowAnimationSize: CGSize?
     @State private var pathCopyConfirmation: PathCopyConfirmation?
     @FocusState private var focus: Control?
 
@@ -138,13 +137,9 @@ struct ExplorerView: View {
             browserSplit
         }
         .background(.regularMaterial)
-        .frame(width: windowAnimationSize?.width, height: windowAnimationSize?.height)
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
-        .background {
-            if windowAnimationSize != nil { Rectangle().fill(.background) }
-        }
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .background(BrowserInputAliases(quickLook: quickLook, windowChanged: { windowReference.window = $0 }) { action, eventType in
@@ -365,8 +360,6 @@ struct ExplorerView: View {
                     if let tab = tabs.sessions.first(where: { $0.id == id }) { closeTab(tab) }
                 } hover: { target in
                     if hoveredTab != target { hoveredTab = target }
-                } animationSizeChanged: { size in
-                    windowAnimationSize = size
                 }
             }
             .allowsHitTesting(false)
@@ -1552,7 +1545,6 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
     let regions: [TitleBarRegions.Region: CGRect]
     let close: (BrowserSession.ID) -> Void
     let hover: (TabHover?) -> Void
-    let animationSizeChanged: (CGSize?) -> Void
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
@@ -1560,7 +1552,6 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
         view.regions = regions
         view.close = close
         view.hover = hover
-        view.animationSizeChanged = animationSizeChanged
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -1582,7 +1573,6 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
         var regions: [TitleBarRegions.Region: CGRect] = [:]
         var close: ((BrowserSession.ID) -> Void)?
         var hover: ((TabHover?) -> Void)?
-        var animationSizeChanged: ((CGSize?) -> Void)?
         private var monitor: Any?
         private var middleClickTab: BrowserSession.ID?
         private var trackingArea: NSTrackingArea?
@@ -1711,17 +1701,17 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             }
 
             isAnimatingFrame = true
-            animationSizeChanged?(window.contentView?.bounds.size)
-            Task { @MainActor [weak self, weak window] in
-                guard let self else { return }
-                defer {
-                    isAnimatingFrame = false
-                    animationSizeChanged?(nil)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                window.animator().setFrame(destination, display: true)
+            } completionHandler: { [weak self, weak window] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isAnimatingFrame = false
+                    guard let window, self.window === window else { return }
+                    self.maximizedWindow = restoring ? nil : MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
                 }
-                guard let window, self.window === window else { return }
-                window.setFrame(destination, display: false, animate: true)
-                maximizedWindow = restoring ? nil : MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
-                try? await Task.sleep(for: .milliseconds(20))
             }
         }
 
