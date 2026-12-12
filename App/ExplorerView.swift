@@ -20,6 +20,17 @@ enum BrowserChrome {
     })
 }
 
+private struct WindowFrost: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .behindWindow
+        view.material = .sidebar
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 private enum FolderSymbols {
     static let home = FileManager.default.homeDirectoryForCurrentUser.path
     static let icons = [
@@ -136,7 +147,15 @@ struct ExplorerView: View {
             titleBar
             browserSplit
         }
-        .background(.regularMaterial)
+        .background {
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+                    .overlay(Color.primary.opacity(0.06))
+            } else {
+                WindowFrost().allowsHitTesting(false)
+            }
+        }
+        .containerBackground(.clear, for: .window)
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
