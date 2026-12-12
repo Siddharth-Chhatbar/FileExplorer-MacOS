@@ -3,6 +3,65 @@ import XCTest
 
 @MainActor
 final class ExplorerUITests: XCTestCase {
+    func testEmptyFolderRestoresItsHintAfterSearchAndAcceptsNewFolderFromBackground() throws {
+        try withExplorer { app, root in
+            let empty = root.appending(path: "Empty")
+            try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+            submit(empty, in: app)
+            let hint = app.staticTexts["This folder is empty"]
+            XCTAssertTrue(hint.waitForExistence(timeout: 5))
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("missing")
+            XCTAssertTrue(app.staticTexts["No matching files"].waitForExistence(timeout: 5))
+            XCTAssertFalse(hint.exists)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(hint.waitForExistence(timeout: 5))
+
+            app.outlines["folder-contents"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
+            let item = try XCTUnwrap(app.menuItems.matching(identifier: "New Folder")
+                .allElementsBoundByIndex.first(where: { $0.isHittable }))
+            item.click()
+            let sheet = app.sheets.firstMatch
+            let field = sheet.textFields["Folder Name"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.click()
+            field.typeText("Drafts")
+            sheet.buttons["Create"].click()
+            XCTAssertTrue(row("Drafts", in: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(hint.exists)
+        }
+    }
+
+    func testBreadcrumbContentsListFilesAndNavigateToSiblingWithoutLosingHistory() throws {
+        try withExplorer { app, root in
+            let parent = root.appending(path: "Studio")
+            let first = parent.appending(path: "Design")
+            let second = parent.appending(path: "Research")
+            for folder in [first, second] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+            try Data().write(to: parent.appending(path: "Brief.txt"))
+            try Data().write(to: parent.appending(path: ".hidden"))
+            submit(first, in: app)
+            assertCommittedPath(first, in: app)
+            let contents = app.buttons["Show contents of Studio"]
+            contents.hover()
+            contents.click()
+            let file = app.buttons["Brief.txt"]
+            XCTAssertTrue(file.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons[".hidden"].exists)
+            XCTAssertLessThan(app.buttons["Research"].frame.minY, file.frame.minY)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(file.waitForNonExistence(timeout: 3))
+            assertCommittedPath(first, in: app)
+            contents.click()
+            app.buttons["Research"].click()
+            assertCommittedPath(second, in: app)
+            app.buttons["Back"].click()
+            assertCommittedPath(first, in: app)
+        }
+    }
+
     func testFinderStyleFavoritesCanBeAppliedAtFirstLaunchAndFromSettings() throws {
         try withExplorer { app, root in
             let applications = app.buttons["Applications"]
@@ -929,8 +988,12 @@ final class ExplorerUITests: XCTestCase {
 
             submit(leaf, in: app)
             assertCommittedPath(leaf, in: app)
-            assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
+            assertText("Leaf", in: app.buttons["breadcrumb-current-folder"])
             XCTAssertTrue(row("leaf.txt", in: app).exists)
+            app.buttons["breadcrumb-current-folder"].click()
+            assertPathDraft(leaf.path, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            assertCommittedPath(leaf, in: app)
             app.buttons["Go to Near"].click()
             assertCommittedPath(nearby, in: app)
             XCTAssertTrue(row("Middle", in: app).exists)
@@ -940,7 +1003,7 @@ final class ExplorerUITests: XCTestCase {
             assertCommittedPath(leaf, in: app)
             resize(window, to: 650)
             XCTAssertLessThanOrEqual(window.frame.width, 730)
-            assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
+            assertText("Leaf", in: app.buttons["breadcrumb-current-folder"])
             XCTAssertFalse(app.buttons["Go to Hidden Fixture"].exists)
             let tabs = app.descendants(matching: .any)["browser-tabs"].firstMatch
             let actions = app.descendants(matching: .any)["file-actions"].firstMatch
@@ -1059,6 +1122,9 @@ final class ExplorerUITests: XCTestCase {
             fileMenu.menuItems["New Folder"].click()
             nameFolder("From File Menu")
             XCTAssertTrue(row("From File Menu", in: app).waitForExistence(timeout: 5))
+            app.buttons["New Folder"].click()
+            nameFolder("From Toolbar")
+            XCTAssertTrue(row("From Toolbar", in: app).waitForExistence(timeout: 5))
 
             for icons in [false, true] {
                 let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
@@ -1219,6 +1285,9 @@ final class ExplorerUITests: XCTestCase {
             if !sidebar.exists { sidebarToggle.click() }
             XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
             if window.frame.width < 960 { resize(window, to: 960) }
+            let firstTab = strip.buttons.matching(identifier: "browser-tab").firstMatch
+            XCTAssertGreaterThanOrEqual(newTab.frame.minX, firstTab.frame.maxX)
+            XCTAssertLessThan(newTab.frame.minX - firstTab.frame.maxX, 16)
             newTab.click()
             submit(a, in: app)
             for _ in 0..<8 { app.typeKey("t", modifierFlags: .command) }
@@ -1247,7 +1316,7 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
             XCTAssertTrue(activeTab.isHittable)
             XCTAssertTrue(newTab.isHittable)
-            XCTAssertFalse(closeTab.exists)
+            XCTAssertTrue(closeTab.isHittable)
             let activeFrame = activeTab.frame
             activeTab.hover()
             XCTAssertTrue(closeTab.waitForExistence(timeout: 5))

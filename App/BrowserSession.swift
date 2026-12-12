@@ -874,6 +874,10 @@ final class BrowserSession: Identifiable {
         return request
     }
 
+    func breadcrumbItems(in folder: URL) async throws -> [FileEntry] {
+        try await Self.sortedRows(in: folder, by: EntrySort(), read: readDirectory)
+    }
+
     private nonisolated static func sortedRows(in url: URL, by sort: EntrySort, read: ReadDirectory) async throws -> [FileEntry] {
         let entries = try await read(url)
         try Task.checkCancellation()

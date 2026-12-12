@@ -91,13 +91,14 @@ struct DetailsTable: View {
                     .font(size.font)
                     .opacity(opacity(for: entry))
             }
-            .width(min: 140, ideal: 170)
+            .width(min: 140, ideal: 152)
             TableColumn("Type", sortUsing: EntrySort(column: .kind)) { entry in
                 Text(entry.kind)
+                    .help(entry.kind)
                     .font(size.font)
                     .opacity(opacity(for: entry))
             }
-            .width(min: 80, ideal: 120)
+            .width(min: 80, ideal: 144)
             TableColumn("Size", sortUsing: EntrySort(column: .size)) { entry in
                 Text(entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "")
                     .font(size.font)
