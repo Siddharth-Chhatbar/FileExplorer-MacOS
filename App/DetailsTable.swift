@@ -56,6 +56,8 @@ struct DetailsTable: View {
     var body: some View {
         ScrollViewReader { scroll in
             table
+                .id(session.search != nil)
+                .transition(.identity)
                 .onChange(of: session.renameDraft?.source) { _, source in
                     if isVisible, let source { scroll.scrollTo(source) }
                 }
