@@ -3,6 +3,67 @@ import XCTest
 
 @MainActor
 final class ExplorerUITests: XCTestCase {
+    func testEmptyFolderRestoresItsHintAfterSearchAndAcceptsNewFolderFromBackground() throws {
+        try withExplorer { app, root in
+            let empty = root.appending(path: "Empty")
+            try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+            submit(empty, in: app)
+            let hint = app.staticTexts["This folder is empty"]
+            XCTAssertTrue(hint.waitForExistence(timeout: 5))
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("missing")
+            XCTAssertTrue(app.staticTexts["No matching files"].waitForExistence(timeout: 5))
+            XCTAssertFalse(hint.exists)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(hint.waitForExistence(timeout: 5))
+
+            app.outlines["folder-contents"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
+            let item = try XCTUnwrap(app.menuItems.matching(identifier: "New Folder")
+                .allElementsBoundByIndex.first(where: { $0.isHittable }))
+            item.click()
+            let sheet = app.sheets.firstMatch
+            let field = sheet.textFields["Folder Name"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.click()
+            field.typeText("Drafts")
+            sheet.buttons["Create"].click()
+            XCTAssertTrue(row("Drafts", in: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(hint.exists)
+        }
+    }
+
+    func testBreadcrumbContentsListFilesAndNavigateToSiblingWithoutLosingHistory() throws {
+        try withExplorer { app, root in
+            let window = app.windows.firstMatch
+            if window.frame.width < 960 { resize(window, to: 960) }
+            let parent = root.appending(path: "Studio")
+            let first = parent.appending(path: "Design")
+            let second = parent.appending(path: "Research")
+            for folder in [first, second] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+            try Data().write(to: parent.appending(path: "Brief.txt"))
+            try Data().write(to: parent.appending(path: ".hidden"))
+            submit(first, in: app)
+            assertCommittedPath(first, in: app)
+            let contents = app.buttons["Show contents of Studio"]
+            contents.hover()
+            contents.click()
+            let file = app.buttons["Brief.txt"]
+            XCTAssertTrue(file.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons[".hidden"].exists)
+            XCTAssertLessThan(app.buttons["Research"].frame.minY, file.frame.minY)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(file.waitForNonExistence(timeout: 3))
+            assertCommittedPath(first, in: app)
+            contents.click()
+            app.buttons["Research"].click()
+            assertCommittedPath(second, in: app)
+            app.buttons["Back"].click()
+            assertCommittedPath(first, in: app)
+        }
+    }
+
     func testFinderStyleFavoritesCanBeAppliedAtFirstLaunchAndFromSettings() throws {
         try withExplorer { app, root in
             let applications = app.buttons["Applications"]
@@ -40,6 +101,26 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(applications.waitForExistence(timeout: 5))
             XCTAssertLessThan(applications.frame.minY, app.buttons["Desktop"].frame.minY)
+        }
+    }
+
+    func testDoubleClickingNameDividerFitsALongFilenameAndKeepsSelection() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "C")
+            let longName = String(repeating: "Wide", count: 30) + ".txt"
+            try Data().write(to: folder.appending(path: longName))
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            resize(app.windows.firstMatch, to: 760)
+            let header = app.buttons["Name"]
+            let width = header.frame.width
+            let first = detailRows(in: app).firstMatch
+            first.click()
+            let divider = header.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            divider.hover()
+            divider.doubleClick()
+            XCTAssertGreaterThan(header.frame.width, width)
+            XCTAssertTrue(first.isSelected)
         }
     }
 
@@ -720,9 +801,7 @@ final class ExplorerUITests: XCTestCase {
                 let pane = icons ? grid : app.outlines["folder-contents"]
                 let blank = pane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
                 let clipboard = NSPasteboard.general
-                let confirmation = app.staticTexts.matching(NSPredicate(
-                    format: "label == %@ OR label ENDSWITH %@", "Path copied", " paths copied"
-                )).firstMatch
+                let confirmation = app.descendants(matching: .any)["path-copy-confirmation"].firstMatch
                 blank.click()
                 let generation = clipboard.changeCount
                 app.typeKey("c", modifierFlags: [.command, .shift])
@@ -929,8 +1008,12 @@ final class ExplorerUITests: XCTestCase {
 
             submit(leaf, in: app)
             assertCommittedPath(leaf, in: app)
-            assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
+            assertText("Leaf", in: app.buttons["breadcrumb-current-folder"])
             XCTAssertTrue(row("leaf.txt", in: app).exists)
+            app.buttons["breadcrumb-current-folder"].click()
+            assertPathDraft(leaf.path, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            assertCommittedPath(leaf, in: app)
             app.buttons["Go to Near"].click()
             assertCommittedPath(nearby, in: app)
             XCTAssertTrue(row("Middle", in: app).exists)
@@ -940,7 +1023,7 @@ final class ExplorerUITests: XCTestCase {
             assertCommittedPath(leaf, in: app)
             resize(window, to: 650)
             XCTAssertLessThanOrEqual(window.frame.width, 730)
-            assertText("Leaf", in: app.staticTexts["breadcrumb-current-folder"])
+            assertText("Leaf", in: app.buttons["breadcrumb-current-folder"])
             XCTAssertFalse(app.buttons["Go to Hidden Fixture"].exists)
             let tabs = app.descendants(matching: .any)["browser-tabs"].firstMatch
             let actions = app.descendants(matching: .any)["file-actions"].firstMatch
@@ -1059,6 +1142,9 @@ final class ExplorerUITests: XCTestCase {
             fileMenu.menuItems["New Folder"].click()
             nameFolder("From File Menu")
             XCTAssertTrue(row("From File Menu", in: app).waitForExistence(timeout: 5))
+            app.buttons["New Folder"].click()
+            nameFolder("From Toolbar")
+            XCTAssertTrue(row("From Toolbar", in: app).waitForExistence(timeout: 5))
 
             for icons in [false, true] {
                 let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
@@ -1121,6 +1207,7 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("t", modifierFlags: .command)
             assertCommittedPath(b, in: app)
             XCTAssertEqual(tabs.count, 2)
+            XCTAssertEqual(tabs.allElementsBoundByIndex.map(\.label), ["B", "B"])
             XCTAssertFalse(app.buttons["Back"].isEnabled)
             submit(c, in: app)
             assertCommittedPath(c, in: app)
@@ -1181,15 +1268,22 @@ final class ExplorerUITests: XCTestCase {
             let original = window.frame
             let titlebar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0))
                 .withOffset(CGVector(dx: 0, dy: 22))
-            titlebar.doubleClick()
-            let filled = window.frame
-            XCTAssertGreaterThan(filled.width, original.width)
-            XCTAssertTrue(window.buttons["sidebar-toggle"].isHittable)
-            titlebar.doubleClick()
-            XCTAssertEqual(window.frame, original)
+            let desktopTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
+            let center = CGPoint(x: original.midX, y: desktopTop - original.midY)
+            let visible = try XCTUnwrap(NSScreen.screens.first { $0.frame.contains(center) }).visibleFrame
+            let filled = CGRect(x: visible.minX, y: desktopTop - visible.maxY, width: visible.width, height: visible.height)
+            func doubleClickAndWait(for frame: CGRect) {
+                titlebar.doubleClick()
+                let predicate = NSPredicate { _, _ in window.frame == frame }
+                let reachedFrame = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [reachedFrame], timeout: 3), .completed, "Expected \(frame), got \(window.frame)")
+            }
 
-            titlebar.doubleClick()
-            XCTAssertEqual(window.frame, filled)
+            XCTAssertGreaterThan(filled.width, original.width)
+            doubleClickAndWait(for: filled)
+            XCTAssertTrue(window.buttons["sidebar-toggle"].isHittable)
+            doubleClickAndWait(for: original)
+            doubleClickAndWait(for: filled)
             let delta = CGVector(dx: 76, dy: 128)
             titlebar.click(forDuration: 0.15, thenDragTo: titlebar.withOffset(delta))
             let restored = window.frame
@@ -1219,6 +1313,9 @@ final class ExplorerUITests: XCTestCase {
             if !sidebar.exists { sidebarToggle.click() }
             XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
             if window.frame.width < 960 { resize(window, to: 960) }
+            let firstTab = strip.buttons.matching(identifier: "browser-tab").firstMatch
+            XCTAssertGreaterThanOrEqual(newTab.frame.minX, firstTab.frame.maxX)
+            XCTAssertLessThan(newTab.frame.minX - firstTab.frame.maxX, 16)
             newTab.click()
             submit(a, in: app)
             for _ in 0..<8 { app.typeKey("t", modifierFlags: .command) }
@@ -1243,11 +1340,13 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(newTab.isHittable)
             XCTAssertTrue(strip.descendants(matching: .any)["tab-overflow"].firstMatch.isHittable)
 
+            let toggleFrame = sidebarToggle.frame
             sidebarToggle.click()
             XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(sidebarToggle.frame, toggleFrame)
             XCTAssertTrue(activeTab.isHittable)
             XCTAssertTrue(newTab.isHittable)
-            XCTAssertFalse(closeTab.exists)
+            XCTAssertTrue(closeTab.isHittable)
             let activeFrame = activeTab.frame
             activeTab.hover()
             XCTAssertTrue(closeTab.waitForExistence(timeout: 5))
@@ -1256,8 +1355,9 @@ final class ExplorerUITests: XCTestCase {
             closeTab.click()
             assertCommittedPath(a, in: app)
 
-            sidebarToggle.click()
+            app.typeKey("b", modifierFlags: .command)
             XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            XCTAssertEqual(sidebarToggle.frame, toggleFrame)
             newTab.click()
             submit(c, in: app)
             assertCommittedPath(c, in: app)

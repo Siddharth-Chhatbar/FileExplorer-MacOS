@@ -30,7 +30,7 @@ enum BrowserArrow {
 enum ExplorerAction: CaseIterable {
     case back, forward, parent, editPath, find, clearSearch, open, quickLook, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
     case increaseDetailsSize, decreaseDetailsSize
-    case addToFavorites
+    case addToFavorites, toggleSidebar
     case copyPath, copyCurrentFolderPath
     case refresh, newFolder, openInTerminal, openInCodeEditor
 
@@ -71,6 +71,7 @@ enum ExplorerAction: CaseIterable {
         case .closeTab: "Close Tab"
         case .increaseDetailsSize: "Increase Details Size"
         case .decreaseDetailsSize: "Decrease Details Size"
+        case .toggleSidebar: "Toggle Sidebar"
         case .addToFavorites: "Add to Favorites"
         }
     }
@@ -99,8 +100,29 @@ enum ExplorerAction: CaseIterable {
         case .closeTab: "xmark"
         case .increaseDetailsSize: "plus.magnifyingglass"
         case .decreaseDetailsSize: "minus.magnifyingglass"
+        case .toggleSidebar: "sidebar.left"
         case .addToFavorites: "star"
         }
+    }
+
+    var tooltip: String {
+        guard let shortcut else { return title }
+        let modifiers = shortcut.modifiers
+        let prefix = (modifiers.contains(.option) ? "⌥" : "")
+            + (modifiers.contains(.shift) ? "⇧" : "")
+            + (modifiers.contains(.command) ? "⌘" : "")
+        let key = switch shortcut.key {
+        case .leftArrow: "←"
+        case .rightArrow: "→"
+        case .upArrow: "↑"
+        case .escape: "Esc"
+        case .delete: "⌫"
+        case .return: "↩"
+        case .space: "Space"
+        case KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)): "F2"
+        default: String(shortcut.key.character).uppercased()
+        }
+        return "\(title) (\(prefix)\(key))"
     }
 
     var shortcut: KeyboardShortcut? {
@@ -127,6 +149,7 @@ enum ExplorerAction: CaseIterable {
         case .closeTab: KeyboardShortcut("w", modifiers: .command)
         case .increaseDetailsSize: KeyboardShortcut("+", modifiers: .command)
         case .decreaseDetailsSize: KeyboardShortcut("-", modifiers: .command)
+        case .toggleSidebar: KeyboardShortcut("b", modifiers: .command)
         case .addToFavorites: nil
         }
     }
@@ -326,6 +349,8 @@ struct ExplorerCommands: Commands {
             actionItems(ExplorerAction.clipboardActions)
         }
         CommandGroup(after: .toolbar) {
+            actionItems([.toggleSidebar])
+            Divider()
             actionItems(ExplorerAction.detailsSizeActions)
         }
     }
@@ -464,9 +489,23 @@ struct BrowserInputAliases: NSViewRepresentable {
         let view = MonitorView()
         view.windowChanged = windowChanged
         let coordinator = context.coordinator
-        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseUp]) { [weak view, weak coordinator, weak quickLook] event in
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseUp, .scrollWheel]) { [weak view, weak coordinator, weak quickLook] event in
             if quickLook?.handleKey(event) == true { return nil }
             guard let window = view?.window, event.window === window else { return event }
+            if event.type == .scrollWheel {
+                guard event.modifierFlags.contains(.shift), event.scrollingDeltaX == 0,
+                      event.scrollingDeltaY != 0, let content = window.contentView,
+                      let hit = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
+                      let scroll = hit.enclosingScrollView, let document = scroll.documentView,
+                      document.frame.width > scroll.contentSize.width else { return event }
+                let clip = scroll.contentView
+                var bounds = clip.bounds
+                let scale = event.hasPreciseScrollingDeltas ? 1 : scroll.horizontalLineScroll
+                bounds.origin.x -= event.scrollingDeltaY * scale
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(clip)
+                return nil
+            }
             if event.type == .otherMouseUp {
                 guard let button = SideButton(rawValue: event.buttonNumber) else { return event }
                 let action: ExplorerAction = button == .back ? .back : .forward

@@ -42,6 +42,13 @@ struct DetailsSizeMenuItems: View {
 }
 
 struct DetailsTable: View {
+    nonisolated static let compactColumnThreshold: CGFloat = 560
+    static let hoverColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? .systemBlue.withAlphaComponent(0.20)
+            : .systemBlue.withAlphaComponent(0.10)
+    }
+
     @Bindable var session: BrowserSession
     let size: DetailsSize
     let pendingCut: Set<URL>
@@ -56,6 +63,8 @@ struct DetailsTable: View {
     var body: some View {
         ScrollViewReader { scroll in
             table
+                .id(session.search != nil)
+                .transition(.identity)
                 .onChange(of: session.renameDraft?.source) { _, source in
                     if isVisible, let source { scroll.scrollTo(source) }
                 }
@@ -63,7 +72,7 @@ struct DetailsTable: View {
                     if isVisible, let url, session.selection.contains(url) { scroll.scrollTo(url) }
                 }
         }
-        .onGeometryChange(for: Bool.self, of: { $0.size.width < 560 }) { usesCompactColumns = $0 }
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < Self.compactColumnThreshold }) { usesCompactColumns = $0 }
     }
 
     private var table: some View {
@@ -75,37 +84,40 @@ struct DetailsTable: View {
             if session.search != nil {
                 TableColumn("Containing Folder") { entry in
                     let folder = entry.containingFolder
-                    Text(containingFolderLabel(folder))
+                    Text(Self.containingFolderLabel(folder, root: session.directory))
                         .font(size.font)
                         .truncationMode(.head)
                         .help(folder.path)
-                        .opacity(opacity(for: entry))
+                        .opacity(metadataOpacity(for: entry))
                         .accessibilityLabel(folder.path)
                         .accessibilityIdentifier("search-containing-folder")
                 }
                 .width(min: 128, ideal: 180)
             }
             TableColumn("Date Modified", sortUsing: EntrySort(column: .modified)) { entry in
-                let style = Date.FormatStyle(date: usesCompactColumns ? .numeric : .abbreviated, time: .shortened)
-                Text(entry.modified?.formatted(style) ?? "")
+                Text(Self.modifiedLabel(entry, compact: usesCompactColumns))
                     .font(size.font)
-                    .opacity(opacity(for: entry))
+                    .opacity(metadataOpacity(for: entry))
             }
-            .width(min: 140, ideal: 170)
+            .width(min: 140, ideal: 152)
             TableColumn("Type", sortUsing: EntrySort(column: .kind)) { entry in
                 Text(entry.kind)
+                    .help(entry.kind)
                     .font(size.font)
-                    .opacity(opacity(for: entry))
+                    .opacity(metadataOpacity(for: entry))
             }
-            .width(min: 80, ideal: 120)
+            .width(min: 80, ideal: 144)
             TableColumn("Size", sortUsing: EntrySort(column: .size)) { entry in
-                Text(entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "")
+                Text(Self.sizeLabel(entry))
                     .font(size.font)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .opacity(opacity(for: entry))
+                    .opacity(metadataOpacity(for: entry))
             }
             .width(min: 64, ideal: 84)
         }
+        .tableStyle(.inset)
+        .alternatingRowBackgrounds(.disabled)
+        .scrollContentBackground(.hidden)
         .accessibilityLabel("Folder contents")
         .accessibilityIdentifier("folder-contents")
         .contextMenu(forSelectionType: URL.self) { urls in
@@ -129,7 +141,7 @@ struct DetailsTable: View {
         default: return nil
         }
         let point = event.locationInWindow
-        var hit = content.hitTest(content.convert(point, from: nil))
+        var hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
         while let view = hit {
             if let table = view as? NSTableView {
                 let index = table.row(at: table.convert(point, from: nil))
@@ -157,6 +169,7 @@ struct DetailsTable: View {
                 Text(entry.name)
                     .font(size.font)
                     .truncationMode(.tail)
+                    .help(entry.name)
             } icon: {
                 FileEntryIcon(entry: entry, size: size.iconSize)
             }
@@ -166,16 +179,51 @@ struct DetailsTable: View {
         }
     }
 
+    private func metadataOpacity(for entry: FileEntry) -> Double {
+        session.selection.contains(entry.url) ? opacity(for: entry) : min(0.72, opacity(for: entry))
+    }
+
     private func opacity(for entry: FileEntry) -> Double {
         pendingCut.contains(entry.url) ? 0.5 : 1
     }
 
-    private func containingFolderLabel(_ folder: URL) -> String {
-        guard let root = session.directory else { return folder.path }
+    private static func modifiedLabel(_ entry: FileEntry, compact: Bool) -> String {
+        let style = Date.FormatStyle(date: compact ? .numeric : .abbreviated, time: .shortened)
+        return entry.modified?.formatted(style) ?? ""
+    }
+
+    private static func sizeLabel(_ entry: FileEntry) -> String {
+        entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? ""
+    }
+
+    private static func containingFolderLabel(_ folder: URL, root: URL?) -> String {
+        guard let root else { return folder.path }
         let rootComponents = root.pathComponents
         let folderComponents = folder.pathComponents
         guard folderComponents.starts(with: rootComponents) else { return folder.path }
         return ([root.lastPathComponent] + folderComponents.dropFirst(rootComponents.count)).joined(separator: " › ")
+    }
+
+    static func fitColumn(_ index: Int, in table: NSTableView, session: BrowserSession, size: DetailsSize, compact: Bool) {
+        let column = table.tableColumns[index]
+        let label: (FileEntry) -> String
+        switch index {
+        case 0: label = { $0.name }
+        case 1 where session.search != nil:
+            let root = session.directory
+            label = { containingFolderLabel($0.containingFolder, root: root) }
+        case table.numberOfColumns - 3: label = { modifiedLabel($0, compact: compact) }
+        case table.numberOfColumns - 2: label = { $0.kind }
+        case table.numberOfColumns - 1: label = { sizeLabel($0) }
+        default: return
+        }
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size.fontSize ?? NSFont.systemFontSize)]
+        let textWidth = session.rows.reduce(CGFloat.zero) { width, entry in
+            max(width, (label(entry) as NSString).size(withAttributes: attributes).width)
+        }
+        let iconWidth = index == 0 ? size.iconSize + 6 : 0
+        let width = ceil(textWidth + iconWidth + 16)
+        column.width = min(column.maxWidth, max(column.minWidth, width))
     }
 
     private var sortOrder: Binding<[EntrySort]> {
@@ -223,14 +271,17 @@ struct FileEntryIcon: View {
         let previewKey = "\(fileKey)\0\(size)\0\(scale)"
         let key = showsPreview ? previewKey : fileKey
         let fallback = entry.isFolder ? Self.folderIcon : Self.fileIcon
-        Image(nsImage: rendered?.key == key ? rendered?.image ?? fallback : fallback)
+        let current = rendered?.key == key ? rendered?.image : nil
+        let cachedPreview = showsPreview ? Self.previews.object(forKey: previewKey as NSString) : nil
+        let image = current ?? cachedPreview ?? Self.icons.object(forKey: fileKey as NSString) ?? fallback
+        Image(nsImage: image)
             .resizable()
             .interpolation(.high)
             .scaledToFit()
             .frame(width: size, height: size)
             .task(id: key) {
                 guard !Task.isCancelled else { return }
-                if showsPreview, let cached = Self.previews.object(forKey: previewKey as NSString) {
+                if let cached = cachedPreview {
                     rendered = RenderedIcon(key: key, image: cached)
                     return
                 }

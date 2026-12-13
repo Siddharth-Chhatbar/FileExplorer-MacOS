@@ -307,9 +307,17 @@ final class BrowserSession: Identifiable {
         return directory.deletingLastPathComponent()
     }
 
+    @ObservationIgnored private var lastSelectedIndex: Int?
+
     var selectedEntry: FileEntry? {
+        let selection = selection
         guard selection.count == 1, let selected = selection.first else { return nil }
-        return rows.first { $0.url == selected }
+        let rows = rows
+        if let index = lastSelectedIndex, rows.indices.contains(index), rows[index].url == selected {
+            return rows[index]
+        }
+        lastSelectedIndex = rows.firstIndex { $0.url == selected }
+        return lastSelectedIndex.map { rows[$0] }
     }
 
     var selectedURLs: [URL] {
@@ -872,6 +880,10 @@ final class BrowserSession: Identifiable {
         }
         refresh = request
         return request
+    }
+
+    func breadcrumbItems(in folder: URL) async throws -> [FileEntry] {
+        try await Self.sortedRows(in: folder, by: EntrySort(), read: readDirectory)
     }
 
     private nonisolated static func sortedRows(in url: URL, by sort: EntrySort, read: ReadDirectory) async throws -> [FileEntry] {

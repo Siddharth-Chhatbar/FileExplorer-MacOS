@@ -2,7 +2,53 @@ import AppKit
 import SwiftUI
 
 enum BrowserChrome {
+    static let windowInset: CGFloat = 5.6
+    static let tabHeight: CGFloat = 34
     static let cornerRadius: CGFloat = 8
+    static let pane = Color(nsColor: .controlBackgroundColor)
+    static let icon = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+            return NSColor(srgbRed: 112 / 255, green: 181 / 255, blue: 237 / 255, alpha: 1)
+        }
+        return NSColor(srgbRed: 48 / 255, green: 112 / 255, blue: 172 / 255, alpha: 1)
+    })
+    static let selectedIcon = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+            return NSColor(srgbRed: 80 / 255, green: 168 / 255, blue: 245 / 255, alpha: 1)
+        }
+        return NSColor(srgbRed: 24 / 255, green: 104 / 255, blue: 185 / 255, alpha: 1)
+    })
+}
+
+private struct WindowFrost: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .behindWindow
+        view.material = .sidebar
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+private enum FolderSymbols {
+    static let home = FileManager.default.homeDirectoryForCurrentUser.path
+    static let icons = [
+        "/": "internaldrive",
+        "/Users": "person.2",
+        "/Volumes": "externaldrive",
+        "/Applications": "square.grid.2x2",
+        home: "house.fill",
+        "\(home)/Applications": "square.grid.2x2",
+        "\(home)/Desktop": "macwindow",
+        "\(home)/Documents": "doc.text",
+        "\(home)/Downloads": "arrow.down.circle",
+        "\(home)/Music": "music.note",
+        "\(home)/Pictures": "photo",
+        "\(home)/Movies": "film",
+        "\(home)/Library": "books.vertical",
+        "\(home)/Public": "person.2.fill"
+    ]
 }
 
 struct ExplorerView: View {
@@ -47,7 +93,11 @@ struct ExplorerView: View {
     let closeWindow: () -> Void
     private let preferences: UserDefaults
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarIsVisible = true
+    @State private var sidebarWidth: CGFloat = 196
+    @GestureState private var sidebarDrag: CGFloat = 0
     @State private var tabs: BrowserTabs
     @State private var tabActivation = UUID()
     @State private var pathDraft: String?
@@ -58,10 +108,9 @@ struct ExplorerView: View {
     @State private var quickLook = QuickLookPreview()
     @State private var previewedSelection: URL?
     @State private var windowReference = WindowReference()
-    @State private var hoveredTabID: BrowserSession.ID?
+    @State private var hoveredTab: TabHover?
     @State private var usesCompactSidebar = false
     @State private var detailsSize: DetailsSize
-    @State private var windowAnimationSize: CGSize?
     @State private var pathCopyConfirmation: PathCopyConfirmation?
     @FocusState private var focus: Control?
 
@@ -70,6 +119,7 @@ struct ExplorerView: View {
     private let environment = ProcessInfo.processInfo.environment
 
     private var session: BrowserSession { tabs.active }
+    private var chromeAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.16) }
     private var searchFocus: Control { .search(session.id) }
     private var detailsFocus: Control { .details(session.id) }
     private var browserIsFocused: Bool { session.visibleLayout == .details ? focus == detailsFocus : gridIsFocused }
@@ -97,16 +147,20 @@ struct ExplorerView: View {
         let session = self.session
         VStack(spacing: 0) {
             titleBar
-            Divider()
             browserSplit
         }
-        .frame(width: windowAnimationSize?.width, height: windowAnimationSize?.height)
+        .background {
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+                    .overlay(Color.primary.opacity(0.06))
+            } else {
+                WindowFrost().allowsHitTesting(false)
+            }
+        }
+        .containerBackground(.clear, for: .window)
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
-        .background {
-            if windowAnimationSize != nil { Rectangle().fill(.background) }
-        }
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
         .background(BrowserInputAliases(quickLook: quickLook, windowChanged: { windowReference.window = $0 }) { action, eventType in
@@ -179,13 +233,14 @@ struct ExplorerView: View {
             }, sizeActions: detailsSizeMenuItems) { entry in
                 if session === self.session { activate(entry) }
             }
+            .environment(\.defaultMinListRowHeight, detailsSize.iconSize + 10)
             .focused($focus, equals: .details(session.id))
             .opacity(showDetails ? 1 : 0)
             .disabled(!showDetails)
             .allowsHitTesting(showDetails)
             .accessibilityHidden(!showDetails)
             .overlay {
-                if showDetails { FilePaneDrag(session: session, takeFocus: focusBrowser) }
+                if showDetails { FilePaneDrag(session: session, detailsSize: detailsSize, takeFocus: focusBrowser) }
             }
 
             if case let .icons(size) = layout {
@@ -212,33 +267,72 @@ struct ExplorerView: View {
                     }
                 )
                 .id(session.id)
+                .transition(.opacity)
             }
         }
+        .animation(chromeAnimation, value: showDetails)
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private var visibleSidebarWidth: CGFloat {
+        sidebarIsVisible ? limitedSidebarWidth(limitedSidebarWidth(sidebarWidth) + sidebarDrag) : 0
     }
 
     private var browserSplit: some View {
-        HSplitView {
+        let width = limitedSidebarWidth(sidebarWidth)
+        return HStack(spacing: 0) {
             if sidebarIsVisible {
-                sidebar.frame(minWidth: 136, idealWidth: 164, maxWidth: usesCompactSidebar ? 176 : 232)
+                sidebar
+                    .frame(width: visibleSidebarWidth)
+                    .transition(.move(edge: .leading))
+                    .overlay(alignment: .trailing) {
+                        Color.clear
+                            .frame(width: 10)
+                            .contentShape(.rect)
+                            .pointerStyle(.columnResize)
+                            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                                .updating($sidebarDrag) { value, offset, _ in offset = value.translation.width }
+                                .onEnded { sidebarWidth = limitedSidebarWidth(width + $0.translation.width) })
+                            .accessibilityElement()
+                            .accessibilityLabel("Sidebar width")
+                            .accessibilityValue("\(Int(width)) points")
+                            .accessibilityAdjustableAction { direction in
+                                sidebarWidth = limitedSidebarWidth(width + (direction == .increment ? 8 : -8))
+                            }
+                    }
             }
-            browserDetail.frame(minWidth: 360, maxWidth: .infinity)
+            browserDetail
+                .frame(minWidth: 360, maxWidth: .infinity)
+                .background(BrowserChrome.pane)
+                .clipShape(UnevenRoundedRectangle(
+                    topLeadingRadius: sidebarIsVisible && tabs.sessions.first === session ? 0 : 16,
+                    bottomLeadingRadius: 16, bottomTrailingRadius: 16, topTrailingRadius: 16
+                ))
+                .padding(.leading, sidebarIsVisible ? 0 : BrowserChrome.windowInset)
+                .padding([.bottom, .trailing], BrowserChrome.windowInset)
         }
+    }
+
+    private func limitedSidebarWidth(_ width: CGFloat) -> CGFloat {
+        min(max(width, 136), usesCompactSidebar ? 176 : 232)
     }
 
     private var browserDetail: some View {
         let session = self.session
+        let emptyState = EmptyFolderView(session: session) { perform(.newFolder) }
         return VStack(spacing: 0) {
-            browserControls
+            navigationBar
             Divider()
             if let error = session.error {
                 pathError(error)
                 Divider()
             }
-            if let search = session.search, !search.query.isEmpty {
+            if let search = session.search, !search.query.isEmpty, emptyState == nil {
                 searchFeedback(search)
                 Divider()
             }
             folderContents(for: session)
+                .overlay { emptyState?.disabled(!available(.newFolder)) }
                 .overlay(alignment: .bottomTrailing) {
                     VStack(alignment: .trailing, spacing: 6) {
                         pathCopyToast
@@ -246,45 +340,52 @@ struct ExplorerView: View {
                     }
                     .padding(10)
                 }
+            Divider()
+            fileActionBar
         }
         .background(BrowserSheetPresenter(prompt: prompt(for: session)))
     }
 
     private var titleBar: some View {
         let toggleLabel = sidebarIsVisible ? "Hide Sidebar" : "Show Sidebar"
+        let windowControlsWidth: CGFloat = 84
+        let windowControlsCenterY: CGFloat = 16
+        let sidebarButtonWidth: CGFloat = 32
         return GeometryReader { geometry in
             HStack(spacing: 0) {
                 Button {
-                    sidebarIsVisible.toggle()
+                    perform(.toggleSidebar)
                 } label: {
                     Label(toggleLabel, systemImage: "sidebar.left")
                         .labelStyle(.iconOnly)
-                        .frame(width: 32, height: 26)
+                        .frame(width: sidebarButtonWidth, height: 26)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
-                .help(toggleLabel)
+                .help("\(toggleLabel) (⌘B)")
                 .accessibilityIdentifier("sidebar-toggle")
                 .titleBarRegion(.sidebar)
+                .offset(y: windowControlsCenterY - BrowserChrome.windowInset - BrowserChrome.tabHeight / 2)
 
                 tabBar(windowWidth: geometry.size.width)
+                    .padding(.leading, max(8, visibleSidebarWidth - windowControlsWidth - sidebarButtonWidth))
             }
-            .padding(.leading, 84)
+            .padding(.leading, windowControlsWidth)
         }
-        .frame(height: 44)
+        .frame(height: BrowserChrome.tabHeight)
+        .padding(.top, BrowserChrome.windowInset)
         .background {
             Rectangle()
-                .fill(.bar)
+                .fill(.clear)
+                .contentShape(.rect)
                 .gesture(WindowDragGesture())
         }
         .overlayPreferenceValue(TitleBarRegions.self) { anchors in
             GeometryReader { geometry in
                 TitleBarMouseEvents(regions: anchors.mapValues { geometry[$0] }) { id in
                     if let tab = tabs.sessions.first(where: { $0.id == id }) { closeTab(tab) }
-                } hover: { id in
-                    if hoveredTabID != id { hoveredTabID = id }
-                } animationSizeChanged: { size in
-                    windowAnimationSize = size
+                } hover: { target in
+                    if hoveredTab != target { hoveredTab = target }
                 }
             }
             .allowsHitTesting(false)
@@ -292,86 +393,76 @@ struct ExplorerView: View {
         }
     }
 
-    private var browserControls: some View {
-        VStack(spacing: 0) {
-            navigationBar
-            Divider()
-            fileActionBar
-        }
-        .background(.bar, ignoresSafeAreaEdges: [])
-    }
-
     private func tabBar(windowWidth: CGFloat) -> some View {
-        HStack(spacing: 4) {
-            GeometryReader { geometry in
-                let width = min(164, max(100, (100 + (windowWidth - 720) * 2 / 15).rounded()))
-                let spacing: CGFloat = 4
-                let stride = width + spacing
-                let contentWidth = CGFloat(tabs.sessions.count) * stride - spacing
-                let overflowing = contentWidth > geometry.size.width
-                let available = max(0, geometry.size.width - (overflowing ? 44 : 0))
-                let visibleCount = max(1, Int((available + spacing) / stride))
-                let viewport = min(contentWidth, available, CGFloat(visibleCount) * stride - spacing)
-                HStack(spacing: 4) {
-                    ScrollViewReader { scroll in
-                        ScrollView(.horizontal) {
-                            HStack(spacing: spacing) {
-                                ForEach(tabs.sessions) { tab in
-                                    tabButton(tab, width: width)
-                                        .id(tab.id)
-                                }
+        let items = tabItems
+        return GeometryReader { geometry in
+            let width = min(236, max(156, (156 + (windowWidth - 720) / 6).rounded()))
+            let spacing: CGFloat = 4
+            let stride = width + spacing
+            let contentWidth = CGFloat(items.count) * stride - spacing
+            let tabSpace = geometry.size.width - 30
+            let overflowing = contentWidth > tabSpace
+            let available = max(0, tabSpace - (overflowing ? 44 : 0))
+            let visibleCount = max(1, Int((available + spacing) / stride))
+            let viewport = min(contentWidth, available, CGFloat(visibleCount) * stride - spacing)
+            HStack(spacing: 4) {
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: spacing) {
+                            ForEach(items, id: \.tab.id) { tab, label in
+                                tabButton(tab, title: label, width: width)
+                                    .id(tab.id)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
                             }
-                            .scrollTargetLayout()
-                            .padding(.vertical, 4)
                         }
-                        .scrollIndicators(.never)
-                        .scrollTargetBehavior(.viewAligned)
-                        .defaultScrollAnchor(.trailing, for: .sizeChanges)
-                        .task(id: viewport) {
-                            guard overflowing else { return }
-                            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                            scroll.scrollTo(session.id, anchor: .trailing)
-                        }
-                        .onChange(of: tabs.sessions.count) { scroll.scrollTo(session.id, anchor: .trailing) }
-                        .onChange(of: session.id) { _, id in scroll.scrollTo(id, anchor: .trailing) }
+                        .scrollTargetLayout()
                     }
-                    .frame(width: viewport)
-                    .titleBarRegion(.viewport)
-                    Spacer(minLength: 0)
-                    if overflowing {
-                        tabOverflowMenu
-                            .frame(width: 36)
-                            .titleBarRegion(.overflow)
+                    .scrollIndicators(.never)
+                    .scrollTargetBehavior(.viewAligned)
+                    .defaultScrollAnchor(.trailing, for: .sizeChanges)
+                    .task(id: viewport) {
+                        guard overflowing else { return }
+                        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                        scroll.scrollTo(session.id, anchor: .trailing)
                     }
+                    .onChange(of: tabs.sessions.count) { scroll.scrollTo(session.id, anchor: .trailing) }
+                    .onChange(of: session.id) { _, id in scroll.scrollTo(id, anchor: .trailing) }
                 }
-                .frame(height: geometry.size.height)
+                .frame(width: viewport)
+                .titleBarRegion(.viewport)
+                if overflowing {
+                    Spacer(minLength: 0)
+                    tabOverflowMenu(items)
+                        .frame(width: 36)
+                        .titleBarRegion(.overflow)
+                }
+                chromeButton(.newTab)
+                    .titleBarRegion(.newTab)
+                if !overflowing { Spacer(minLength: 0) }
             }
-            chromeButton(.newTab)
-                .titleBarRegion(.newTab)
+            .frame(height: geometry.size.height)
+            .animation(chromeAnimation, value: items.count)
         }
-        .padding(.horizontal, 8)
+        .padding(.trailing, BrowserChrome.windowInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .accessibilityIdentifier("browser-tabs")
     }
 
-    private var tabOverflowMenu: some View {
-        let counts = Dictionary(grouping: tabs.sessions, by: tabTitle)
+    private func tabOverflowMenu(_ items: [(tab: BrowserSession, label: String)]) -> some View {
+        let duplicates = Dictionary(grouping: items, by: \.label)
+        let menuItems = items.enumerated().map { index, item in
+            let label = duplicates[item.label]?.count == 1 ? item.label : "\(item.label) (Tab \(index + 1))"
+            return (tab: item.tab, label: label)
+        }
         return Menu {
             Picker("Tabs", selection: Binding(get: { session.id }, set: { id in
                 if let tab = tabs.sessions.first(where: { $0.id == id }) { selectTab(tab) }
             })) {
-                ForEach(Array(tabs.sessions.enumerated()), id: \.element.id) { index, tab in
-                    let title = tabTitle(tab)
-                    let parent = tab.directory?.deletingLastPathComponent().lastPathComponent
-                    let duplicates = counts[title] ?? []
-                    let sameParent = duplicates.filter { $0.directory?.deletingLastPathComponent().lastPathComponent == parent }
-                    let label = if duplicates.count == 1 { title }
-                        else if sameParent.count == 1, let parent, !parent.isEmpty { "\(title) — \(parent)" }
-                        else { "\(title) (Tab \(index + 1))" }
+                ForEach(menuItems, id: \.tab.id) { tab, label in
                     Text(label)
                         .tag(tab.id)
-                        .help(tab.directory?.path ?? title)
+                        .help(tab.directory?.path ?? label)
                 }
             }
             .pickerStyle(.inline)
@@ -386,8 +477,22 @@ struct ExplorerView: View {
         .accessibilityIdentifier("tab-overflow")
     }
 
-    private func tabTitle(_ tab: BrowserSession) -> String {
-        tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
+    private var tabItems: [(tab: BrowserSession, label: String)] {
+        let items = tabs.sessions.map { tab in
+            let title = tab.directory.map { url in
+                if url.path == home.path { return "Home" }
+                return url.path == "/" ? "/" : url.lastPathComponent
+            }
+            return (tab: tab, label: title ?? "New Tab")
+        }
+        let paths = Dictionary(grouping: items, by: \.label).mapValues { group in
+            Set(group.compactMap { $0.tab.directory?.path })
+        }
+        return items.map { item in
+            guard let url = item.tab.directory, url.path != "/", let matches = paths[item.label], matches.count > 1 else { return item }
+            let parent = url.deletingLastPathComponent()
+            return (item.tab, "\(item.label) — \(parent.path == "/" ? "/" : parent.lastPathComponent)")
+        }
     }
 
     private func selectTab(_ tab: BrowserSession) {
@@ -396,10 +501,9 @@ struct ExplorerView: View {
         didSwitchTab(from: previous)
     }
 
-    private func tabButton(_ tab: BrowserSession, width: CGFloat) -> some View {
-        let title = tabTitle(tab)
-        return BrowserTabButton(title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
-            isHovered: hoveredTabID == tab.id, select: { selectTab(tab) }, close: { closeTab(tab) })
+    private func tabButton(_ tab: BrowserSession, title: String, width: CGFloat) -> some View {
+        BrowserTabButton(id: tab.id, title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
+            hover: hoveredTab, select: { selectTab(tab) }, close: { closeTab(tab) })
             .titleBarRegion(.tab(tab.id))
     }
 
@@ -409,6 +513,17 @@ struct ExplorerView: View {
                 chromeButton(.back)
                 chromeButton(.forward)
                 chromeButton(.parent)
+                chromeButton(.refresh)
+            }
+            .padding(.horizontal, 5)
+            .frame(height: 30)
+            .background {
+                if #available(macOS 26, *), !reduceTransparency {
+                    Capsule().fill(.clear).glassEffect()
+                } else {
+                    RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                        .fill(.quaternary)
+                }
             }
             addressBar
                 .frame(minWidth: 132)
@@ -420,25 +535,47 @@ struct ExplorerView: View {
             if session.search != nil {
                 searchControls
                     .id(session.id)
-                    .frame(minWidth: 148, idealWidth: 190, maxWidth: 210)
+                    .frame(minWidth: 148, idealWidth: 285, maxWidth: 315)
                     .layoutPriority(1)
+                    .transition(.opacity.combined(with: .offset(x: 12)))
             } else {
-                Button { perform(.find) } label: {
+                let search = Button { perform(.find) } label: {
                     Label("Search", systemImage: ExplorerAction.find.icon)
+                        .frame(width: 112, alignment: .leading)
+                        .contentShape(.rect)
                 }
-                .buttonStyle(.bordered)
-                .help(ExplorerAction.find.title)
+                .controlSize(.regular)
+                .help(ExplorerAction.find.tooltip)
                 .accessibilityIdentifier(ExplorerAction.find.title)
                 .disabled(!available(.find))
+                if #available(macOS 26, *), !reduceTransparency {
+                    search.buttonStyle(.glass)
+                } else {
+                    search.buttonStyle(.bordered)
+                }
             }
         }
         .controlSize(.small)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .animation(chromeAnimation, value: session.search != nil)
     }
 
     private var fileActionBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
+            Button { perform(.newFolder) } label: {
+                Label(ExplorerAction.newFolder.title, systemImage: ExplorerAction.newFolder.icon)
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .frame(height: 24)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .tint(.primary)
+            .help(ExplorerAction.newFolder.tooltip)
+            .modifier(HoverHighlight())
+            .disabled(!available(.newFolder))
+            Divider().frame(height: 14).padding(.horizontal, 4)
             chromeButton(.cutFiles)
             chromeButton(.copyFiles)
             chromeButton(.pasteFiles)
@@ -446,13 +583,26 @@ struct ExplorerView: View {
                 .frame(height: 14)
                 .padding(.horizontal, 3)
             chromeButton(.rename)
+            Divider().frame(height: 14).padding(.horizontal, 3)
             chromeButton(.trash)
-            chromeButton(.refresh)
             Spacer(minLength: 0)
+            if session.search == nil, session.directory != nil {
+                ViewThatFits(in: .horizontal) {
+                    Text(session.selection.isEmpty
+                         ? (session.rows.count == 1 ? "1 item" : "\(session.rows.count.formatted()) items")
+                         : "\(session.selection.count.formatted()) of \(session.rows.count.formatted()) selected")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .padding(.trailing, 8)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+            }
             layoutMenu
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.bar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-actions")
     }
@@ -490,6 +640,9 @@ struct ExplorerView: View {
         .menuStyle(.borderlessButton)
         .controlSize(.small)
         .fixedSize()
+        .padding(.horizontal, 5)
+        .frame(height: 24)
+        .modifier(HoverHighlight())
         .help("View")
         .accessibilityIdentifier("browse-layout")
         .disabled(session.search != nil || session.renameDraft != nil)
@@ -513,7 +666,7 @@ struct ExplorerView: View {
 
     private var addressBar: some View {
         let session = self.session
-        return Group {
+        return ZStack {
             if let pathDraft {
                 AddressEditor(
                     path: pathDraft,
@@ -530,14 +683,30 @@ struct ExplorerView: View {
                     }
                 )
                 .padding(.horizontal, 4)
+                .modifier(BrowserFieldFrame(isFocused: true))
                 .id(session.id)
             } else {
-                Breadcrumbs(directory: session.directory, visit: { ancestor in
+                let scope = session.itemScope
+                Breadcrumbs(session: session, visit: { ancestor in
                     if session === self.session { follow(session.visit(ancestor)) }
-                }, edit: { perform(.editPath) })
+                }, edit: { perform(.editPath) }, open: { entry in
+                    guard session === self.session, scope == session.itemScope else { return }
+                    activate(entry)
+                })
+                .id(scope)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                    if #available(macOS 26, *), !reduceTransparency {
+                        shape.fill(.clear).glassEffect(.regular, in: shape)
+                    } else {
+                        shape.fill(.quaternary)
+                            .overlay(shape.strokeBorder(Color(nsColor: .separatorColor)))
+                    }
+                }
             }
         }
-        .modifier(BrowserFieldFrame(isFocused: pathDraft != nil))
+        .frame(height: 30)
+        .animation(chromeAnimation, value: pathDraft != nil)
     }
 
     private func pathError(_ error: BrowserSession.NavigationError) -> some View {
@@ -567,6 +736,7 @@ struct ExplorerView: View {
             }))
             .accessibilityIdentifier("explorer-search")
             .textFieldStyle(.plain)
+            .multilineTextAlignment(.leading)
             .focusEffectDisabled()
             .padding(.horizontal, 6)
             .modifier(BrowserFieldFrame(isFocused: focus == .search(session.id)))
@@ -646,7 +816,7 @@ struct ExplorerView: View {
 
     private var sidebar: some View {
         List {
-            Section("Favorites") {
+            Section {
                 ForEach(sidebarFavorites.folders, id: \.self) { folder in
                     favoriteRow(folder)
                 }
@@ -656,15 +826,19 @@ struct ExplorerView: View {
                         sidebarButton(favoriteLocation(for: url))
                     }
                 }
+            } header: {
+                Text("Favorites").foregroundStyle(.secondary)
             }
-            Section("Locations") {
-                sidebarButton(Location(name: "Home", icon: "house", url: home))
+            Section {
+                sidebarButton(Location(name: "Home", icon: FolderSymbols.icons[home.path] ?? "house", url: home))
+            } header: {
+                Text("Locations").foregroundStyle(.secondary)
             }
         }
         .listStyle(.sidebar)
-        .environment(\.defaultMinListRowHeight, 25)
+        .environment(\.defaultMinListRowHeight, 29)
         .scrollContentBackground(.hidden)
-        .background { SidebarMaterial().allowsHitTesting(false) }
+        .padding(.top, 4)
         .overlayPreferenceValue(FavoriteFrames.self) { anchors in
             GeometryReader { geometry in
                 SidebarFavoriteDrag(frames: anchors.mapValues { geometry[$0] }, move: sidebarFavorites.move(_:toPositionOf:))
@@ -692,23 +866,26 @@ struct ExplorerView: View {
         return Button {
             follow(session.visit(location.url))
         } label: {
-            Label {
+            HStack(spacing: 7) {
+                Image(systemName: location.icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .symbolVariant(selected ? .fill : .none)
+                    .foregroundStyle(selected ? BrowserChrome.selectedIcon : BrowserChrome.icon)
+                    .frame(width: 18)
                 Text(location.name)
                     .fontWeight(selected ? .semibold : .regular)
                     .lineLimit(1)
-            } icon: {
-                Image(systemName: location.icon)
-                    .foregroundStyle(selected ? Color.secondary : Color.accentColor)
-                    .frame(width: 18)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 2, leading: 14, bottom: 2, trailing: 10))
+        .pointerStyle(.link)
+        .accessibilityLabel(location.name)
+        .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 8))
         .listRowBackground(
             RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
-                .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.clear)
+                .fill(selected ? BrowserChrome.pane.opacity(0.85) : Color.clear)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
         )
@@ -727,7 +904,9 @@ struct ExplorerView: View {
                 .overlay { Capsule().strokeBorder(.quaternary) }
                 .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
                 .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(confirmation.message)
+                .accessibilityIdentifier("path-copy-confirmation")
                 .task(id: confirmation.id) {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard pathCopyConfirmation?.id == confirmation.id else { return }
@@ -894,20 +1073,7 @@ struct ExplorerView: View {
     }
 
     private func favoriteLocation(for folder: URL) -> Location {
-        let name = folder.lastPathComponent
-        let icon: String
-        if sidebarFavorites.finderStyleFolders.contains(folder) {
-            icon = switch name {
-            case "Applications": "app"
-            case "Desktop": "macwindow"
-            case "Documents": "doc"
-            case "Downloads": "arrow.down.circle"
-            default: "folder"
-            }
-        } else {
-            icon = "folder"
-        }
-        return Location(name: name, icon: icon, url: folder)
+        Location(name: folder.lastPathComponent, icon: FolderSymbols.icons[folder.path] ?? "folder", url: folder)
     }
 
     private func chromeButton(_ action: ExplorerAction) -> some View {
@@ -917,8 +1083,9 @@ struct ExplorerView: View {
                 .frame(width: 26, height: 24)
                 .contentShape(.rect)
         }
-        .buttonStyle(.borderless)
-        .help(action.title)
+        .buttonStyle(.plain)
+        .modifier(HoverHighlight(destructive: action == .trash))
+        .help(action.tooltip)
         .accessibilityLabel(action.title)
         .accessibilityIdentifier(action.title)
         .disabled(!available(action))
@@ -927,7 +1094,7 @@ struct ExplorerView: View {
     private var menuActions: Set<ExplorerAction> {
         if isEditingText || session.renameDraft != nil {
             let editingActions: Set<ExplorerAction> = available(.find) ? [.editPath, .find] : [.editPath]
-            return ExplorerAction.tabActions.union(editingActions)
+            return ExplorerAction.tabActions.union(editingActions).union([.toggleSidebar])
         }
         return Set(ExplorerAction.allCases.filter { action in
             available(action) && (action != .open || browserIsFocused)
@@ -1024,7 +1191,7 @@ struct ExplorerView: View {
         case .newFolder: session.directory != nil && session.renameDraft == nil && !isEditingText
         case .openInTerminal, .openInCodeEditor: session.directory != nil && (targets?.count ?? 0) <= 1
         case .addToFavorites: folderToFavorite(from: targets) != nil
-        case .newTab, .closeTab: true
+        case .newTab, .closeTab, .toggleSidebar: true
         case .increaseDetailsSize, .decreaseDetailsSize:
             session.visibleLayout == .details && session.renameDraft == nil && !isEditingText
                 && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
@@ -1040,7 +1207,7 @@ struct ExplorerView: View {
 
     private func performMenuAction(_ action: ExplorerAction) {
         guard let window = commandWindow, window.isKeyWindow else { return }
-        if !ExplorerAction.tabActions.contains(action), action != .editPath, action != .find {
+        if !ExplorerAction.tabActions.contains(action), action != .editPath, action != .find, action != .toggleSidebar {
             guard !(window.firstResponder is NSTextView) else { return }
         }
         perform(action)
@@ -1114,6 +1281,10 @@ struct ExplorerView: View {
             session.paste(from: clipboard)
         case .addToFavorites:
             if let folder = folderToFavorite(from: targets) { sidebarFavorites.add(folder) }
+        case .toggleSidebar:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                sidebarIsVisible.toggle()
+            }
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)
@@ -1187,7 +1358,7 @@ struct ExplorerView: View {
 
     private func closeTab(_ tab: BrowserSession) {
         guard commandWindow != nil else { return }
-        if hoveredTabID == tab.id { hoveredTabID = nil }
+        if hoveredTab?.id == tab.id { hoveredTab = nil }
         let previous = session
         if tabs.close(tab) {
             didSwitchTab(from: previous)
@@ -1284,53 +1455,101 @@ struct ExplorerView: View {
     }
 }
 
-private struct SidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
-        return view
+private struct EmptyFolderView: View {
+    let isSearch: Bool
+    let newFolder: () -> Void
+
+    init?(session: BrowserSession, newFolder: @escaping () -> Void) {
+        guard session.directory != nil, session.error == nil, session.rows.isEmpty else { return nil }
+        if let search = session.search {
+            guard !search.query.isEmpty, !search.isSearching, search.skippedFolders.isEmpty else { return nil }
+        }
+        isSearch = session.search != nil
+        self.newFolder = newFolder
     }
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: isSearch ? "doc.text.magnifyingglass" : "folder.fill")
+                .font(.system(size: 54, weight: .light))
+                .foregroundStyle(Color.blue.gradient)
+                .accessibilityHidden(true)
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+            Text(isSearch ? "No matching files" : "This folder is empty")
+                .font(.title3.weight(.semibold))
+                .accessibilityIdentifier(isSearch ? "search-status" : "empty-folder")
+                .allowsHitTesting(false)
+            if isSearch {
+                Text("Try a shorter name or press Esc to exit search.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button(ExplorerAction.newFolder.tooltip, action: newFolder)
+                    .buttonStyle(.link)
+                    .font(.body.weight(.medium))
+                    .accessibilityIdentifier("empty-new-folder")
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+}
+
+private struct TabHover: Equatable {
+    let id: BrowserSession.ID
+    let overClose: Bool
 }
 
 private struct BrowserTabButton: View {
+    let id: BrowserSession.ID
     let title: String
     let help: String
     let width: CGFloat
     let isSelected: Bool
-    let isHovered: Bool
+    let hover: TabHover?
     let select: () -> Void
     let close: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 6)
+        let isHovered = hover?.id == id
+        let closeHovered = isHovered && hover?.overClose == true
+        let showsClose = isSelected || isHovered
         ZStack(alignment: .trailing) {
             Button(action: select) {
-                Text(title)
-                    .fontWeight(isSelected ? .semibold : .regular)
-                    .foregroundStyle(isSelected || isHovered ? .primary : .secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 10)
-                    .padding(.trailing, 26)
-                    .frame(width: width, height: 26)
-                    .background(fill, in: shape)
-                    .overlay(alignment: .trailing) {
-                        if !isSelected && !isHovered {
-                            Rectangle()
-                                .fill(Color(nsColor: .separatorColor))
-                                .frame(width: 1, height: 12)
-                                .offset(x: 2)
-                                .allowsHitTesting(false)
-                        }
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.fill")
+                        .foregroundStyle(BrowserChrome.icon.opacity(isSelected ? 1 : 0.65))
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .fontWeight(isSelected ? .semibold : .regular)
+                        .foregroundStyle(isSelected || isHovered ? .primary : .secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 12)
+                .padding(.trailing, 34)
+                .frame(width: width, height: BrowserChrome.tabHeight)
+                .background {
+                    if isSelected {
+                        UnevenRoundedRectangle(topLeadingRadius: 9, topTrailingRadius: 9)
+                            .fill(BrowserChrome.pane)
+                    } else if isHovered {
+                        RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.06))
                     }
-                    .contentShape(.rect)
+                }
+                .overlay(alignment: .trailing) {
+                    if !isSelected && !isHovered {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor))
+                            .frame(width: 1, height: 12)
+                            .offset(x: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .help(help)
+            .accessibilityLabel(title)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("browser-tab")
             .accessibilityAction(named: Text("Close Tab"), close)
@@ -1338,28 +1557,27 @@ private struct BrowserTabButton: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(closeHovered ? .primary : .secondary)
                     .frame(width: 20, height: 20)
+                    .background(Color.primary.opacity(closeHovered ? 0.16 : 0), in: .rect(cornerRadius: 5))
                     .contentShape(.rect)
             }
-            .buttonStyle(.borderless)
-            .padding(.trailing, 4)
-            .opacity(isHovered ? 1 : 0)
-            .allowsHitTesting(isHovered)
-            .accessibilityHidden(!isHovered)
+            .buttonStyle(.plain)
+            .titleBarRegion(.close(id))
+            .padding(.trailing, 7)
+            .opacity(showsClose ? 1 : 0)
+            .allowsHitTesting(showsClose)
+            .accessibilityHidden(!showsClose)
             .accessibilityLabel("Close \(title) Tab")
             .accessibilityIdentifier("browser-tab-close")
+            .help(isSelected ? ExplorerAction.closeTab.tooltip : "Close Tab")
         }
-    }
-
-    private var fill: Color {
-        if isSelected { return .primary.opacity(0.11) }
-        return isHovered ? .primary.opacity(0.06) : .clear
     }
 }
 
 private struct TitleBarRegions: PreferenceKey {
     enum Region: Hashable {
-        case sidebar, viewport, overflow, newTab, tab(BrowserSession.ID)
+        case sidebar, viewport, overflow, newTab, tab(BrowserSession.ID), close(BrowserSession.ID)
     }
 
     static var defaultValue: [Region: Anchor<CGRect>] { [:] }
@@ -1380,8 +1598,7 @@ private extension View {
 private struct TitleBarMouseEvents: NSViewRepresentable {
     let regions: [TitleBarRegions.Region: CGRect]
     let close: (BrowserSession.ID) -> Void
-    let hover: (BrowserSession.ID?) -> Void
-    let animationSizeChanged: (CGSize?) -> Void
+    let hover: (TabHover?) -> Void
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
@@ -1389,7 +1606,6 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
         view.regions = regions
         view.close = close
         view.hover = hover
-        view.animationSizeChanged = animationSizeChanged
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -1410,8 +1626,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
 
         var regions: [TitleBarRegions.Region: CGRect] = [:]
         var close: ((BrowserSession.ID) -> Void)?
-        var hover: ((BrowserSession.ID?) -> Void)?
-        var animationSizeChanged: ((CGSize?) -> Void)?
+        var hover: ((TabHover?) -> Void)?
         private var monitor: Any?
         private var middleClickTab: BrowserSession.ID?
         private var trackingArea: NSTrackingArea?
@@ -1482,12 +1697,12 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
                 restoreDrag = nil
                 return true
             case .otherMouseDown where event.buttonNumber == 2:
-                middleClickTab = tab(at: point)
+                middleClickTab = tab(at: point)?.id
                 return middleClickTab != nil
             case .otherMouseUp where event.buttonNumber == 2:
                 guard let target = middleClickTab else { return false }
                 middleClickTab = nil
-                if target == tab(at: point) { close?(target) }
+                if target == tab(at: point)?.id { close?(target) }
                 return true
             default:
                 return false
@@ -1501,6 +1716,7 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             guard window.isZoomable, !window.styleMask.contains(.fullScreen), bounds.contains(point),
                   !regions.contains(where: { region, frame in
                       if region == .viewport { return false }
+                      if case .close = region { return false }
                       if case .tab = region { return frame.intersection(regions[.viewport] ?? .null).contains(point) }
                       return frame.contains(point)
                   }),
@@ -1539,24 +1755,26 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
             }
 
             isAnimatingFrame = true
-            animationSizeChanged?(window.contentView?.bounds.size)
-            Task { @MainActor [weak self, weak window] in
-                guard let self else { return }
-                defer {
-                    isAnimatingFrame = false
-                    animationSizeChanged?(nil)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                window.animator().setFrame(destination, display: true)
+            } completionHandler: { [weak self, weak window] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isAnimatingFrame = false
+                    guard let window, self.window === window else { return }
+                    self.maximizedWindow = restoring ? nil : MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
                 }
-                guard let window, self.window === window else { return }
-                window.setFrame(destination, display: false, animate: true)
-                maximizedWindow = restoring ? nil : MaximizedWindow(frame: window.frame, previousFrame: previousFrame)
-                try? await Task.sleep(for: .milliseconds(20))
             }
         }
 
-        private func tab(at point: CGPoint) -> BrowserSession.ID? {
+        private func tab(at point: CGPoint) -> TabHover? {
             guard bounds.contains(point), regions[.viewport]?.contains(point) == true else { return nil }
             for (region, frame) in regions where frame.contains(point) {
-                if case let .tab(id) = region { return id }
+                if case let .tab(id) = region {
+                    return TabHover(id: id, overClose: regions[.close(id)]?.contains(point) == true)
+                }
             }
             return nil
         }
@@ -1564,53 +1782,51 @@ private struct TitleBarMouseEvents: NSViewRepresentable {
 }
 
 private struct Breadcrumbs: View {
-    let directory: URL?
+    let session: BrowserSession
+    private var directory: URL? { session.directory }
     let visit: (URL) -> Void
     let edit: () -> Void
+    let open: (FileEntry) -> Void
 
-    private let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+    private let iconWidth: CGFloat = 18
+    private let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
     private let spacing: CGFloat = 4
     private let overflowWidth: CGFloat = 34
     private let editWidth: CGFloat = 28
-    private let chevronWidth: CGFloat = 7
+    private let chevronWidth: CGFloat = 18
     private let segmentPadding: CGFloat = 4
     private let horizontalPadding: CGFloat = 4
 
     var body: some View {
-        let ancestors = directory.map(ancestorURLs) ?? []
+        let parents = directory.map(ancestorURLs) ?? []
+        let start = directory.flatMap { FolderSymbols.icons[$0.path] } != nil
+            ? parents.count
+            : parents.lastIndex { FolderSymbols.icons[$0.path] != nil } ?? 0
+        let ancestors = Array(parents.dropFirst(start))
         GeometryReader { geometry in
             let hiddenCount = hiddenAncestorCount(ancestors, width: geometry.size.width)
+            let overflow = hiddenCount > 0 ? overflowWidth + spacing : 0
+            let labelSpace = max(0, geometry.size.width - reservedWidth - overflow)
             HStack(spacing: spacing) {
                 if hiddenCount > 0 {
-                    overflowMenu(ancestors.prefix(hiddenCount))
+                    overflowMenu(parents.prefix(start + hiddenCount))
                 }
                 ForEach(ancestors.dropFirst(hiddenCount), id: \.self) { ancestor in
-                    ancestorButton(ancestor)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: chevronWidth)
-                        .accessibilityHidden(true)
+                    pathButton(ancestor, current: false, parents: parents.prefix(start))
+                    contentsButton(ancestor, parents: parents.prefix(start))
                 }
                 if let directory {
-                    Text(folderName(directory))
-                        .font(Font(font).weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .layoutPriority(1)
-                        .help(directory.path)
-                        .accessibilityIdentifier("breadcrumb-current-folder")
+                    pathButton(directory, current: true, parents: parents.prefix(start))
+                        .frame(width: min(currentLabelWidth, labelSpace) + 2 * segmentPadding)
+                    contentsButton(directory, parents: parents.prefix(start))
                 }
                 Button(action: edit) {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .padding(.trailing, 4)
-                        .frame(minWidth: editWidth, maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    Color.clear
+                        .frame(minWidth: editWidth, maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .help("Edit Path")
+                .help(ExplorerAction.editPath.tooltip)
                 .accessibilityLabel("Edit Path")
                 .accessibilityIdentifier("edit-path")
             }
@@ -1621,19 +1837,62 @@ private struct Breadcrumbs: View {
         .accessibilityIdentifier("explorer-address")
     }
 
-    private func ancestorButton(_ url: URL) -> some View {
-        Button { visit(url) } label: {
-            Text(folderName(url))
-                .font(Font(font))
-                .fixedSize()
-                .padding(.horizontal, segmentPadding)
-                .frame(height: 22)
-                .contentShape(.rect)
+    private func pathButton(_ url: URL, current: Bool, parents: ArraySlice<URL>) -> some View {
+        let icon = FolderSymbols.icons[url.path]
+        return Button {
+            if current { edit() } else { visit(url) }
+        } label: {
+            Group {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(BrowserChrome.icon)
+                        .frame(width: iconWidth)
+                } else {
+                    Text(folderName(url))
+                        .font(Font(font).weight(current ? .semibold : .regular))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: !current, vertical: false)
+                }
+            }
+            .padding(.horizontal, segmentPadding)
+            .frame(height: 24)
+            .modifier(HoverHighlight(color: .blue))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .help(url.path)
-        .accessibilityLabel("Go to \(folderName(url))")
-        .accessibilityIdentifier("breadcrumb-\(url.path)")
+        .accessibilityLabel(current ? "Edit path for \(folderName(url))" : "Go to \(folderName(url))")
+        .accessibilityIdentifier(current ? "breadcrumb-current-folder" : "breadcrumb-\(url.path)")
+        .contextMenu {
+            if icon != nil {
+                ForEach(parents.reversed(), id: \.self) { parent in
+                    Button { visit(parent) } label: { Text(verbatim: folderName(parent)) }
+                }
+            }
+        }
+    }
+
+    private func contentsButton(_ folder: URL, parents: ArraySlice<URL>) -> some View {
+        FolderContentsButton(session: session, folder: folder, name: folderName(folder), open: open) { dismiss in
+            if FolderSymbols.icons[folder.path] != nil, !parents.isEmpty {
+                Menu("Parent Folders") {
+                    ForEach(parents.reversed(), id: \.self) { parent in
+                        Button {
+                            dismiss()
+                            visit(parent)
+                        } label: {
+                            Text(verbatim: folderName(parent))
+                        }
+                        .help(parent.path)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .padding(10)
+                Divider()
+            }
+        }
+            .frame(width: chevronWidth)
     }
 
     private func overflowMenu(_ ancestors: ArraySlice<URL>) -> some View {
@@ -1654,7 +1913,8 @@ private struct Breadcrumbs: View {
     }
 
     private func folderName(_ url: URL) -> String {
-        url.path == "/" ? "/" : url.lastPathComponent
+        if url.path == FolderSymbols.home { return "Home" }
+        return url.path == "/" ? "/" : url.lastPathComponent
     }
 
     private func ancestorURLs(_ directory: URL) -> [URL] {
@@ -1665,12 +1925,22 @@ private struct Breadcrumbs: View {
         }
     }
 
+    private var reservedWidth: CGFloat {
+        2 * horizontalPadding + 2 * segmentPadding + editWidth + chevronWidth + 2 * spacing
+    }
+
+    private var currentLabelWidth: CGFloat {
+        guard let directory else { return 0 }
+        if FolderSymbols.icons[directory.path] != nil { return iconWidth }
+        let currentFont = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+        return min(labelWidth(folderName(directory), font: currentFont) + 2, 150)
+    }
+
     private func hiddenAncestorCount(_ ancestors: [URL], width: CGFloat) -> Int {
-        guard let directory, !ancestors.isEmpty else { return 0 }
-        let currentWidth = min(labelWidth(folderName(directory), font: .systemFont(ofSize: font.pointSize, weight: .semibold)), 150)
-        let availableWidth = width - 2 * horizontalPadding - currentWidth - editWidth - spacing
+        let availableWidth = width - reservedWidth - currentLabelWidth
         let widths = ancestors.map { url in
-            labelWidth(folderName(url), font: font) + 2 * segmentPadding + chevronWidth + 2 * spacing
+            let width = FolderSymbols.icons[url.path] == nil ? labelWidth(folderName(url), font: font) : iconWidth
+            return width + 2 * segmentPadding + chevronWidth + 2 * spacing
         }
         if widths.reduce(0, +) <= availableWidth { return 0 }
         var remainingWidth = availableWidth - overflowWidth - spacing
@@ -1685,6 +1955,112 @@ private struct Breadcrumbs: View {
 
     private func labelWidth(_ name: String, font: NSFont) -> CGFloat {
         ceil((name as NSString).size(withAttributes: [.font: font]).width)
+    }
+}
+
+private struct HoverHighlight: ViewModifier {
+    var color: Color = .primary
+    var destructive = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        let highlighted = isEnabled && hovered
+        return content
+            .contentShape(.rect)
+            .foregroundColor(destructive && highlighted ? .red : nil)
+            .background((destructive ? Color.red : color).opacity(highlighted ? 0.12 : 0), in: .rect(cornerRadius: 6))
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovered)
+    }
+}
+
+private struct FolderContentsButton<Parents: View>: View {
+    let session: BrowserSession
+    let folder: URL
+    let name: String
+    let open: (FileEntry) -> Void
+    @ViewBuilder let parents: (@escaping () -> Void) -> Parents
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented.toggle() } label: {
+            Image(systemName: presented ? "chevron.down" : "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(presented ? BrowserChrome.icon : Color.secondary)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .modifier(HoverHighlight(color: .blue))
+        }
+        .buttonStyle(.plain)
+        .help(folder.path)
+        .accessibilityLabel("Show contents of \(name)")
+        .accessibilityIdentifier("breadcrumb-contents-\(folder.path)")
+        .popover(isPresented: $presented, arrowEdge: .bottom) {
+            VStack(spacing: 0) {
+                parents { presented = false }
+                BreadcrumbItems(session: session, folder: folder) { entry in
+                    presented = false
+                    open(entry)
+                }
+            }
+            .frame(width: 264)
+        }
+    }
+}
+
+private struct BreadcrumbItems: View {
+    let session: BrowserSession
+    let folder: URL
+    let open: (FileEntry) -> Void
+    @State private var result: Result<[FileEntry], Error>?
+
+    var body: some View {
+        Group {
+            switch result {
+            case nil:
+                ProgressView("Loading items…").controlSize(.small).padding()
+            case .failure(let error):
+                Text(error.localizedDescription).padding()
+            case .success(let items) where items.isEmpty:
+                Text("This folder is empty").foregroundStyle(.secondary).padding()
+            case .success(let items):
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            Button { open(item) } label: {
+                                HStack(spacing: 8) {
+                                    FileEntryIcon(entry: item).accessibilityHidden(true)
+                                    Text(item.name).lineLimit(1).truncationMode(.middle)
+                                    if item.url == session.directory {
+                                        Spacer()
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(BrowserChrome.icon)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                                .modifier(HoverHighlight(color: .blue))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(item.url == session.directory ? .isSelected : [])
+                            .help(item.name)
+                        }
+                    }
+                }
+                .frame(height: CGFloat(min(items.count, 11)) * 28)
+                .padding(6)
+            }
+        }
+        .task {
+            do {
+                let items = try await session.breadcrumbItems(in: folder)
+                if !Task.isCancelled { result = .success(items) }
+            } catch {
+                if !Task.isCancelled { result = .failure(error) }
+            }
+        }
     }
 }
 
@@ -1787,8 +2163,8 @@ private struct BrowserFieldFrame: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .frame(height: 26)
-            .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: BrowserChrome.cornerRadius))
+            .frame(height: 30)
+            .background(BrowserChrome.pane, in: .rect(cornerRadius: BrowserChrome.cornerRadius))
             .overlay {
                 RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
                     .strokeBorder(isFocused ? .accentColor : Color(nsColor: .separatorColor), lineWidth: isFocused ? 2 : 1)
