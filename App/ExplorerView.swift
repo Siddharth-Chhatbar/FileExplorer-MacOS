@@ -94,6 +94,7 @@ struct ExplorerView: View {
     private let preferences: UserDefaults
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarIsVisible = true
     @State private var sidebarWidth: CGFloat = 196
     @GestureState private var sidebarDrag: CGFloat = 0
@@ -118,6 +119,7 @@ struct ExplorerView: View {
     private let environment = ProcessInfo.processInfo.environment
 
     private var session: BrowserSession { tabs.active }
+    private var chromeAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.16) }
     private var searchFocus: Control { .search(session.id) }
     private var detailsFocus: Control { .details(session.id) }
     private var browserIsFocused: Bool { session.visibleLayout == .details ? focus == detailsFocus : gridIsFocused }
@@ -238,7 +240,7 @@ struct ExplorerView: View {
             .allowsHitTesting(showDetails)
             .accessibilityHidden(!showDetails)
             .overlay {
-                if showDetails { FilePaneDrag(session: session, takeFocus: focusBrowser) }
+                if showDetails { FilePaneDrag(session: session, detailsSize: detailsSize, takeFocus: focusBrowser) }
             }
 
             if case let .icons(size) = layout {
@@ -265,8 +267,10 @@ struct ExplorerView: View {
                     }
                 )
                 .id(session.id)
+                .transition(.opacity)
             }
         }
+        .animation(chromeAnimation, value: showDetails)
         .background(Color(nsColor: .textBackgroundColor))
     }
 
@@ -280,9 +284,10 @@ struct ExplorerView: View {
             if sidebarIsVisible {
                 sidebar
                     .frame(width: visibleSidebarWidth)
+                    .transition(.move(edge: .leading))
                     .overlay(alignment: .trailing) {
                         Color.clear
-                            .frame(width: 6)
+                            .frame(width: 10)
                             .contentShape(.rect)
                             .pointerStyle(.columnResize)
                             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -344,11 +349,12 @@ struct ExplorerView: View {
     private var titleBar: some View {
         let toggleLabel = sidebarIsVisible ? "Hide Sidebar" : "Show Sidebar"
         let windowControlsWidth: CGFloat = 84
+        let windowControlsCenterY: CGFloat = 16
         let sidebarButtonWidth: CGFloat = 32
         return GeometryReader { geometry in
             HStack(spacing: 0) {
                 Button {
-                    sidebarIsVisible.toggle()
+                    perform(.toggleSidebar)
                 } label: {
                     Label(toggleLabel, systemImage: "sidebar.left")
                         .labelStyle(.iconOnly)
@@ -356,14 +362,15 @@ struct ExplorerView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
-                .help(toggleLabel)
+                .help("\(toggleLabel) (⌘B)")
                 .accessibilityIdentifier("sidebar-toggle")
                 .titleBarRegion(.sidebar)
+                .offset(y: windowControlsCenterY - BrowserChrome.windowInset - BrowserChrome.tabHeight / 2)
 
                 tabBar(windowWidth: geometry.size.width)
-                    .padding(.leading, 8)
+                    .padding(.leading, max(8, visibleSidebarWidth - windowControlsWidth - sidebarButtonWidth))
             }
-            .padding(.leading, max(windowControlsWidth, visibleSidebarWidth - sidebarButtonWidth - 8))
+            .padding(.leading, windowControlsWidth)
         }
         .frame(height: BrowserChrome.tabHeight)
         .padding(.top, BrowserChrome.windowInset)
@@ -405,6 +412,7 @@ struct ExplorerView: View {
                             ForEach(items, id: \.tab.id) { tab, label in
                                 tabButton(tab, title: label, width: width)
                                     .id(tab.id)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
                             }
                         }
                         .scrollTargetLayout()
@@ -433,6 +441,7 @@ struct ExplorerView: View {
                 if !overflowing { Spacer(minLength: 0) }
             }
             .frame(height: geometry.size.height)
+            .animation(chromeAnimation, value: items.count)
         }
         .padding(.trailing, BrowserChrome.windowInset)
         .accessibilityElement(children: .contain)
@@ -441,11 +450,16 @@ struct ExplorerView: View {
     }
 
     private func tabOverflowMenu(_ items: [(tab: BrowserSession, label: String)]) -> some View {
-        Menu {
+        let duplicates = Dictionary(grouping: items, by: \.label)
+        let menuItems = items.enumerated().map { index, item in
+            let label = duplicates[item.label]?.count == 1 ? item.label : "\(item.label) (Tab \(index + 1))"
+            return (tab: item.tab, label: label)
+        }
+        return Menu {
             Picker("Tabs", selection: Binding(get: { session.id }, set: { id in
                 if let tab = tabs.sessions.first(where: { $0.id == id }) { selectTab(tab) }
             })) {
-                ForEach(items, id: \.tab.id) { tab, label in
+                ForEach(menuItems, id: \.tab.id) { tab, label in
                     Text(label)
                         .tag(tab.id)
                         .help(tab.directory?.path ?? label)
@@ -464,19 +478,20 @@ struct ExplorerView: View {
     }
 
     private var tabItems: [(tab: BrowserSession, label: String)] {
-        let titles = tabs.sessions.map { tab in
-            tab.directory.map { $0.path == "/" ? "/" : $0.lastPathComponent } ?? "New Tab"
+        let items = tabs.sessions.map { tab in
+            let title = tab.directory.map { url in
+                if url.path == home.path { return "Home" }
+                return url.path == "/" ? "/" : url.lastPathComponent
+            }
+            return (tab: tab, label: title ?? "New Tab")
         }
-        let counts = Dictionary(grouping: titles, by: { $0 })
-        let labels = tabs.sessions.enumerated().map { index, tab in
-            let title = titles[index]
-            guard counts[title]?.count != 1, let url = tab.directory, url.path != "/" else { return title }
+        let paths = Dictionary(grouping: items, by: \.label).mapValues { group in
+            Set(group.compactMap { $0.tab.directory?.path })
+        }
+        return items.map { item in
+            guard let url = item.tab.directory, url.path != "/", let matches = paths[item.label], matches.count > 1 else { return item }
             let parent = url.deletingLastPathComponent()
-            return "\(title) — \(parent.path == "/" ? "/" : parent.lastPathComponent)"
-        }
-        let duplicates = Dictionary(grouping: labels, by: { $0 })
-        return labels.enumerated().map { index, label in
-            (tabs.sessions[index], duplicates[label]?.count == 1 ? label : "\(label) (Tab \(index + 1))")
+            return (item.tab, "\(item.label) — \(parent.path == "/" ? "/" : parent.lastPathComponent)")
         }
     }
 
@@ -520,11 +535,14 @@ struct ExplorerView: View {
             if session.search != nil {
                 searchControls
                     .id(session.id)
-                    .frame(minWidth: 148, idealWidth: 190, maxWidth: 210)
+                    .frame(minWidth: 148, idealWidth: 285, maxWidth: 315)
                     .layoutPriority(1)
+                    .transition(.opacity.combined(with: .offset(x: 12)))
             } else {
                 let search = Button { perform(.find) } label: {
                     Label("Search", systemImage: ExplorerAction.find.icon)
+                        .frame(width: 112, alignment: .leading)
+                        .contentShape(.rect)
                 }
                 .controlSize(.regular)
                 .help(ExplorerAction.find.tooltip)
@@ -540,6 +558,7 @@ struct ExplorerView: View {
         .controlSize(.small)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+        .animation(chromeAnimation, value: session.search != nil)
     }
 
     private var fileActionBar: some View {
@@ -647,7 +666,7 @@ struct ExplorerView: View {
 
     private var addressBar: some View {
         let session = self.session
-        return Group {
+        return ZStack {
             if let pathDraft {
                 AddressEditor(
                     path: pathDraft,
@@ -675,9 +694,19 @@ struct ExplorerView: View {
                     activate(entry)
                 })
                 .id(scope)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                    if #available(macOS 26, *), !reduceTransparency {
+                        shape.fill(.clear).glassEffect(.regular, in: shape)
+                    } else {
+                        shape.fill(.quaternary)
+                            .overlay(shape.strokeBorder(Color(nsColor: .separatorColor)))
+                    }
+                }
             }
         }
         .frame(height: 30)
+        .animation(chromeAnimation, value: pathDraft != nil)
     }
 
     private func pathError(_ error: BrowserSession.NavigationError) -> some View {
@@ -707,6 +736,7 @@ struct ExplorerView: View {
             }))
             .accessibilityIdentifier("explorer-search")
             .textFieldStyle(.plain)
+            .multilineTextAlignment(.leading)
             .focusEffectDisabled()
             .padding(.horizontal, 6)
             .modifier(BrowserFieldFrame(isFocused: focus == .search(session.id)))
@@ -1064,7 +1094,7 @@ struct ExplorerView: View {
     private var menuActions: Set<ExplorerAction> {
         if isEditingText || session.renameDraft != nil {
             let editingActions: Set<ExplorerAction> = available(.find) ? [.editPath, .find] : [.editPath]
-            return ExplorerAction.tabActions.union(editingActions)
+            return ExplorerAction.tabActions.union(editingActions).union([.toggleSidebar])
         }
         return Set(ExplorerAction.allCases.filter { action in
             available(action) && (action != .open || browserIsFocused)
@@ -1161,7 +1191,7 @@ struct ExplorerView: View {
         case .newFolder: session.directory != nil && session.renameDraft == nil && !isEditingText
         case .openInTerminal, .openInCodeEditor: session.directory != nil && (targets?.count ?? 0) <= 1
         case .addToFavorites: folderToFavorite(from: targets) != nil
-        case .newTab, .closeTab: true
+        case .newTab, .closeTab, .toggleSidebar: true
         case .increaseDetailsSize, .decreaseDetailsSize:
             session.visibleLayout == .details && session.renameDraft == nil && !isEditingText
                 && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
@@ -1177,7 +1207,7 @@ struct ExplorerView: View {
 
     private func performMenuAction(_ action: ExplorerAction) {
         guard let window = commandWindow, window.isKeyWindow else { return }
-        if !ExplorerAction.tabActions.contains(action), action != .editPath, action != .find {
+        if !ExplorerAction.tabActions.contains(action), action != .editPath, action != .find, action != .toggleSidebar {
             guard !(window.firstResponder is NSTextView) else { return }
         }
         perform(action)
@@ -1251,6 +1281,10 @@ struct ExplorerView: View {
             session.paste(from: clipboard)
         case .addToFavorites:
             if let folder = folderToFavorite(from: targets) { sidebarFavorites.add(folder) }
+        case .toggleSidebar:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                sidebarIsVisible.toggle()
+            }
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)
@@ -1487,7 +1521,6 @@ private struct BrowserTabButton: View {
                         .accessibilityHidden(true)
                     Text(title)
                         .fontWeight(isSelected ? .semibold : .regular)
-                        .truncationMode(.middle)
                         .foregroundStyle(isSelected || isHovered ? .primary : .secondary)
                         .lineLimit(1)
                 }
@@ -1788,11 +1821,8 @@ private struct Breadcrumbs: View {
                     contentsButton(directory, parents: parents.prefix(start))
                 }
                 Button(action: edit) {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .padding(.trailing, 4)
-                        .frame(minWidth: editWidth, maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    Color.clear
+                        .frame(minWidth: editWidth, maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)

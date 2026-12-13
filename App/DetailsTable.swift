@@ -42,6 +42,7 @@ struct DetailsSizeMenuItems: View {
 }
 
 struct DetailsTable: View {
+    nonisolated static let compactColumnThreshold: CGFloat = 560
     static let hoverColor = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? .systemBlue.withAlphaComponent(0.20)
@@ -71,7 +72,7 @@ struct DetailsTable: View {
                     if isVisible, let url, session.selection.contains(url) { scroll.scrollTo(url) }
                 }
         }
-        .onGeometryChange(for: Bool.self, of: { $0.size.width < 560 }) { usesCompactColumns = $0 }
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < Self.compactColumnThreshold }) { usesCompactColumns = $0 }
     }
 
     private var table: some View {
@@ -83,7 +84,7 @@ struct DetailsTable: View {
             if session.search != nil {
                 TableColumn("Containing Folder") { entry in
                     let folder = entry.containingFolder
-                    Text(containingFolderLabel(folder))
+                    Text(Self.containingFolderLabel(folder, root: session.directory))
                         .font(size.font)
                         .truncationMode(.head)
                         .help(folder.path)
@@ -94,8 +95,7 @@ struct DetailsTable: View {
                 .width(min: 128, ideal: 180)
             }
             TableColumn("Date Modified", sortUsing: EntrySort(column: .modified)) { entry in
-                let style = Date.FormatStyle(date: usesCompactColumns ? .numeric : .abbreviated, time: .shortened)
-                Text(entry.modified?.formatted(style) ?? "")
+                Text(Self.modifiedLabel(entry, compact: usesCompactColumns))
                     .font(size.font)
                     .opacity(metadataOpacity(for: entry))
             }
@@ -108,14 +108,15 @@ struct DetailsTable: View {
             }
             .width(min: 80, ideal: 144)
             TableColumn("Size", sortUsing: EntrySort(column: .size)) { entry in
-                Text(entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "")
+                Text(Self.sizeLabel(entry))
                     .font(size.font)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .opacity(metadataOpacity(for: entry))
             }
             .width(min: 64, ideal: 84)
         }
-        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .tableStyle(.inset)
+        .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
         .accessibilityLabel("Folder contents")
         .accessibilityIdentifier("folder-contents")
@@ -186,12 +187,43 @@ struct DetailsTable: View {
         pendingCut.contains(entry.url) ? 0.5 : 1
     }
 
-    private func containingFolderLabel(_ folder: URL) -> String {
-        guard let root = session.directory else { return folder.path }
+    private static func modifiedLabel(_ entry: FileEntry, compact: Bool) -> String {
+        let style = Date.FormatStyle(date: compact ? .numeric : .abbreviated, time: .shortened)
+        return entry.modified?.formatted(style) ?? ""
+    }
+
+    private static func sizeLabel(_ entry: FileEntry) -> String {
+        entry.size.map { Int64($0).formatted(.byteCount(style: .file)) } ?? ""
+    }
+
+    private static func containingFolderLabel(_ folder: URL, root: URL?) -> String {
+        guard let root else { return folder.path }
         let rootComponents = root.pathComponents
         let folderComponents = folder.pathComponents
         guard folderComponents.starts(with: rootComponents) else { return folder.path }
         return ([root.lastPathComponent] + folderComponents.dropFirst(rootComponents.count)).joined(separator: " › ")
+    }
+
+    static func fitColumn(_ index: Int, in table: NSTableView, session: BrowserSession, size: DetailsSize, compact: Bool) {
+        let column = table.tableColumns[index]
+        let label: (FileEntry) -> String
+        switch index {
+        case 0: label = { $0.name }
+        case 1 where session.search != nil:
+            let root = session.directory
+            label = { containingFolderLabel($0.containingFolder, root: root) }
+        case table.numberOfColumns - 3: label = { modifiedLabel($0, compact: compact) }
+        case table.numberOfColumns - 2: label = { $0.kind }
+        case table.numberOfColumns - 1: label = { sizeLabel($0) }
+        default: return
+        }
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size.fontSize ?? NSFont.systemFontSize)]
+        let textWidth = session.rows.reduce(CGFloat.zero) { width, entry in
+            max(width, (label(entry) as NSString).size(withAttributes: attributes).width)
+        }
+        let iconWidth = index == 0 ? size.iconSize + 6 : 0
+        let width = ceil(textWidth + iconWidth + 16)
+        column.width = min(column.maxWidth, max(column.minWidth, width))
     }
 
     private var sortOrder: Binding<[EntrySort]> {

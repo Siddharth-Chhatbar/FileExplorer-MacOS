@@ -34,6 +34,8 @@ final class ExplorerUITests: XCTestCase {
 
     func testBreadcrumbContentsListFilesAndNavigateToSiblingWithoutLosingHistory() throws {
         try withExplorer { app, root in
+            let window = app.windows.firstMatch
+            if window.frame.width < 960 { resize(window, to: 960) }
             let parent = root.appending(path: "Studio")
             let first = parent.appending(path: "Design")
             let second = parent.appending(path: "Research")
@@ -99,6 +101,26 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(applications.waitForExistence(timeout: 5))
             XCTAssertLessThan(applications.frame.minY, app.buttons["Desktop"].frame.minY)
+        }
+    }
+
+    func testDoubleClickingNameDividerFitsALongFilenameAndKeepsSelection() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "C")
+            let longName = String(repeating: "Wide", count: 30) + ".txt"
+            try Data().write(to: folder.appending(path: longName))
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            resize(app.windows.firstMatch, to: 760)
+            let header = app.buttons["Name"]
+            let width = header.frame.width
+            let first = detailRows(in: app).firstMatch
+            first.click()
+            let divider = header.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            divider.hover()
+            divider.doubleClick()
+            XCTAssertGreaterThan(header.frame.width, width)
+            XCTAssertTrue(first.isSelected)
         }
     }
 
@@ -1185,6 +1207,7 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("t", modifierFlags: .command)
             assertCommittedPath(b, in: app)
             XCTAssertEqual(tabs.count, 2)
+            XCTAssertEqual(tabs.allElementsBoundByIndex.map(\.label), ["B", "B"])
             XCTAssertFalse(app.buttons["Back"].isEnabled)
             submit(c, in: app)
             assertCommittedPath(c, in: app)
@@ -1317,8 +1340,10 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(newTab.isHittable)
             XCTAssertTrue(strip.descendants(matching: .any)["tab-overflow"].firstMatch.isHittable)
 
+            let toggleFrame = sidebarToggle.frame
             sidebarToggle.click()
             XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(sidebarToggle.frame, toggleFrame)
             XCTAssertTrue(activeTab.isHittable)
             XCTAssertTrue(newTab.isHittable)
             XCTAssertTrue(closeTab.isHittable)
@@ -1330,8 +1355,9 @@ final class ExplorerUITests: XCTestCase {
             closeTab.click()
             assertCommittedPath(a, in: app)
 
-            sidebarToggle.click()
+            app.typeKey("b", modifierFlags: .command)
             XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            XCTAssertEqual(sidebarToggle.frame, toggleFrame)
             newTab.click()
             submit(c, in: app)
             assertCommittedPath(c, in: app)
