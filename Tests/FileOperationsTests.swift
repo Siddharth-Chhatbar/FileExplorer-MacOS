@@ -165,7 +165,7 @@ struct FileOperationsTests {
     }
 
     @Test func aRefreshFailureReportsTheFolderAndKeepsTheLastListingAfterCopy() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let source = root.appending(path: "A/new.txt")
             let directory = root.appending(path: "B", directoryHint: .isDirectory)
             let copied = directory.appending(path: source.lastPathComponent)
@@ -177,9 +177,6 @@ struct FileOperationsTests {
                 if FileManager.default.fileExists(atPath: copied.path) { throw denial }
                 return try await DirectoryReader.read(url)
             }
-            let pasteboard = NSPasteboard.withUniqueName()
-            defer { pasteboard.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: pasteboard)
             await session.visit(directory).value
             let selection = session.selection
             try #require(clipboard.write([source], for: .copy))
@@ -560,7 +557,7 @@ struct FileOperationsTests {
     }
 
     @Test func copyContinuesPastConflictsAndEachDecisionUsesTheOriginalPasteDestination() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let destination = root.appending(path: "B", directoryHint: .isDirectory)
             let other = root.appending(path: "C", directoryHint: .isDirectory)
             let sources = ["keep.txt", "new.txt", "replace.txt"].map { root.appending(path: "A/\($0)") }
@@ -570,9 +567,6 @@ struct FileOperationsTests {
             for source in sources { try copied.write(to: source) }
             try original.write(to: outputs[0])
             try original.write(to: outputs[2])
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             try #require(clipboard.write(sources, for: .copy))
             let session = BrowserSession()
             await session.visit(destination).value
@@ -607,7 +601,7 @@ struct FileOperationsTests {
     }
 
     @Test func changingTheDestinationInPlaceWhileConfirmationIsPendingPreservesItsNewBytes() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let source = root.appending(path: "A/notes.txt")
             let destination = root.appending(path: "B", directoryHint: .isDirectory)
             let output = destination.appending(path: "notes.txt")
@@ -615,9 +609,6 @@ struct FileOperationsTests {
             let newBytes = Data("latest".utf8)
             try sourceBytes.write(to: source)
             try Data("before".utf8).write(to: output)
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             try #require(clipboard.write([source], for: .copy))
             let session = BrowserSession()
             await session.visit(destination).value
@@ -809,7 +800,7 @@ struct FileOperationsTests {
     }
 
     @Test func queuedCopiesKeepBothBatchesFailuresAndTheFirstPublishedBytes() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let first = root.appending(path: "A/notes.txt")
             let second = root.appending(path: "C/notes.txt")
             let missing = root.appending(path: "A/missing.txt")
@@ -820,9 +811,6 @@ struct FileOperationsTests {
             let session = BrowserSession()
             await session.visit(destination).value
 
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             try #require(clipboard.write([first, missing], for: .copy))
             let firstPaste = try #require(session.paste(from: clipboard))
             try #require(clipboard.write([second], for: .copy))
@@ -847,7 +835,7 @@ struct FileOperationsTests {
     }
 
     @Test func aVisitReadingThePasteDestinationShowsThePublishedCopyAndKeepsHistory() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let source = root.appending(path: "A", directoryHint: .isDirectory)
             let destination = root.appending(path: "B", directoryHint: .isDirectory)
             let file = source.appending(path: "copied.txt")
@@ -867,9 +855,6 @@ struct FileOperationsTests {
 
             let navigation = session.visit(destination)
             await gate.waitUntilHeld()
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             try #require(clipboard.write([file], for: .copy))
             let paste = try #require(session.paste(from: clipboard))
             await paste.value
@@ -890,7 +875,7 @@ struct FileOperationsTests {
     }
 
     @Test func aLatePasteRefreshKeepsTheNewerDirectoryAndSelection() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let source = root.appending(path: "A/copied.txt")
             let destination = root.appending(path: "B", directoryHint: .isDirectory)
             let next = root.appending(path: "C", directoryHint: .isDirectory)
@@ -905,9 +890,6 @@ struct FileOperationsTests {
             }
             await session.visit(destination).value
 
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             try #require(clipboard.write([source], for: .copy))
             let paste = try #require(session.paste(from: clipboard))
             await gate.waitUntilHeld()
@@ -1003,7 +985,7 @@ struct FileOperationsTests {
     }
 
     @Test func replacingACutWithFileURLsCopiesTheReplacementAndClearsThePendingRows() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, board in
             let cut = root.appending(path: "A/cut.txt")
             let replacement = root.appending(path: "C/replacement.txt")
             let destination = root.appending(path: "B")
@@ -1011,9 +993,6 @@ struct FileOperationsTests {
             let replacementBytes = Data("replacement bytes".utf8)
             try cutBytes.write(to: cut)
             try replacementBytes.write(to: replacement)
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             let session = BrowserSession()
             await session.visit(destination).value
             try #require(clipboard.write([cut], for: .move))
@@ -1034,7 +1013,7 @@ struct FileOperationsTests {
     }
 
     @Test func aMoveRefreshesBothWindowsAndRetryMovesOnlyTheFailedItem() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let source = root.appending(path: "A")
             let destination = root.appending(path: "B")
             let moved = source.appending(path: "moved.txt")
@@ -1048,9 +1027,6 @@ struct FileOperationsTests {
             try blockedBytes.write(to: blocked)
             try collisionBytes.write(to: collision)
             try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             let sourceWindow = BrowserSession()
             let aliasWindow = BrowserSession { url in
                 try await DirectoryReader.read(url.resolvingSymlinksInPath())
@@ -1102,16 +1078,13 @@ struct FileOperationsTests {
     }
 
     @Test func finishingAnOlderMoveKeepsTheNewerCutAvailable() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let first = root.appending(path: "A/first.txt")
             let second = root.appending(path: "A/second.txt")
             let destination = root.appending(path: "B")
             try Data("first".utf8).write(to: first)
             let bytes = Data("second".utf8)
             try bytes.write(to: second)
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             let session = BrowserSession()
             await session.visit(destination).value
             try #require(clipboard.write([first], for: .move))
@@ -1130,7 +1103,7 @@ struct FileOperationsTests {
     }
 
     @Test func cancelingADisplayedMoveKeepsCompletedItemsAndAllowsRetryingTheRestOfTheCut() async throws {
-        try await withFixture { root in
+        try await withClipboardFixture { root, clipboard, _ in
             let source = root.appending(path: "A")
             let destination = root.appending(path: "B")
             let first = source.appending(path: "first.txt")
@@ -1138,9 +1111,6 @@ struct FileOperationsTests {
             let bytes = Data("fixture".utf8)
             try bytes.write(to: first)
             try bytes.write(to: second)
-            let board = NSPasteboard.withUniqueName()
-            defer { board.releaseGlobally() }
-            let clipboard = FileClipboard(pasteboard: board)
             let sourceSession = BrowserSession()
             let gate = TransferGate()
             defer { gate.release() }
@@ -1225,6 +1195,14 @@ struct FileOperationsTests {
 
     private func filenames(in directory: URL) throws -> Set<String> {
         Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+    }
+
+    private func withClipboardFixture(_ test: @MainActor (URL, FileClipboard, NSPasteboard) async throws -> Void) async throws {
+        try await withFixture { root in
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            try await test(root, FileClipboard(pasteboard: board), board)
+        }
     }
 
     private func withFixture(_ test: (URL) async throws -> Void) async throws {

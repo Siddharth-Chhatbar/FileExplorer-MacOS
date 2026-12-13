@@ -339,8 +339,7 @@ final class ExplorerUITests: XCTestCase {
 
     func testSelectionFollowsFilesThroughHeaderSortAndPathEditingOwnsTextKeys() throws {
         try withExplorer { app, root in
-            let c = root.appending(path: "C")
-            submit(c, in: app)
+            let c = submitFilesFolder(under: root, in: app)
             assertCommittedPath(c, in: app)
             XCTAssertEqual(names(in: app), files)
 
@@ -388,8 +387,7 @@ final class ExplorerUITests: XCTestCase {
 
     func testDetailsSizeChangesWithShortcutsAndContextMenuAndStopsAtBothLimits() throws {
         try withExplorer { app, root in
-            let directory = root.appending(path: "C")
-            submit(directory, in: app)
+            let directory = submitFilesFolder(under: root, in: app)
             assertCommittedPath(directory, in: app)
 
             nameCell("2.txt", in: app).click()
@@ -632,8 +630,7 @@ final class ExplorerUITests: XCTestCase {
 
     func testPlainClicksReplaceOrClearDetailsSelection() throws {
         try withExplorer { app, root in
-            let directory = root.appending(path: "C")
-            submit(directory, in: app)
+            let directory = submitFilesFolder(under: root, in: app)
             assertCommittedPath(directory, in: app)
             let blank = row("5.txt", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
                 .withOffset(CGVector(dx: 0, dy: 30))
@@ -646,8 +643,7 @@ final class ExplorerUITests: XCTestCase {
 
     func testPlainClicksReplaceOrClearIconGridSelection() throws {
         try withExplorer { app, root in
-            let directory = root.appending(path: "C")
-            submit(directory, in: app)
+            let directory = submitFilesFolder(under: root, in: app)
             assertCommittedPath(directory, in: app)
             let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
             layout.click()
@@ -712,8 +708,7 @@ final class ExplorerUITests: XCTestCase {
 
     func testContextMenusCopyTheClickedFileOrTheExistingSelectionInBothLayouts() throws {
         try withExplorer { app, root in
-            let directory = root.appending(path: "C")
-            submit(directory, in: app)
+            let directory = submitFilesFolder(under: root, in: app)
             assertCommittedPath(directory, in: app)
             let clipboard = NSPasteboard.general
             for icons in [false, true] {
@@ -1080,8 +1075,7 @@ final class ExplorerUITests: XCTestCase {
     func testRefreshUpdatesOnlyTheActiveTabAndKeepsItsHistorySortAndSurvivingSelection() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")
-            let c = root.appending(path: "C")
-            submit(c, in: app)
+            let c = submitFilesFolder(under: root, in: app)
             assertCommittedPath(c, in: app)
             nameCell("1.txt", in: app).click()
             app.typeKey("t", modifierFlags: .command)
@@ -2016,6 +2010,12 @@ final class ExplorerUITests: XCTestCase {
         continueAfterFailure = false
         app.launch()
         try test(app, root)
+    }
+
+    private func submitFilesFolder(under root: URL, in app: XCUIApplication) -> URL {
+        let directory = root.appending(path: "C")
+        submit(directory, in: app)
+        return directory
     }
 
     private func submit(_ directory: URL, in app: XCUIApplication) {

@@ -13,9 +13,7 @@ struct BrowserSessionTests {
             let history = RecentHistory(preferences: preferences)
             let session = BrowserSession(recentHistory: history)
             defer { session.cancelReads() }
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, b, c) = fixtureDirectories(in: root)
             try Data().write(to: a.appending(path: "report.txt"))
 
             await session.visit(root).value
@@ -135,8 +133,7 @@ struct BrowserSessionTests {
     @Test(arguments: [false, true])
     func navigatingOrClosingATabDiscardsItsPendingSearch(closeTab: Bool) async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let (a, b, _) = fixtureDirectories(in: root)
             try Data().write(to: a.appending(path: "old.txt"))
             try Data().write(to: b.appending(path: "new.txt"))
             let gate = DirectoryReadGate()
@@ -185,7 +182,9 @@ struct BrowserSessionTests {
             let a = root.appending(path: "A", directoryHint: .isDirectory)
             let bytes = Data("report".utf8)
             try bytes.write(to: a.appending(path: "Nested/report.txt"))
-            let clipboard = FileClipboard(pasteboard: NSPasteboard.withUniqueName())
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let clipboard = FileClipboard(pasteboard: board)
             let session = BrowserSession()
             defer { session.cancelReads() }
             await session.visit(a).value
@@ -225,9 +224,7 @@ struct BrowserSessionTests {
 
     @Test func tabsKeepIndependentHistorySortAndSelection() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, b, c) = fixtureDirectories(in: root)
             for name in ["B/one.txt", "B/two.txt", "C/one.txt", "C/two.txt"] {
                 try Data().write(to: root.appending(path: name))
             }
@@ -292,9 +289,7 @@ struct BrowserSessionTests {
 
     @Test func anInactiveTabCompletesItsReadWithoutChangingTheActiveTab() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, b, c) = fixtureDirectories(in: root)
             try Data().write(to: b.appending(path: "background.txt"))
             try Data().write(to: c.appending(path: "active.txt"))
             let gate = DirectoryReadGate()
@@ -331,8 +326,7 @@ struct BrowserSessionTests {
 
     @Test func closingATabDiscardsItsPendingDirectoryRead() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let (a, b, _) = fixtureDirectories(in: root)
             let gate = DirectoryReadGate()
             let tabs = BrowserTabs {
                 BrowserSession { url in
@@ -404,9 +398,7 @@ struct BrowserSessionTests {
 
     @Test func aMoveKeepsItsCapturedDestinationAndRefreshesBothInactiveTabs() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, b, c) = fixtureDirectories(in: root)
             let sourceFile = a.appending(path: "moved.txt")
             let bytes = Data("fixture".utf8)
             try bytes.write(to: sourceFile)
@@ -650,9 +642,7 @@ struct BrowserSessionTests {
 
     @Test func aNewVisitAfterBackClearsForwardHistory() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, b, c) = fixtureDirectories(in: root)
             let session = BrowserSession()
 
             await session.visit(a).value
@@ -672,8 +662,7 @@ struct BrowserSessionTests {
 
     @Test func rejectedDirectoryKeepsThePathRowsSelectionAndHistory() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, _, c) = fixtureDirectories(in: root)
             let session = BrowserSession()
             await session.visit(a).value
             await session.visit(c).value
@@ -698,9 +687,7 @@ struct BrowserSessionTests {
     @Test(arguments: [CocoaError(.fileReadNoPermission) as any Error, POSIXError(.EACCES), POSIXError(.EPERM)])
     func deniedDirectoryOffersAccessGuidanceAndKeepsBrowsingUsable(_ denial: any Error) async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
-            let c = root.appending(path: "C", directoryHint: .isDirectory)
+            let (a, b, c) = fixtureDirectories(in: root)
             let session = BrowserSession { url in
                 if url == b { throw denial }
                 return try await DirectoryReader.read(url)
@@ -726,8 +713,7 @@ struct BrowserSessionTests {
 
     @Test func aLateDirectoryReadCannotReplaceANewerVisit() async throws {
         try await withFixture { root in
-            let a = root.appending(path: "A", directoryHint: .isDirectory)
-            let b = root.appending(path: "B", directoryHint: .isDirectory)
+            let (a, b, _) = fixtureDirectories(in: root)
             let gate = DirectoryReadGate()
             let entries = try await DirectoryReader.read(a)
             let session = BrowserSession { url in
@@ -809,6 +795,14 @@ struct BrowserSessionTests {
             #expect(session.rows.prefix(2).map(\.name) == ["Nested", "10000.txt"])
             #expect(session.rows.last?.name == "00001.txt")
         }
+    }
+
+    private func fixtureDirectories(in root: URL) -> (URL, URL, URL) {
+        (
+            root.appending(path: "A", directoryHint: .isDirectory),
+            root.appending(path: "B", directoryHint: .isDirectory),
+            root.appending(path: "C", directoryHint: .isDirectory)
+        )
     }
 
     private func withFixture(_ test: (URL) async throws -> Void) async throws {
