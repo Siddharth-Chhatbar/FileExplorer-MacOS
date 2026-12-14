@@ -819,7 +819,16 @@ final class ExplorerUITests: XCTestCase {
                 app.typeKey("c", modifierFlags: [.command, .shift])
                 XCTAssertEqual(clipboard.string(forType: .string), root.appending(path: "A").path)
                 XCTAssertEqual(confirmation.label, "Path copied")
-                XCUIElement.perform(withKeyModifiers: .command) { item("B").click() }
+                let second = item("B")
+                XCUIElement.perform(withKeyModifiers: .command) { second.click() }
+                if icons {
+                    for name in ["A", "B"] {
+                        let tile = grid.descendants(matching: .any)[name].firstMatch
+                        XCTAssertTrue(tile.isSelected || tile.value as? String == "Selected")
+                    }
+                } else {
+                    XCTAssertEqual(selectedNames(in: app), ["A", "B"])
+                }
                 app.typeKey("c", modifierFlags: [.command, .shift])
                 XCTAssertEqual(clipboard.string(forType: .string), ["A", "B"].map { root.appending(path: $0).path }.joined(separator: "\n"))
                 XCTAssertEqual(confirmation.label, "2 paths copied")

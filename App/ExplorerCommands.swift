@@ -46,62 +46,37 @@ enum ExplorerAction: CaseIterable {
     ]
     static let folderContextGroups: [[Self]] = [[.newFolder], [.openInTerminal, .openInCodeEditor], [.copyCurrentFolderPath]]
 
-    var title: String {
-        switch self {
-        case .back: "Back"
-        case .forward: "Forward"
-        case .parent: "Enclosing Folder"
-        case .editPath: "Edit Path"
-        case .find: "Find"
-        case .clearSearch: "Close Search"
-        case .open: "Open"
-        case .quickLook: "Quick Look"
-        case .rename: "Rename"
-        case .trash: "Move to Trash"
-        case .copyFiles: "Copy Files"
-        case .copyPath: "Copy Path"
-        case .copyCurrentFolderPath: "Copy Current Folder Path"
-        case .refresh: "Refresh"
-        case .newFolder: "New Folder"
-        case .openInTerminal: "Open in Terminal"
-        case .openInCodeEditor: "Open in Code Editor"
-        case .cutFiles: "Cut Files"
-        case .pasteFiles: "Paste Files"
-        case .newTab: "New Tab"
-        case .closeTab: "Close Tab"
-        case .increaseDetailsSize: "Increase Details Size"
-        case .decreaseDetailsSize: "Decrease Details Size"
-        case .toggleSidebar: "Toggle Sidebar"
-        case .addToFavorites: "Add to Favorites"
-        }
-    }
+    var title: String { metadata.title }
+    var icon: String { metadata.icon }
+    var shortcut: KeyboardShortcut? { metadata.shortcut }
 
-    var icon: String {
+    private var metadata: (title: String, icon: String, shortcut: KeyboardShortcut?) {
         switch self {
-        case .back: "chevron.left"
-        case .forward: "chevron.right"
-        case .parent: "arrow.up"
-        case .editPath: "location"
-        case .find: "magnifyingglass"
-        case .clearSearch: "xmark.circle.fill"
-        case .open: "arrow.up.right"
-        case .quickLook: "eye"
-        case .rename: "pencil"
-        case .trash: "trash"
-        case .copyFiles: "doc.on.doc"
-        case .copyPath, .copyCurrentFolderPath: "doc.text"
-        case .refresh: "arrow.clockwise"
-        case .newFolder: "folder.badge.plus"
-        case .openInTerminal: "terminal"
-        case .openInCodeEditor: "chevron.left.forwardslash.chevron.right"
-        case .cutFiles: "scissors"
-        case .pasteFiles: "clipboard"
-        case .newTab: "plus"
-        case .closeTab: "xmark"
-        case .increaseDetailsSize: "plus.magnifyingglass"
-        case .decreaseDetailsSize: "minus.magnifyingglass"
-        case .toggleSidebar: "sidebar.left"
-        case .addToFavorites: "star"
+        case .back: ("Back", "chevron.left", KeyboardShortcut(.leftArrow, modifiers: .option))
+        case .forward: ("Forward", "chevron.right", KeyboardShortcut(.rightArrow, modifiers: .option))
+        case .parent: ("Enclosing Folder", "arrow.up", KeyboardShortcut(.upArrow, modifiers: .option))
+        case .editPath: ("Edit Path", "location", KeyboardShortcut("l", modifiers: .command))
+        case .find: ("Find", "magnifyingglass", KeyboardShortcut("f", modifiers: .command))
+        case .clearSearch: ("Close Search", "xmark.circle.fill", KeyboardShortcut(.escape, modifiers: []))
+        case .open: ("Open", "arrow.up.right", KeyboardShortcut(.return, modifiers: []))
+        case .quickLook: ("Quick Look", "eye", KeyboardShortcut(.space, modifiers: []))
+        case .rename: ("Rename", "pencil", KeyboardShortcut(KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)), modifiers: []))
+        case .trash: ("Move to Trash", "trash", KeyboardShortcut(.delete, modifiers: .command))
+        case .copyFiles: ("Copy Files", "doc.on.doc", KeyboardShortcut("c", modifiers: .command))
+        case .copyPath: ("Copy Path", "doc.text", KeyboardShortcut("c", modifiers: [.command, .shift]))
+        case .copyCurrentFolderPath: ("Copy Current Folder Path", "doc.text", nil)
+        case .refresh: ("Refresh", "arrow.clockwise", KeyboardShortcut("r", modifiers: .command))
+        case .newFolder: ("New Folder", "folder.badge.plus", KeyboardShortcut("n", modifiers: [.command, .shift]))
+        case .openInTerminal: ("Open in Terminal", "terminal", nil)
+        case .openInCodeEditor: ("Open in Code Editor", "chevron.left.forwardslash.chevron.right", nil)
+        case .cutFiles: ("Cut Files", "scissors", KeyboardShortcut("x", modifiers: .command))
+        case .pasteFiles: ("Paste Files", "clipboard", KeyboardShortcut("v", modifiers: .command))
+        case .newTab: ("New Tab", "plus", KeyboardShortcut("t", modifiers: .command))
+        case .closeTab: ("Close Tab", "xmark", KeyboardShortcut("w", modifiers: .command))
+        case .increaseDetailsSize: ("Increase Details Size", "plus.magnifyingglass", KeyboardShortcut("+", modifiers: .command))
+        case .decreaseDetailsSize: ("Decrease Details Size", "minus.magnifyingglass", KeyboardShortcut("-", modifiers: .command))
+        case .toggleSidebar: ("Toggle Sidebar", "sidebar.left", KeyboardShortcut("b", modifiers: .command))
+        case .addToFavorites: ("Add to Favorites", "star", nil)
         }
     }
 
@@ -123,35 +98,6 @@ enum ExplorerAction: CaseIterable {
         default: String(shortcut.key.character).uppercased()
         }
         return "\(title) (\(prefix)\(key))"
-    }
-
-    var shortcut: KeyboardShortcut? {
-        switch self {
-        case .back: KeyboardShortcut(.leftArrow, modifiers: .option)
-        case .forward: KeyboardShortcut(.rightArrow, modifiers: .option)
-        case .parent: KeyboardShortcut(.upArrow, modifiers: .option)
-        case .editPath: KeyboardShortcut("l", modifiers: .command)
-        case .find: KeyboardShortcut("f", modifiers: .command)
-        case .clearSearch: KeyboardShortcut(.escape, modifiers: [])
-        case .open: KeyboardShortcut(.return, modifiers: [])
-        case .quickLook: KeyboardShortcut(.space, modifiers: [])
-        case .rename: KeyboardShortcut(KeyEquivalent(Character(Unicode.Scalar(NSF2FunctionKey)!)), modifiers: [])
-        case .trash: KeyboardShortcut(.delete, modifiers: .command)
-        case .copyFiles: KeyboardShortcut("c", modifiers: .command)
-        case .copyPath: KeyboardShortcut("c", modifiers: [.command, .shift])
-        case .copyCurrentFolderPath: nil
-        case .newFolder: KeyboardShortcut("n", modifiers: [.command, .shift])
-        case .refresh: KeyboardShortcut("r", modifiers: .command)
-        case .openInTerminal, .openInCodeEditor: nil
-        case .cutFiles: KeyboardShortcut("x", modifiers: .command)
-        case .pasteFiles: KeyboardShortcut("v", modifiers: .command)
-        case .newTab: KeyboardShortcut("t", modifiers: .command)
-        case .closeTab: KeyboardShortcut("w", modifiers: .command)
-        case .increaseDetailsSize: KeyboardShortcut("+", modifiers: .command)
-        case .decreaseDetailsSize: KeyboardShortcut("-", modifiers: .command)
-        case .toggleSidebar: KeyboardShortcut("b", modifiers: .command)
-        case .addToFavorites: nil
-        }
     }
 }
 

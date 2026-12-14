@@ -99,7 +99,6 @@ struct ExplorerView: View {
     @State private var sidebarWidth: CGFloat = 196
     @GestureState private var sidebarDrag: CGFloat = 0
     @State private var tabs: BrowserTabs
-    @State private var tabActivation = UUID()
     @State private var pathDraft: String?
     @State private var pathFocusRequest = UUID()
     @State private var gridFocusRequest: UUID?
@@ -174,29 +173,19 @@ struct ExplorerView: View {
                 return true
             }
             if action == .clearSearch {
-                guard available(action), !isEditingText || focus == searchFocus,
+                guard !isEditingText || focus == searchFocus,
                       session.renameDraft == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
-                perform(action)
-                return true
-            }
-            if action == .quickLook {
-                guard available(action) else { return false }
-                perform(action)
-                return true
-            }
-            if eventType == .keyDown {
+            } else if eventType == .keyDown {
                 guard !isEditingText, action != .back || browserIsFocused else { return false }
                 if ExplorerAction.detailsSizeActions.contains(action) {
                     guard session.visibleLayout == .details else { return false }
                     perform(action)
                     return true
                 }
-                if (action == .rename || action == .trash || action == .newFolder || ExplorerAction.clipboardActions.contains(action)),
-                   !available(action) { return false }
-            } else {
-                guard available(action) else { return false }
             }
-            perform(action)
+            let targets = session.commandTargets
+            guard available(action, targets: targets) else { return eventType == .keyDown && action == .back }
+            execute(action, targets: targets, inContext: false)
             return true
         })
         .task {
@@ -1096,8 +1085,9 @@ struct ExplorerView: View {
             let editingActions: Set<ExplorerAction> = available(.find) ? [.editPath, .find] : [.editPath]
             return ExplorerAction.tabActions.union(editingActions).union([.toggleSidebar])
         }
+        let targets = session.commandTargets
         return Set(ExplorerAction.allCases.filter { action in
-            available(action) && (action != .open || browserIsFocused)
+            available(action, targets: targets) && (action != .open || browserIsFocused)
         })
     }
 
@@ -1112,11 +1102,11 @@ struct ExplorerView: View {
         guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
               !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
               let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return nil }
-        let activation = tabActivation
-        let scope = session.itemScope
+        let scope = tabs.commandScope
+        let context = CommandTargets(entries: entries, clickedURL: clickedURL)
         let candidates = urls.isEmpty ? ExplorerAction.folderContextGroups : ExplorerAction.fileContextGroups
         let groups = candidates.map { group in
-            group.filter { available($0, targets: contextTargets(for: $0, entries: entries, clickedURL: clickedURL)) }
+            group.filter { available($0, targets: context.forAction($0), inContext: true) }
         }.filter { !$0.isEmpty }
         guard !groups.isEmpty else { return nil }
         let file = entries.count == 1 && entries.first?.isFolder == false ? entries.first?.url : nil
@@ -1125,22 +1115,22 @@ struct ExplorerView: View {
         return FileContextActions(groups: groups, applications: applications, canShare: file != nil) { action in
             guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
                   !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
-                  tabActivation == activation, session.itemScope == scope,
+                  tabs.commandScope == scope,
                   let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return }
             switch action {
             case let .explorer(action):
-                let targets = contextTargets(for: action, entries: entries, clickedURL: clickedURL)
-                guard available(action, targets: targets) else { return }
-                perform(action, targets: targets)
+                let context = CommandTargets(entries: entries, clickedURL: clickedURL)
+                perform(action, context: context.forAction(action))
             case let .openWith(application):
                 guard let file, entries.first?.isFolder == false else { return }
                 performFileApplicationAction(.openWith(application), file: file, in: session, scope: scope)
             case .selectDefaultApplication:
                 guard let file, entries.first?.isFolder == false, !applications.isEmpty else { return }
                 Task { @MainActor in
-                    guard let application = await FileContextActions.selectDefaultApplication(for: file, from: applications, in: window),
-                          windowReference.window === window, session === self.session, tabActivation == activation,
-                          session.visibleLayout == layout, session.itemScope == scope,
+                    guard tabs.commandScope == scope, commandWindow === window,
+                          let application = await FileContextActions.selectDefaultApplication(for: file, from: applications, in: window),
+                          windowReference.window === window, tabs.commandScope == scope,
+                          session.visibleLayout == layout,
                           session.entries(matching: urls)?.first?.isFolder == false else { return }
                     performFileApplicationAction(.setDefault(application), file: file, in: session, scope: scope)
                 }
@@ -1153,56 +1143,29 @@ struct ExplorerView: View {
         }
     }
 
-    private func contextTargets(for action: ExplorerAction, entries: [FileEntry], clickedURL: URL?) -> [FileEntry] {
-        if action == .copyPath || ExplorerAction.developmentActions.contains(action),
-           let clickedURL, let entry = entries.first(where: { $0.url == clickedURL }) {
-            return [entry]
-        }
-        return entries
-    }
-
-    private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: UUID) {
-        Task { [weak session] in
+    private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: BrowserTabs.CommandScope) {
+        Task { [weak session, tabs] in
+            guard let session, tabs.commandScope == scope, tabs.active === session else { return }
             do {
                 try await action.perform(on: file)
             } catch {
-                session?.reportApplicationFailure(action, file: file, scope: scope, error: error)
+                guard tabs.commandScope == scope else { return }
+                session.reportApplicationFailure(action, file: file, scope: scope.items, error: error)
             }
         }
     }
 
-    private func available(_ action: ExplorerAction, targets: [FileEntry]? = nil) -> Bool {
+    private func available(_ action: ExplorerAction, targets: CommandTargets? = nil, inContext: Bool = false) -> Bool {
+        let targets = targets ?? session.commandTargets
+        guard session.canPerform(action, on: targets) else { return false }
         switch action {
-        case .back: session.canGoBack
-        case .forward: session.canGoForward
-        case .parent: session.parent != nil
-        case .editPath: true
-        case .find: session.directory != nil
-        case .clearSearch: session.search != nil
-        case .open: targets.map { $0.count == 1 } ?? (session.selectedEntry != nil)
-        case .quickLook:
-            !isEditingText && session.renameDraft == nil && (targets.map { $0.count == 1 && $0.first?.isFolder == false }
-                ?? (browserIsFocused && previewURL != nil))
-        case .rename: session.renameDraft == nil && (targets.map { $0.count == 1 } ?? (session.selectedEntry != nil))
-        case .trash: targets.map { !$0.isEmpty && session.canMoveToTrash } ?? session.canMoveSelectionToTrash
-        case .copyFiles, .cutFiles: targets.map { !$0.isEmpty } ?? !session.selection.isEmpty
-        case .copyPath: targets.map { !$0.isEmpty } ?? (session.directory != nil)
-        case .pasteFiles, .copyCurrentFolderPath, .refresh: session.directory != nil
-        case .newFolder: session.directory != nil && session.renameDraft == nil && !isEditingText
-        case .openInTerminal, .openInCodeEditor: session.directory != nil && (targets?.count ?? 0) <= 1
-        case .addToFavorites: folderToFavorite(from: targets) != nil
-        case .newTab, .closeTab, .toggleSidebar: true
+        case .quickLook: return !isEditingText && (inContext || browserIsFocused)
+        case .newFolder: return !isEditingText
+        case .addToFavorites: return targets.single.map { sidebarFavorites.canAdd($0.url) } == true
         case .increaseDetailsSize, .decreaseDetailsSize:
-            session.visibleLayout == .details && session.renameDraft == nil && !isEditingText
-                && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
+            return !isEditingText && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
+        default: return true
         }
-    }
-
-    private func folderToFavorite(from targets: [FileEntry]?) -> URL? {
-        if let targets, targets.count != 1 { return nil }
-        guard let entry = targets?.first ?? session.selectedEntry, entry.isFolder,
-              sidebarFavorites.canAdd(entry.url) else { return nil }
-        return entry.url
     }
 
     private func performMenuAction(_ action: ExplorerAction) {
@@ -1213,7 +1176,13 @@ struct ExplorerView: View {
         perform(action)
     }
 
-    private func perform(_ action: ExplorerAction, targets: [FileEntry]? = nil) {
+    private func perform(_ action: ExplorerAction, context: CommandTargets? = nil) {
+        let targets = context ?? session.commandTargets
+        guard available(action, targets: targets, inContext: context != nil) else { return }
+        execute(action, targets: targets, inContext: context != nil)
+    }
+
+    private func execute(_ action: ExplorerAction, targets: CommandTargets, inContext: Bool) {
         guard let window = commandWindow else { return }
         switch action {
         case .back:
@@ -1225,10 +1194,9 @@ struct ExplorerView: View {
         case .refresh:
             session.refreshCurrentFolder()
         case .newFolder:
-            guard available(action) else { return }
             requestNewFolder(in: window)
         case .openInTerminal, .openInCodeEditor:
-            openDevelopmentTool(action, entry: targets?.first, in: window)
+            openDevelopmentTool(action, entry: targets.single, in: window)
         case .editPath:
             session.cancelRename()
             gridFocusRequest = nil
@@ -1236,7 +1204,6 @@ struct ExplorerView: View {
             if pathDraft == nil { pathDraft = session.directory?.path ?? "" }
             pathFocusRequest = UUID()
         case .find:
-            guard available(.find) else { return }
             gridFocusRequest = nil
             pathDraft = nil
             session.beginSearch()
@@ -1245,32 +1212,27 @@ struct ExplorerView: View {
             session.endSearch()
             focusBrowser()
         case .open:
-            if let entry = targets?.first ?? session.selectedEntry { activate(entry) }
+            if let entry = targets.single { activate(entry) }
         case .quickLook:
-            guard available(action, targets: targets), let url = targets?.first?.url ?? previewURL, window.isKeyWindow else { return }
-            if targets != nil { focusBrowser() }
+            guard let url = targets.single?.url, window.isKeyWindow else { return }
+            if inContext { focusBrowser() }
             showQuickLook(url, in: window)
         case .rename:
-            if let entry = targets?.first { session.selection = [entry.url] }
-            guard available(.rename) else { return }
+            if inContext, let entry = targets.single { session.selection = [entry.url] }
             gridFocusRequest = nil
             pathDraft = nil
             focus = nil
             session.beginRename()
         case .trash:
-            if let targets {
-                session.moveToTrash(targets)
-            } else {
-                session.moveSelectionToTrash()
-            }
+            session.moveToTrash(targets.entries)
         case .copyFiles, .cutFiles:
-            let urls = targets?.map(\.url) ?? session.selectedURLs
+            let urls = targets.urls
             let operation: TransferOperation = action == .cutFiles ? .move : .copy
             if !urls.isEmpty, !clipboard.write(urls, for: operation) {
                 session.reportClipboardFailure(for: urls, operation: operation)
             }
         case .copyPath, .copyCurrentFolderPath:
-            let selection = action == .copyPath ? targets?.map(\.url) ?? session.selectedURLs : []
+            let selection = action == .copyPath ? targets.urls : []
             let urls = selection.isEmpty ? [session.directory].compactMap { $0 } : selection
             if clipboard.writePaths(urls) {
                 let confirmation = PathCopyConfirmation(count: urls.count)
@@ -1280,7 +1242,7 @@ struct ExplorerView: View {
         case .pasteFiles:
             session.paste(from: clipboard)
         case .addToFavorites:
-            if let folder = folderToFavorite(from: targets) { sidebarFavorites.add(folder) }
+            if let folder = targets.single { sidebarFavorites.add(folder.url) }
         case .toggleSidebar:
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 sidebarIsVisible.toggle()
@@ -1293,7 +1255,7 @@ struct ExplorerView: View {
         case .closeTab:
             closeTab(session)
         case .increaseDetailsSize, .decreaseDetailsSize:
-            guard available(action), let next = detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) else { return }
+            guard let next = detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) else { return }
             detailsSize = next
             preferences.set(next.rawValue, forKey: DefaultsKey.detailsSize)
         }
@@ -1301,11 +1263,9 @@ struct ExplorerView: View {
 
     private func requestNewFolder(in window: NSWindow) {
         let session = self.session
-        let scope = session.itemScope
-        let activation = tabActivation
+        let scope = tabs.commandScope
         Task { @MainActor in
-            guard commandWindow === window, session === self.session, tabActivation == activation,
-                  session.itemScope == scope, available(.newFolder) else { return }
+            guard commandWindow === window, tabs.commandScope == scope, available(.newFolder) else { return }
             let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
             field.placeholderString = "Folder Name"
             field.setAccessibilityLabel("Folder Name")
@@ -1316,8 +1276,7 @@ struct ExplorerView: View {
             alert.addButton(withTitle: "Cancel")
             alert.window.initialFirstResponder = field
             let response = await alert.beginSheetModal(for: window)
-            guard windowReference.window === window, session === self.session, tabActivation == activation,
-                  session.itemScope == scope else { return }
+            guard windowReference.window === window, tabs.commandScope == scope else { return }
             if response == .alertFirstButtonReturn { session.createFolder(named: field.stringValue) }
             restoreFocus(afterPromptFor: session)
         }
@@ -1326,7 +1285,7 @@ struct ExplorerView: View {
     private func openDevelopmentTool(_ action: ExplorerAction, entry: FileEntry?, in window: NSWindow) {
         let session = self.session
         guard let directory = session.directory else { return }
-        let scope = session.itemScope
+        let scope = tabs.commandScope
         let target = entry?.url ?? directory
         if action == .openInTerminal {
             let folder = entry?.isFolder == false ? target.deletingLastPathComponent() : target
@@ -1340,11 +1299,10 @@ struct ExplorerView: View {
             performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
             return
         }
-        let activation = tabActivation
         Task { @MainActor in
-            guard commandWindow === window, session === self.session, tabActivation == activation, session.itemScope == scope,
+            guard commandWindow === window, tabs.commandScope == scope,
                   let editor = await DevelopmentApplication.codeEditor.choose(in: window), windowReference.window === window,
-                  session === self.session, tabActivation == activation, session.itemScope == scope else { return }
+                  tabs.commandScope == scope else { return }
             if let entry, session.entries(matching: [entry.url]) == nil { return }
             preferences.set(editor.path, forKey: DevelopmentApplication.codeEditor.pathKey)
             performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
@@ -1370,14 +1328,8 @@ struct ExplorerView: View {
     private func didSwitchTab(from previous: BrowserSession) {
         guard previous !== session else { return }
         if previous.renameDraft?.isSubmitting == false { previous.cancelRename() }
-        tabActivation = UUID()
         pathDraft = nil
         focusBrowser()
-    }
-
-    private var previewURL: URL? {
-        guard let entry = session.selectedEntry, !entry.isFolder else { return nil }
-        return entry.url
     }
 
     private func showQuickLook(_ url: URL, in window: NSWindow) {
@@ -1420,7 +1372,7 @@ struct ExplorerView: View {
         if entry.isFolder {
             follow(session.visit(entry.url))
         } else {
-            performFileApplicationAction(.open, file: entry.url, in: session, scope: session.itemScope)
+            performFileApplicationAction(.open, file: entry.url, in: session, scope: tabs.commandScope)
         }
     }
 
@@ -1444,11 +1396,11 @@ struct ExplorerView: View {
     private func follow(_ request: Task<Void, Never>?) {
         guard let request else { return }
         let session = self.session
-        let activation = tabActivation
+        let activation = tabs.activation
         let editRequest = pathFocusRequest
         Task {
             await request.value
-            guard tabActivation == activation, pathFocusRequest == editRequest, !request.isCancelled,
+            guard tabs.activation == activation, pathFocusRequest == editRequest, !request.isCancelled,
                   session.error == nil, session.directory != nil else { return }
             focusBrowser()
         }
