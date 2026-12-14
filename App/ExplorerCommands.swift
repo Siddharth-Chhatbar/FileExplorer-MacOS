@@ -146,69 +146,106 @@ struct FileContextActions {
         case openWith(URL)
         case selectDefaultApplication
         case share
-    }
 
-    let groups: [[ExplorerAction]]
-    let applications: [URL]
-    let canShare: Bool
-    let perform: (Action) -> Void
-
-    @ViewBuilder
-    var buttons: some View {
-        ForEach(groups, id: \.self) { group in
-            if group != groups.first { Divider() }
-            ForEach(group, id: \.self) { action in
-                Button(action.title) { perform(.explorer(action)) }
+        @MainActor var title: String {
+            switch self {
+            case let .explorer(action): action.title
+            case let .openWith(url): FileContextActions.applicationName(url)
+            case .selectDefaultApplication: "Select Default App…"
+            case .share: "Share"
             }
         }
-        if canShare {
-            Divider()
+
+        @MainActor var icon: NSImage? {
+            guard case let .openWith(url) = self else { return nil }
+            return FileContextActions.applicationIcon(url)
+        }
+    }
+
+    private enum Entry {
+        case button(Action)
+        case separator
+        case submenu(String, [Entry])
+    }
+
+    private let entries: [Entry]
+    private let perform: (Action) -> Void
+
+    init?(
+        context: CommandTargets,
+        applications: [URL],
+        available: (ExplorerAction, CommandTargets) -> Bool,
+        perform: @escaping (Action) -> Void
+    ) {
+        let groups = context.count == 0 ? ExplorerAction.folderContextGroups : ExplorerAction.fileContextGroups
+        var entries: [Entry] = []
+        for group in groups {
+            let actions = group.filter { available($0, context.forAction($0)) }
+            guard !actions.isEmpty else { continue }
+            if !entries.isEmpty { entries.append(.separator) }
+            entries += actions.map { .button(.explorer($0)) }
+        }
+        guard !entries.isEmpty else { return nil }
+        if context.single?.isFolder == false {
+            entries.append(.separator)
             if !applications.isEmpty {
-                Menu("Open With") {
-                    ForEach(applications, id: \.self) { url in
-                        Button {
-                            perform(.openWith(url))
-                        } label: {
-                            Label {
-                                Text(Self.applicationName(url))
-                            } icon: {
-                                Image(nsImage: Self.applicationIcon(url))
-                            }
-                            .labelStyle(.titleAndIcon)
+                var choices = applications.map { Entry.button(.openWith($0)) }
+                choices.append(.separator)
+                choices.append(.button(.selectDefaultApplication))
+                entries.append(.submenu("Open With", choices))
+            }
+            entries.append(.button(.share))
+        }
+        self.entries = entries
+        self.perform = perform
+    }
+
+    var buttons: some View { Buttons(entries: entries, perform: perform) }
+
+    private struct Buttons: View {
+        let entries: [Entry]
+        let perform: (Action) -> Void
+
+        var body: some View {
+            ForEach(entries.indices, id: \.self) { index in
+                switch entries[index] {
+                case let .button(action):
+                    Button {
+                        perform(action)
+                    } label: {
+                        if let icon = action.icon {
+                            Label { Text(action.title) } icon: { Image(nsImage: icon) }
+                                .labelStyle(.titleAndIcon)
+                        } else {
+                            Text(action.title)
                         }
                     }
+                case .separator:
                     Divider()
-                    Button("Select Default App…") { perform(.selectDefaultApplication) }
+                case let .submenu(title, children):
+                    Menu(title) { Buttons(entries: children, perform: perform) }
                 }
             }
-            Button("Share") { perform(.share) }
         }
     }
 
-    var menu: NSMenu {
-        let menu = NSMenu()
-        for group in groups {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            for action in group {
-                menu.addItem(Item(title: action.title) { perform(.explorer(action)) })
-            }
-        }
-        if canShare {
-            menu.addItem(.separator())
-            if !applications.isEmpty {
-                let submenu = NSMenu(title: "Open With")
-                for url in applications {
-                    let item = Item(title: Self.applicationName(url)) { perform(.openWith(url)) }
-                    item.image = Self.applicationIcon(url)
-                    submenu.addItem(item)
-                }
-                submenu.addItem(.separator())
-                submenu.addItem(Item(title: "Select Default App…") { perform(.selectDefaultApplication) })
-                let item = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
-                item.submenu = submenu
+    var menu: NSMenu { menu(for: entries, title: "") }
+
+    private func menu(for entries: [Entry], title: String) -> NSMenu {
+        let menu = NSMenu(title: title)
+        for entry in entries {
+            switch entry {
+            case let .button(action):
+                let item = Item(title: action.title) { perform(action) }
+                item.image = action.icon
+                menu.addItem(item)
+            case .separator:
+                menu.addItem(.separator())
+            case let .submenu(title, children):
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.submenu = self.menu(for: children, title: title)
                 menu.addItem(item)
             }
-            menu.addItem(Item(title: "Share") { perform(.share) })
         }
         return menu
     }

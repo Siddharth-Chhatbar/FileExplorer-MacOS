@@ -1104,15 +1104,12 @@ struct ExplorerView: View {
               let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return nil }
         let scope = tabs.commandScope
         let context = CommandTargets(entries: entries, clickedURL: clickedURL)
-        let candidates = urls.isEmpty ? ExplorerAction.folderContextGroups : ExplorerAction.fileContextGroups
-        let groups = candidates.map { group in
-            group.filter { available($0, targets: context.forAction($0), inContext: true) }
-        }.filter { !$0.isEmpty }
-        guard !groups.isEmpty else { return nil }
-        let file = entries.count == 1 && entries.first?.isFolder == false ? entries.first?.url : nil
+        let file = context.single.flatMap { $0.isFolder ? nil : $0.url }
         let applications = file.map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
         let menuLocation = window.mouseLocationOutsideOfEventStream
-        return FileContextActions(groups: groups, applications: applications, canShare: file != nil) { action in
+        return FileContextActions(context: context, applications: applications, available: {
+            available($0, targets: $1, inContext: true)
+        }) { action in
             guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
                   !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
                   tabs.commandScope == scope,

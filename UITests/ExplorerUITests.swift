@@ -756,6 +756,12 @@ final class ExplorerUITests: XCTestCase {
                         XCTAssertTrue(sheet.buttons["Set Default"].isEnabled)
                         sheet.buttons["Cancel"].click()
                         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+
+                        item(clicked).rightClick()
+                        let share = try XCTUnwrap(app.menuItems.matching(identifier: "Share")
+                            .allElementsBoundByIndex.first(where: { $0.isHittable }))
+                        share.click()
+                        app.typeKey(.escape, modifierFlags: [])
                         item(clicked).rightClick()
                     }
                     let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
