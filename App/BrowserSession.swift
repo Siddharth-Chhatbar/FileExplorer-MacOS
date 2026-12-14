@@ -96,12 +96,12 @@ final class BrowserSession: Identifiable {
 
     struct Snapshot {
         let directory: URL
-        var rows: [FileEntry]
+        var listing: FileListing
     }
 
     struct Search {
         var query = ""
-        var rows: [FileEntry] = []
+        var listing = FileListing()
         var skippedFolders: [SearchReader.SkippedFolder] = []
         var isSearching = false
     }
@@ -279,16 +279,17 @@ final class BrowserSession: Identifiable {
     private(set) var itemScope = UUID()
     private var runningTransfers = 0
     private var pendingCopyReplacements: [PendingCopyReplacement] = []
-    private var directorySelection: Set<URL> = []
-    private var searchSelection: Set<URL> = []
+
+    var listing: FileListing { search?.listing ?? snapshot?.listing ?? FileListing() }
 
     var selection: Set<URL> {
-        get { search == nil ? directorySelection : searchSelection }
+        get { listing.selection }
         set {
+            guard newValue != selection else { return }
             if search == nil {
-                directorySelection = newValue
-            } else if searchSelection != newValue {
-                searchSelection = newValue
+                snapshot?.listing.select(newValue)
+            } else {
+                search?.listing.select(newValue)
                 searchRequest?.selectionToRestore.removeAll()
             }
         }
@@ -298,7 +299,7 @@ final class BrowserSession: Identifiable {
         runningTransfers == 0 ? pendingCopyReplacements.first?.request : nil
     }
     var directory: URL? { snapshot?.directory }
-    var rows: [FileEntry] { search?.rows ?? snapshot?.rows ?? [] }
+    var rows: [FileEntry] { listing.rows }
     var visibleLayout: BrowseLayout { search == nil ? browseLayout : .details }
     var canGoBack: Bool { cursor > 0 }
     var canGoForward: Bool { cursor + 1 < history.count }
@@ -307,23 +308,8 @@ final class BrowserSession: Identifiable {
         return directory.deletingLastPathComponent()
     }
 
-    @ObservationIgnored private var lastSelectedIndex: Int?
-
-    var selectedEntry: FileEntry? {
-        let selection = selection
-        guard selection.count == 1, let selected = selection.first else { return nil }
-        let rows = rows
-        if let index = lastSelectedIndex, rows.indices.contains(index), rows[index].url == selected {
-            return rows[index]
-        }
-        lastSelectedIndex = rows.firstIndex { $0.url == selected }
-        return lastSelectedIndex.map { rows[$0] }
-    }
-
-    var commandTargets: CommandTargets {
-        if selection.count > 1 { return CommandTargets(rows: rows, selection: selection) }
-        return CommandTargets(entries: selectedEntry.map { [$0] } ?? [])
-    }
+    var selectedEntry: FileEntry? { listing.selectedEntry }
+    var commandTargets: CommandTargets { CommandTargets(listing: listing) }
 
     func canPerform(_ action: ExplorerAction, on targets: CommandTargets) -> Bool {
         switch action {
@@ -346,12 +332,6 @@ final class BrowserSession: Identifiable {
     }
 
     var selectedURLs: [URL] { commandTargets.urls }
-
-    func entries(matching urls: Set<URL>) -> [FileEntry]? {
-        guard !urls.isEmpty, urls.count <= rows.count else { return nil }
-        let entries = rows.filter { urls.contains($0.url) }
-        return entries.count == urls.count ? entries : nil
-    }
 
     var canMoveToTrash: Bool { !isTrashing && renameDraft == nil }
 
@@ -390,7 +370,7 @@ final class BrowserSession: Identifiable {
         }
         guard let search else { return }
         recentHistory?.recordSearch(search.query)
-        if searchSelection.isEmpty, let first = search.rows.first {
+        if search.listing.selection.isEmpty, let first = search.listing.rows.first {
             selection = [first.url]
         }
     }
@@ -402,14 +382,12 @@ final class BrowserSession: Identifiable {
         searchRequest?.task.cancel()
         searchRequest = nil
         search = nil
-        searchSelection = []
     }
 
     private func startSearch(_ query: String, restoring selectionToRestore: Set<URL>) -> Task<Void, Never>? {
         itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
-        searchSelection = []
         search = Search(query: query)
         guard !query.isEmpty, let directory else { return nil }
         search?.isSearching = true
@@ -427,14 +405,10 @@ final class BrowserSession: Identifiable {
     }
 
     private func receive(_ batch: SearchReader.Batch, fromSearch id: UUID) {
-        guard searchRequest?.id == id, var search, !Task.isCancelled else { return }
+        guard var request = searchRequest, request.id == id, var search, !Task.isCancelled else { return }
         if !batch.rows.isEmpty {
-            search.rows = sort.merging(batch.rows, into: search.rows)
-            if let pending = searchRequest?.selectionToRestore, !pending.isEmpty {
-                let restored = pending.intersection(batch.rows.lazy.map(\.url))
-                searchSelection.formUnion(restored)
-                searchRequest?.selectionToRestore.subtract(restored)
-            }
+            search.listing.merge(batch.rows, using: sort, restoring: &request.selectionToRestore)
+            searchRequest = request
         }
         search.skippedFolders.append(contentsOf: batch.skippedFolders)
         self.search = search
@@ -784,12 +758,8 @@ final class BrowserSession: Identifiable {
     func applySort(_ sort: EntrySort) {
         guard self.sort != sort else { return }
         self.sort = sort
-        if let rows = snapshot?.rows {
-            snapshot?.rows = rows.sorted(using: sort)
-        }
-        if let rows = search?.rows {
-            search?.rows = rows.sorted(using: sort)
-        }
+        snapshot?.listing.sort(using: sort)
+        search?.listing.sort(using: sort)
     }
 
     private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
@@ -847,8 +817,7 @@ final class BrowserSession: Identifiable {
         }
 
         let rows = sort == requestedSort ? rows : rows.sorted(using: sort)
-        snapshot = Snapshot(directory: url, rows: rows)
-        selection = rows.first.map { [$0.url] } ?? []
+        snapshot = Snapshot(directory: url, listing: FileListing(rows: rows))
     }
 
     private func refresh(afterChanging affectedPaths: Set<String>, searchRoots: Set<URL>) -> [Task<Void, Never>] {
@@ -863,7 +832,7 @@ final class BrowserSession: Identifiable {
             requests.append(refreshListing(in: destination, pendingRename: renameDraft))
         }
         if searchRoots.contains(destination), let search, !search.query.isEmpty {
-            var restore = searchSelection.union(searchRequest?.selectionToRestore ?? [])
+            var restore = search.listing.selection.union(searchRequest?.selectionToRestore ?? [])
             if let draft = renameDraft, case let .renamed(renamedURL) = draft.state {
                 if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
                 cancelRename()
@@ -883,12 +852,12 @@ final class BrowserSession: Identifiable {
                 let sorted = try await Self.sortedRows(in: destination, by: requestedSort, read: readDirectory)
                 guard !Task.isCancelled, let self, directory == destination else { return }
                 let rows = sort == requestedSort ? sorted : sorted.sorted(using: sort)
-                snapshot?.rows = rows
+                var restore = snapshot?.listing.selection ?? []
                 if let draft = pendingRename, case let .renamed(renamedURL) = draft.state {
-                    if directorySelection.remove(draft.source) != nil { directorySelection.insert(renamedURL) }
+                    if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
                     if renameDraft === draft { cancelRename() }
                 }
-                directorySelection.formIntersection(rows.lazy.map(\.url))
+                snapshot?.listing.replaceRows(rows, restoring: restore)
             } catch {
                 guard !Task.isCancelled, let self, directory == destination else { return }
                 let reason = error.localizedDescription
@@ -918,27 +887,32 @@ final class BrowserSession: Identifiable {
 }
 
 struct CommandTargets {
-    private let rows: [FileEntry]
-    private let selection: Set<URL>?
+    private let listing: FileListing?
+    private let resolved: [FileEntry]
     private let clicked: FileEntry?
 
     init(entries: [FileEntry], clickedURL: URL? = nil) {
-        rows = entries
-        selection = nil
+        listing = nil
+        resolved = entries
         clicked = clickedURL.flatMap { url in entries.first { $0.url == url } }
     }
 
-    fileprivate init(rows: [FileEntry], selection: Set<URL>) {
-        self.rows = rows
-        self.selection = selection
+    fileprivate init(listing: FileListing) {
+        if listing.selection.count > 1 {
+            self.listing = listing
+            resolved = []
+        } else {
+            self.listing = nil
+            resolved = listing.selectedEntry.map { [$0] } ?? []
+        }
         clicked = nil
     }
 
-    var count: Int { selection?.count ?? rows.count }
-    var single: FileEntry? { count == 1 ? rows.first : nil }
+    var count: Int { listing?.selection.count ?? resolved.count }
+    var single: FileEntry? { resolved.count == 1 ? resolved.first : nil }
     var entries: [FileEntry] {
-        guard let selection else { return rows }
-        return rows.filter { selection.contains($0.url) }
+        guard let listing else { return resolved }
+        return listing.entries(matching: listing.selection) ?? []
     }
     var urls: [URL] { entries.map(\.url) }
 
