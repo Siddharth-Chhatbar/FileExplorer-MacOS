@@ -5,6 +5,44 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func contextMenusGroupCommandsAndOfferSharingOnlyForOneFile() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            try Data().write(to: root.appending(path: "note.txt"))
+            let app = root.appending(path: "Reader.app", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+            await session.visit(root).value
+            let folder = try #require(session.rows.first { $0.name == "A" })
+            let file = try #require(session.rows.first { $0.name == "note.txt" })
+
+            @MainActor func menu(_ entries: [FileEntry], applications: [URL] = []) throws -> NSMenu {
+                let context = CommandTargets(entries: entries, clickedURL: entries.first?.url)
+                let actions = FileContextActions(context: context, applications: applications, available: {
+                    session.canPerform($0, on: $1)
+                }, perform: { _ in })
+                return try #require(actions).menu
+            }
+
+            @MainActor func titles(_ menu: NSMenu) -> [String] {
+                menu.items.map { $0.isSeparatorItem ? "|" : $0.title }
+            }
+
+            let tools = ["Open in Terminal", "Open in Code Editor", "|"]
+            let transfers = ["Cut Files", "Copy Files", "Copy Path", "Move to Trash"]
+            let fileCommands = ["Open", "Quick Look", "Rename", "|"] + tools + transfers
+            #expect(try titles(menu([])) == ["New Folder", "|"] + tools + ["Copy Current Folder Path"])
+            #expect(try titles(menu([folder])) == ["Open", "Rename", "Add to Favorites", "|"] + tools + transfers)
+            #expect(try titles(menu([file, folder])) == tools + transfers)
+            #expect(try titles(menu([file])) == fileCommands + ["|", "Share"])
+            let compatible = try menu([file], applications: [app])
+            #expect(titles(compatible) == fileCommands + ["|", "Open With", "Share"])
+            let submenu = try #require(compatible.item(withTitle: "Open With")?.submenu)
+            #expect(titles(submenu) == ["Reader", "|", "Select Default App…"])
+            #expect(submenu.items.first?.image != nil)
+        }
+    }
+
     @Test func commandsUseTheSelectionUnlessTheActionTargetsTheClickedItem() async throws {
         try await withFixture { root in
             let session = BrowserSession()
