@@ -80,6 +80,71 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func equalSearchNamesKeepDistinctTargetsAndExitRestoresFolderSelection() async throws {
+        try await withFixture { root in
+            try Data().write(to: root.appending(path: "A/report.txt"))
+            try Data().write(to: root.appending(path: "B/report.txt"))
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let folder = try #require(session.rows.last?.url)
+            session.selection = [folder]
+            session.beginSearch()
+            await session.updateSearch("report")?.value
+            #expect(session.rows.map(\.name) == ["report.txt", "report.txt"])
+            let first = try #require(session.rows.first { $0.containingFolder.lastPathComponent == "A" }?.url)
+            let second = try #require(session.rows.first { $0.containingFolder.lastPathComponent == "B" }?.url)
+            session.selection = [second, first]
+            #expect(session.selectedURLs == [first, second])
+            session.selection = [second]
+            #expect(session.selectedEntry?.url == second)
+            session.endSearch()
+            #expect(session.selectedURLs == [folder])
+            #expect(session.listing.entries(matching: [folder, second]) == nil)
+        }
+    }
+
+    @Test func reversedRangeIncludesBothEndpointsAndRefreshDropsOnlyMissingTargets() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let urls = session.rows.map(\.url)
+            try #require(urls.count == 3)
+            session.selection = session.listing.urls(from: 2, through: 0)
+            #expect(session.selectedURLs == urls)
+            session.applySort(EntrySort(order: .reverse))
+            #expect(session.selectedURLs == Array(urls.reversed()))
+            try FileManager.default.removeItem(at: urls[1])
+            await session.createFolder(named: "D")?.value
+            #expect(session.selectedURLs == [urls[2], urls[0]])
+            #expect(session.listing.entries(matching: Set(urls)) == nil)
+            #expect(session.listing.entries(matching: [urls[1]]) == nil)
+        }
+    }
+
+    @Test func lookupMatchesAnIndexRebuiltAfterSortingAndReplacingRows() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let original = session.rows.map(\.url)
+
+            func checkLookup(_ listing: FileListing) {
+                let index = Dictionary(uniqueKeysWithValues: listing.rows.enumerated().map { ($0.element.url, $0.offset) })
+                for url in original {
+                    #expect(listing.index(of: url) == index[url])
+                }
+            }
+
+            checkLookup(session.listing)
+            session.applySort(EntrySort(order: .reverse))
+            checkLookup(session.listing)
+            await session.visit(root.appending(path: "A", directoryHint: .isDirectory)).value
+            checkLookup(session.listing)
+        }
+    }
+
     @Test func switchingTabsChangingItemsOrClosingTheWindowInvalidatesPendingCommands() async throws {
         try await withFixture { root in
             let tabs = BrowserTabs()

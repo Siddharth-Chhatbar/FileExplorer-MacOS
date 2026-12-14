@@ -747,8 +747,8 @@ struct ExplorerView: View {
 
     private func searchFeedback(_ search: BrowserSession.Search) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            let status = search.isSearching ? "Searching…" : search.rows.isEmpty ? "No results" :
-                (search.rows.count == 1 ? "1 result" : "\(search.rows.count.formatted()) results")
+            let status = search.isSearching ? "Searching…" : search.listing.rows.isEmpty ? "No results" :
+                (search.listing.rows.count == 1 ? "1 result" : "\(search.listing.rows.count.formatted()) results")
             Text(status)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("search-status")
@@ -1101,7 +1101,7 @@ struct ExplorerView: View {
     private func contextActions(for urls: Set<URL>, clickedURL: URL?, in session: BrowserSession, layout: BrowseLayout) -> FileContextActions? {
         guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
               !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
-              let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return nil }
+              let entries = urls.isEmpty ? [] : session.listing.entries(matching: urls) else { return nil }
         let scope = tabs.commandScope
         let context = CommandTargets(entries: entries, clickedURL: clickedURL)
         let file = context.single.flatMap { $0.isFolder ? nil : $0.url }
@@ -1113,7 +1113,7 @@ struct ExplorerView: View {
             guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
                   !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
                   tabs.commandScope == scope,
-                  let entries = urls.isEmpty ? [] : session.entries(matching: urls) else { return }
+                  let entries = urls.isEmpty ? [] : session.listing.entries(matching: urls) else { return }
             switch action {
             case let .explorer(action):
                 let context = CommandTargets(entries: entries, clickedURL: clickedURL)
@@ -1128,7 +1128,7 @@ struct ExplorerView: View {
                           let application = await FileContextActions.selectDefaultApplication(for: file, from: applications, in: window),
                           windowReference.window === window, tabs.commandScope == scope,
                           session.visibleLayout == layout,
-                          session.entries(matching: urls)?.first?.isFolder == false else { return }
+                          session.listing.entries(matching: urls)?.first?.isFolder == false else { return }
                     performFileApplicationAction(.setDefault(application), file: file, in: session, scope: scope)
                 }
             case .share:
@@ -1300,7 +1300,7 @@ struct ExplorerView: View {
             guard commandWindow === window, tabs.commandScope == scope,
                   let editor = await DevelopmentApplication.codeEditor.choose(in: window), windowReference.window === window,
                   tabs.commandScope == scope else { return }
-            if let entry, session.entries(matching: [entry.url]) == nil { return }
+            if let entry, session.listing.entries(matching: [entry.url]) == nil { return }
             preferences.set(editor.path, forKey: DevelopmentApplication.codeEditor.pathKey)
             performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
         }
@@ -1336,7 +1336,7 @@ struct ExplorerView: View {
         previewedSelection = nil
         quickLook.show(url, in: window) { [weak session, tabs, columns = $gridColumnCount, revealed = $previewedSelection] current, arrow in
             guard let session, session === tabs.active, session.itemScope == scope, session.visibleLayout == layout,
-                  let next = Self.previewNeighbor(of: current, in: session.rows, arrow: arrow,
+                  let next = Self.previewNeighbor(of: current, in: session.listing, arrow: arrow,
                                                   columns: layout == .details ? nil : columns.wrappedValue) else { return nil }
             session.selection = [next]
             revealed.wrappedValue = next
@@ -1344,8 +1344,9 @@ struct ExplorerView: View {
         }
     }
 
-    private static func previewNeighbor(of url: URL, in rows: [FileEntry], arrow: BrowserArrow, columns: Int?) -> URL? {
-        guard let index = rows.firstIndex(where: { $0.url == url }) else { return nil }
+    private static func previewNeighbor(of url: URL, in listing: FileListing, arrow: BrowserArrow, columns: Int?) -> URL? {
+        guard let index = listing.index(of: url) else { return nil }
+        let rows = listing.rows
         let bounds: Range<Int>
         switch arrow {
         case .left, .right:

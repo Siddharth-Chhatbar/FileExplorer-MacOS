@@ -127,7 +127,7 @@ struct DetailsTable: View {
             }
             sizeActions
         } primaryAction: { urls in
-            if let entry = singleEntry(in: urls) { activate(entry) }
+            if let entry = session.listing.singleEntry(in: urls) { activate(entry) }
         }
     }
 
@@ -232,11 +232,6 @@ struct DetailsTable: View {
         } set: { comparators in
             if let sort = comparators.first { session.applySort(sort) }
         }
-    }
-
-    private func singleEntry(in urls: Set<URL>) -> FileEntry? {
-        guard urls.count == 1, let url = urls.first else { return nil }
-        return session.rows.first { $0.url == url }
     }
 }
 

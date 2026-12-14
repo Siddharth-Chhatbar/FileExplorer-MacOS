@@ -287,7 +287,7 @@ struct FilePaneDrag: NSViewRepresentable {
                     guard hypot(origin.x - point.x, origin.y - point.y) >= 4 else { return true }
                     gesture = nil
                     let urls: Set<URL> = selection.contains(url) ? selection : [url]
-                    guard let entries = session.entries(matching: urls) else { return false }
+                    guard let entries = session.listing.entries(matching: urls) else { return false }
                     startDrag(entries, primary: url, with: event)
                     return true
                 case let .empty(origin, selection, modifiers):
@@ -351,10 +351,10 @@ struct FilePaneDrag: NSViewRepresentable {
             if let tileFrames {
                 return Set(tileFrames.lazy.filter { $0.rect.intersects(rect) }.map(\.url))
             }
-            guard let table = detailsTable, let rows = session?.rows else { return [] }
+            guard let table = detailsTable, let listing = session?.listing else { return [] }
             let range = table.rows(in: table.convert(rect, from: self))
-            guard range.length > 0, range.location < rows.count else { return [] }
-            return Set(rows[range.location..<min(NSMaxRange(range), rows.count)].lazy.map(\.url))
+            guard range.length > 0, range.location < listing.rows.count else { return [] }
+            return listing.urls(from: range.location, through: min(NSMaxRange(range), listing.rows.count) - 1)
         }
 
         private var fileArea: CGRect {
@@ -417,7 +417,7 @@ struct FilePaneDrag: NSViewRepresentable {
                 }
                 if hypot(origin.x - point.x, origin.y - point.y) >= 4 {
                     let urls: Set<URL> = selection.contains(item.url) ? selection : [item.url]
-                    guard let session, scope == session.itemScope, let entries = session.entries(matching: urls) else { return true }
+                    guard let session, scope == session.itemScope, let entries = session.listing.entries(matching: urls) else { return true }
                     startDrag(entries, primary: item.url, with: event)
                     return true
                 }

@@ -1087,6 +1087,42 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testSelectionAtTheEndOfALargeListingSurvivesLayoutChangeAndRefresh() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "Large")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            for index in 1...10_000 {
+                try Data().write(to: folder.appending(path: String(format: "%05d.txt", index)))
+            }
+            let first = folder.appending(path: "00001.txt")
+            let second = folder.appending(path: "00002.txt")
+            let window = app.windows.firstMatch
+            if window.frame.width < 1100 { resize(window, to: 1100) }
+            let origin = window.frame.origin
+            let header = nameHeader(in: app).screenPoint
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch.frame
+            let corner = window.coordinate(withNormalizedOffset: .zero)
+            let sortButton = corner.withOffset(CGVector(dx: header.x - origin.x, dy: header.y - origin.y))
+            let layoutButton = corner.withOffset(CGVector(dx: layout.midX - origin.x, dy: layout.midY - origin.y))
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            app.typeKey(.downArrow, modifierFlags: .shift)
+            copyFiles([first, second], in: app)
+            sortButton.click()
+            copyFiles([second, first], in: app)
+
+            layoutButton.click()
+            app.typeKey("s", modifierFlags: [])
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(app.descendants(matching: .any)["folder-icon-grid"].firstMatch.waitForExistence(timeout: 5))
+            copyFiles([second, first], in: app)
+            try FileManager.default.removeItem(at: first)
+            app.typeKey("r", modifierFlags: .command)
+            XCTAssertTrue(app.staticTexts["1 of \(9_999.formatted()) selected"].waitForExistence(timeout: 10))
+            copyFiles([second], in: app)
+        }
+    }
+
     func testRefreshUpdatesOnlyTheActiveTabAndKeepsItsHistorySortAndSurvivingSelection() throws {
         try withExplorer { app, root in
             let a = root.appending(path: "A")

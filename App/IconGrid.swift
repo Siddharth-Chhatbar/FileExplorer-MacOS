@@ -77,10 +77,9 @@ struct IconGrid: View {
                     if let first = session.rows.first { scroll.scrollTo(first.url, anchor: .topLeading) }
                 }
                 .onChange(of: size, initial: true) {
-                    let selection = session.selection
-                    guard !selection.isEmpty else { return }
-                    let first = selection.count == 1 ? selection.first : session.rows.first { selection.contains($0.url) }?.url
-                    if let first { scroll.scrollTo(first) }
+                    if let first = session.listing.firstSelectedURL {
+                        scroll.scrollTo(first)
+                    }
                 }
                 .onChange(of: session.renameDraft?.source) { _, source in
                     if let url = source ?? session.selectedEntry?.url { scroll.scrollTo(url) }
@@ -191,13 +190,13 @@ struct IconGrid: View {
         }
     }
 
-    private func select(_ url: URL, extending: Bool, toggling: Bool = false) {
-        let rows = session.rows
-        let selection = session.selection
-        if extending, let start = selectionIndex(preferred: anchor, in: rows),
-           let end = rows.firstIndex(where: { $0.url == url }) {
-            anchor = rows[start].url
-            let range = Set(rows[min(start, end)...max(start, end)].lazy.map(\.url))
+    private func select(_ url: URL, extending: Bool, toggling: Bool = false, targetIndex: Int? = nil) {
+        let listing = session.listing
+        let selection = listing.selection
+        if extending, let start = listing.selectionIndex(preferred: anchor),
+           let end = targetIndex ?? listing.index(of: url) {
+            anchor = listing.rows[start].url
+            let range = listing.urls(from: start, through: end)
             session.selection = toggling ? selection.union(range) : range
         } else if toggling {
             session.selection = selection.symmetricDifference([url])
@@ -216,7 +215,7 @@ struct IconGrid: View {
         guard !rows.isEmpty else { return true }
 
         let target: Int
-        if let origin = selectionIndex(preferred: lead, in: rows) {
+        if let origin = session.listing.selectionIndex(preferred: lead) {
             switch arrow {
             case .up where origin < columns, .down where origin / columns == (rows.count - 1) / columns:
                 target = origin
@@ -228,18 +227,9 @@ struct IconGrid: View {
         }
 
         let url = rows[target].url
-        select(url, extending: extending)
+        select(url, extending: extending, targetIndex: target)
         scroll.scrollTo(url)
         return true
-    }
-
-    private func selectionIndex(preferred: URL?, in rows: [FileEntry]) -> Int? {
-        let selected = session.selection
-        if let preferred, selected.contains(preferred),
-           let index = rows.firstIndex(where: { $0.url == preferred }) {
-            return index
-        }
-        return rows.firstIndex { selected.contains($0.url) }
     }
 }
 
