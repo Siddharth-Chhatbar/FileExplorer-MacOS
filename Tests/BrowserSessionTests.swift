@@ -5,6 +5,64 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func commandsUseTheSelectionUnlessTheActionTargetsTheClickedItem() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            try Data().write(to: root.appending(path: "note.txt"))
+            await session.visit(root).value
+            let a = try #require(session.rows.first { $0.name == "A" }?.url)
+            let b = try #require(session.rows.first { $0.name == "B" }?.url)
+            let file = try #require(session.rows.first { $0.name == "note.txt" }?.url)
+            session.selection = []
+            #expect(!session.canPerform(.open, on: session.commandTargets))
+            #expect(!session.canPerform(.copyFiles, on: session.commandTargets))
+            #expect(session.canPerform(.copyPath, on: session.commandTargets))
+
+            session.selection = [a]
+            #expect(session.canPerform(.open, on: session.commandTargets))
+            #expect(session.canPerform(.rename, on: session.commandTargets))
+            #expect(!session.canPerform(.quickLook, on: session.commandTargets))
+
+            session.selection = [file]
+            #expect(session.canPerform(.quickLook, on: session.commandTargets))
+
+            session.selection = [a, b]
+            let group = session.commandTargets
+            #expect(!session.canPerform(.open, on: group))
+            #expect(!session.canPerform(.rename, on: group))
+            #expect(session.canPerform(.trash, on: group))
+            #expect(group.urls == [a, b])
+            let context = CommandTargets(entries: group.entries, clickedURL: b)
+            #expect(context.forAction(.copyPath).urls == [b])
+            #expect(context.forAction(.openInTerminal).urls == [b])
+            #expect(context.forAction(.copyFiles).urls == [a, b])
+            #expect(context.forAction(.trash).urls == [a, b])
+            #expect(CommandTargets(entries: []).forAction(.openInCodeEditor).urls.isEmpty)
+        }
+    }
+
+    @Test func switchingTabsChangingItemsOrClosingTheWindowInvalidatesPendingCommands() async throws {
+        try await withFixture { root in
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let first = tabs.active
+            await first.visit(root).value
+            let scope = tabs.commandScope
+            await tabs.open(at: root).value
+            #expect(tabs.commandScope != scope)
+            tabs.select(first)
+            #expect(tabs.commandScope != scope)
+            let returned = tabs.commandScope
+            first.beginSearch()
+            #expect(tabs.commandScope != returned)
+            first.endSearch()
+            let beforeClose = tabs.commandScope
+            tabs.closeAll()
+            #expect(tabs.commandScope != beforeClose)
+        }
+    }
+
     @Test func onlySubmittedQueriesAndSuccessfullyOpenedTypedPathsPersist() async throws {
         try await withFixture { root in
             let suite = "local.fileexplorer.tests.\(UUID().uuidString)"

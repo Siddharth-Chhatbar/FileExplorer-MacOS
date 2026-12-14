@@ -320,9 +320,32 @@ final class BrowserSession: Identifiable {
         return lastSelectedIndex.map { rows[$0] }
     }
 
-    var selectedURLs: [URL] {
-        rows.compactMap { selection.contains($0.url) ? $0.url : nil }
+    var commandTargets: CommandTargets {
+        if selection.count > 1 { return CommandTargets(rows: rows, selection: selection) }
+        return CommandTargets(entries: selectedEntry.map { [$0] } ?? [])
     }
+
+    func canPerform(_ action: ExplorerAction, on targets: CommandTargets) -> Bool {
+        switch action {
+        case .back: canGoBack
+        case .forward: canGoForward
+        case .parent: parent != nil
+        case .editPath, .newTab, .closeTab, .toggleSidebar: true
+        case .find, .pasteFiles, .copyCurrentFolderPath, .refresh: directory != nil
+        case .clearSearch: search != nil
+        case .open, .rename: renameDraft == nil && targets.single != nil
+        case .quickLook: renameDraft == nil && targets.single?.isFolder == false
+        case .trash: canMoveToTrash && targets.count > 0
+        case .copyFiles, .cutFiles: targets.count > 0
+        case .copyPath: targets.count > 0 || directory != nil
+        case .newFolder: directory != nil && renameDraft == nil
+        case .openInTerminal, .openInCodeEditor: directory != nil && targets.count <= 1
+        case .addToFavorites: targets.single?.isFolder == true
+        case .increaseDetailsSize, .decreaseDetailsSize: visibleLayout == .details && renameDraft == nil
+        }
+    }
+
+    var selectedURLs: [URL] { commandTargets.urls }
 
     func entries(matching urls: Set<URL>) -> [FileEntry]? {
         guard !urls.isEmpty, urls.count <= rows.count else { return nil }
@@ -554,8 +577,7 @@ final class BrowserSession: Identifiable {
         runTrash: @escaping RunTrash = { await FileOperations.trash($0) }
     ) -> Task<Void, Never>? {
         guard canMoveSelectionToTrash else { return nil }
-        let selected = selection
-        return moveToTrash(rows.filter { selected.contains($0.url) }, runTrash: runTrash)
+        return moveToTrash(commandTargets.entries, runTrash: runTrash)
     }
 
     @discardableResult
@@ -895,9 +917,50 @@ final class BrowserSession: Identifiable {
     }
 }
 
+struct CommandTargets {
+    private let rows: [FileEntry]
+    private let selection: Set<URL>?
+    private let clicked: FileEntry?
+
+    init(entries: [FileEntry], clickedURL: URL? = nil) {
+        rows = entries
+        selection = nil
+        clicked = clickedURL.flatMap { url in entries.first { $0.url == url } }
+    }
+
+    fileprivate init(rows: [FileEntry], selection: Set<URL>) {
+        self.rows = rows
+        self.selection = selection
+        clicked = nil
+    }
+
+    var count: Int { selection?.count ?? rows.count }
+    var single: FileEntry? { count == 1 ? rows.first : nil }
+    var entries: [FileEntry] {
+        guard let selection else { return rows }
+        return rows.filter { selection.contains($0.url) }
+    }
+    var urls: [URL] { entries.map(\.url) }
+
+    func forAction(_ action: ExplorerAction) -> Self {
+        if let clicked, action == .copyPath || ExplorerAction.developmentActions.contains(action) {
+            return Self(entries: [clicked])
+        }
+        return self
+    }
+}
+
 @MainActor
 @Observable
 final class BrowserTabs {
+    struct CommandScope: Equatable {
+        let activation: UUID
+        let items: UUID
+    }
+
+    private(set) var activation = UUID()
+    var commandScope: CommandScope { CommandScope(activation: activation, items: active.itemScope) }
+
     private let makeSession: () -> BrowserSession
     private var activeIndex = 0
     private(set) var sessions: [BrowserSession]
@@ -915,11 +978,13 @@ final class BrowserTabs {
         let session = makeSession()
         sessions.append(session)
         activeIndex = sessions.count - 1
+        activation = UUID()
         return session.visit(directory)
     }
 
     func select(_ session: BrowserSession) {
-        if let index = sessions.firstIndex(where: { $0 === session }) {
+        if session !== active, let index = sessions.firstIndex(where: { $0 === session }) {
+            activation = UUID()
             activeIndex = index
         }
     }
@@ -927,6 +992,7 @@ final class BrowserTabs {
     func close(_ session: BrowserSession) -> Bool {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return true }
         guard sessions.count > 1 else { return false }
+        if session === active { activation = UUID() }
         sessions.remove(at: index)
         if index < activeIndex { activeIndex -= 1 }
         activeIndex = min(activeIndex, sessions.count - 1)
@@ -937,6 +1003,7 @@ final class BrowserTabs {
     func closeActive() -> Bool { close(active) }
 
     func closeAll() {
+        activation = UUID()
         for session in sessions { session.cancelReads() }
     }
 }
