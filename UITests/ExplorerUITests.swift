@@ -2207,10 +2207,10 @@ final class ExplorerUITests: XCTestCase {
     }
 
     private func resize(_ window: XCUIElement, to width: CGFloat) {
-        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
-            .withOffset(CGVector(dx: -2, dy: -2))
-        let target = corner.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
-        corner.click(forDuration: 0.1, thenDragTo: target)
+        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -1, dy: 0))
+        let target = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
+        edge.click(forDuration: 0.1, thenDragTo: target)
     }
 
     private func committedAddress(in app: XCUIApplication) -> XCUIElement {

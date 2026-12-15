@@ -10,6 +10,8 @@ When available, the local `PLAN.md` defines milestone scope, architecture, keybo
 - Keep per-file icon loading and thumbnail caching in `App/FileEntryIcon.swift`. Only Icon Grid requests thumbnails.
 - Use file URLs for row identity and operation targets. Preserve selection across sorting, and reject stale asynchronous results after navigation or a tab closes.
 - Keep the tab list and active tab window-local in `BrowserTabs`. Use the active `BrowserSession` for navigation and file commands.
+- Compose the window in `ExplorerView`. Keep title bar, sidebar, address bar, and operation presentation interactions with their controls. Keep shared focus and command routing in the window.
+- Keep the transfer card's bounds out of file selection gestures in `FilePaneDrag`. Verify that Cancel stops a pending folder copy without changing the selection or publishing a partial folder.
 - Reuse existing code and keep changes scoped to the behavior requested. Name tests for observable behavior, including focus, selection, and filesystem effects.
 
 ## Build and verify
