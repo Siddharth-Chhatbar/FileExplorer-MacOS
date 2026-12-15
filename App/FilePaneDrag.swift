@@ -56,7 +56,12 @@ struct FileDragSources {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var filePaneExclusion = CGRect.null
+}
+
 struct FilePaneDrag: NSViewRepresentable {
+    @Environment(\.filePaneExclusion) private var exclusion
     let session: BrowserSession
     var tileFrames: [FileItemFrame]? = nil
     var detailsSize: DetailsSize = .standard
@@ -66,6 +71,7 @@ struct FilePaneDrag: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         view.detailsSize = detailsSize
+        view.exclusion = exclusion
         view.configure(session: session, tileFrames: tileFrames, takeFocus: takeFocus)
     }
 
@@ -74,6 +80,7 @@ struct FilePaneDrag: NSViewRepresentable {
     }
 
     final class Surface: NSView, NSDraggingSource {
+        var exclusion = CGRect.null
         private enum Gesture {
             case resize(NSTableColumn, originX: CGFloat, width: CGFloat)
             case item(origin: CGPoint, url: URL, selection: Set<URL>)
@@ -403,7 +410,7 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private func isFileArea(at point: CGPoint) -> Bool {
-            guard fileArea.contains(point), let content = window?.contentView else { return false }
+            guard fileArea.contains(point), !exclusion.contains(point), let content = window?.contentView else { return false }
             let windowPoint = convert(point, to: nil)
             var hit = content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
             while let view = hit {

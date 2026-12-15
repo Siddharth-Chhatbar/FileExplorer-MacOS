@@ -1,0 +1,329 @@
+import AppKit
+import SwiftUI
+
+struct TransferCardFrame: PreferenceKey {
+    static let defaultValue = CGRect.null
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = value.union(nextValue())
+    }
+}
+
+struct PathCopyConfirmation {
+    let id = UUID()
+    let count: Int
+
+    var message: String { count == 1 ? "Path copied" : "\(count) paths copied" }
+}
+
+struct OperationOverlay: View {
+    let session: BrowserSession
+    @Binding var pathCopyConfirmation: PathCopyConfirmation?
+    let restoreFocus: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            pathCopyToast
+            operationProgress
+        }
+        .padding(10)
+    }
+
+    @ViewBuilder
+    private var pathCopyToast: some View {
+        if let confirmation = pathCopyConfirmation {
+            Label(confirmation.message, systemImage: "checkmark.circle.fill")
+                .font(.callout.weight(.medium))
+                .symbolRenderingMode(.hierarchical)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: .capsule)
+                .overlay { Capsule().strokeBorder(.quaternary) }
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(confirmation.message)
+                .accessibilityIdentifier("path-copy-confirmation")
+                .task(id: confirmation.id) {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    guard pathCopyConfirmation?.id == confirmation.id else { return }
+                    pathCopyConfirmation = nil
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var operationProgress: some View {
+        if session.transferPresentation != nil || session.showsTrashProgress {
+            VStack(alignment: .trailing, spacing: 6) {
+                if let transfer = session.transferPresentation {
+                    transferCard(transfer)
+                }
+                if session.showsTrashProgress {
+                    trashCard
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private func transferCard(_ transfer: BrowserSession.TransferPresentation) -> some View {
+        let status = transfer.isCanceling ? "Canceling…" : (transfer.operation == .move ? "Moving…" : "Copying…")
+        return HStack(spacing: 8) {
+            Text(status)
+                .accessibilityIdentifier("transfer-status")
+            transferIndicator(transfer.progress)
+                .frame(width: 130)
+                .accessibilityLabel(status)
+                .accessibilityIdentifier("transfer-progress")
+            Button("Cancel") {
+                session.cancelTransfer(transfer.jobID)
+                restoreFocus()
+            }
+            .controlSize(.small)
+            .disabled(transfer.isCanceling)
+            .accessibilityIdentifier("cancel-transfer")
+        }
+        .modifier(OperationProgressCard(identifier: "transfer-progress-card"))
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: TransferCardFrame.self, value: geometry.frame(in: .named("filePane")))
+            }
+        }
+    }
+
+    private var trashCard: some View {
+        HStack(spacing: 8) {
+            Text("Moving to Trash…")
+                .accessibilityIdentifier("trash-status")
+            ProgressView()
+                .controlSize(.small)
+                .progressViewStyle(.linear)
+                .frame(width: 96)
+                .accessibilityLabel("Moving to Trash")
+        }
+        .modifier(OperationProgressCard(identifier: "trash-progress-card"))
+    }
+
+    @ViewBuilder
+    private func transferIndicator(_ progress: TransferProgress) -> some View {
+        switch progress {
+        case .indeterminate:
+            ProgressView()
+                .progressViewStyle(.linear)
+                .frame(maxWidth: .infinity)
+        case let .bytes(copied, total):
+            ProgressView(value: Double(copied), total: Double(total)) {
+                EmptyView()
+            } currentValueLabel: {
+                Text("\(copied.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))")
+                    .monospacedDigit()
+            }
+        case let .items(moved, total):
+            ProgressView(value: Double(moved), total: Double(total)) {
+                EmptyView()
+            } currentValueLabel: {
+                Text("\(moved) of \(total) items")
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
+struct OperationSheet: View {
+    let session: BrowserSession
+    let restoreFocus: () -> Void
+
+    var body: some View {
+        BrowserSheetPresenter(prompt: prompt)
+    }
+
+    private var prompt: BrowserSheetPrompt? {
+        if let draft = session.renameDraft {
+            if let failure = draft.failure {
+                let id = draft.failureID
+                return BrowserSheetPrompt(id: id, style: .warning,
+                    title: "Couldn’t rename “\(draft.source.lastPathComponent)”.", messages: [failure.description],
+                    buttons: [.dismiss]) { _ in
+                    session.dismissRenameFailure(draft, id: id)
+                }
+            }
+            if let change = draft.extensionChange {
+                return BrowserSheetPrompt(id: change.id, style: .warning,
+                    title: "Change file extension?",
+                    messages: ["Renaming this file to “\(change.name)” may change which apps can open it."],
+                    buttons: [.init(title: "OK"), .init(title: "Cancel", key: "\u{1b}")]) { accepted in
+                    if accepted {
+                        session.confirmExtensionChange(change)
+                    } else {
+                        session.cancelExtensionChange(change)
+                    }
+                }
+            }
+        }
+        if let replacement = session.copyReplacement {
+            return BrowserSheetPrompt(id: replacement.id, style: .warning,
+                title: "Replace “\(replacement.source.lastPathComponent)”?",
+                messages: ["“\(replacement.destination.path)” already contains a file with that name."],
+                buttons: [.init(title: "Replace", key: "", destructive: true), .init(title: "Skip", key: "\u{1b}")]) { replace in
+                session.resolveCopyReplacement(replacement, replace: replace)
+                restoreFocus()
+            }
+        }
+        let failures = session.operationFailures
+        guard let first = failures.first else { return nil }
+        let ids = Set(failures.map(\.id))
+        let title = failures.count == 1 ? "File Operation Failed" : "File Operation Errors"
+        return BrowserSheetPrompt(id: first.id, style: .warning, title: title,
+            messages: failures.map(operationErrorMessage), buttons: [.dismiss]) { _ in
+            session.dismissOperationFailures(ids)
+            restoreFocus()
+        }
+    }
+
+    private func operationErrorMessage(_ failure: BrowserSession.OperationFailure) -> String {
+        let name = failure.source.lastPathComponent
+        switch failure.kind {
+        case let .application(.open, reason):
+            return "Couldn’t open “\(name)”. \(reason)"
+        case let .application(.openWith(application), reason):
+            return "Couldn’t open “\(name)” with \(application.deletingPathExtension().lastPathComponent). \(reason)"
+        case let .application(.setDefault(application), reason):
+            return "Couldn’t set \(application.deletingPathExtension().lastPathComponent) as the default app for files of the same type as “\(name)”. \(reason)"
+        case let .clipboard(operation):
+            let verb = operation == .move ? "cut" : "copy"
+            return "Couldn’t \(verb) \(name) to the clipboard. The clipboard rejected the file."
+        case let .createFolder(folderName, reason):
+            return "Couldn’t create folder “\(folderName)” in “\(name)”. \(reason.description)"
+        case let .paste(_, destination, .nameCollision):
+            return "Skipped \(name). That name already exists in \(destination.lastPathComponent)."
+        case let .paste(_, destination, .destinationInsideSource):
+            return "Skipped \(name). \(destination.lastPathComponent) is inside that folder."
+        case let .paste(_, destination, .crossVolume):
+            return "Skipped \(name). Moving to \(destination.lastPathComponent) requires the same volume."
+        case let .paste(_, destination, .replacementSourceChanged):
+            return "Couldn’t replace \(name) in \(destination.lastPathComponent). The source file changed."
+        case let .paste(_, destination, .replacementDestinationChanged):
+            return "Couldn’t replace \(name) in \(destination.lastPathComponent). The destination changed."
+        case let .paste(_, destination, .replacementRecovery(location)):
+            return "Couldn’t finish replacing \(name) in \(destination.lastPathComponent). Check \(location.path) for the displaced item."
+        case let .paste(operation, destination, .filesystem(reason)):
+            let verb = operation == .move ? "move" : "copy"
+            return "Couldn’t \(verb) \(name) to \(destination.lastPathComponent). \(reason)"
+        case let .renameRefresh(destination, reason):
+            return "Renamed “\(name)” to “\(destination.lastPathComponent)”, but couldn’t refresh this folder. \(reason)"
+        case let .refresh(reason):
+            return "Couldn’t refresh “\(name)”. \(reason)"
+        case let .trash(reason):
+            return "Couldn’t move “\(name)” to Trash. \(reason)"
+        }
+    }
+}
+
+private struct OperationProgressCard: ViewModifier {
+    let identifier: String
+
+    func body(content: Content) -> some View {
+        content
+            .font(.callout)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.regularMaterial, in: .rect(cornerRadius: BrowserChrome.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                    .strokeBorder(Color(nsColor: .separatorColor))
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct BrowserSheetPrompt {
+    struct Button {
+        static let dismiss = Button(title: "OK")
+
+        let title: String
+        var key: String?
+        var destructive = false
+    }
+
+    let id: UUID
+    let style: NSAlert.Style
+    let title: String
+    let messages: [String]
+    let buttons: [Button]
+    let respond: (Bool) -> Void
+}
+
+private struct BrowserSheetPresenter: NSViewRepresentable {
+    let prompt: BrowserSheetPrompt?
+
+    func makeNSView(context: Context) -> Presenter { Presenter() }
+
+    func updateNSView(_ view: Presenter, context: Context) {
+        view.prompt = prompt
+        view.presentIfNeeded()
+    }
+
+    final class Presenter: NSView {
+        var prompt: BrowserSheetPrompt?
+        private var presentedID: UUID?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let notifications = NotificationCenter.default
+            notifications.removeObserver(self, name: NSWindow.didEndSheetNotification, object: nil)
+            if let window {
+                notifications.addObserver(self, selector: #selector(sheetDidEnd(_:)), name: NSWindow.didEndSheetNotification, object: window)
+            }
+            presentIfNeeded()
+        }
+
+        @objc private func sheetDidEnd(_ notification: Notification) {
+            Task { [weak self] in self?.presentIfNeeded() }
+        }
+
+        func presentIfNeeded() {
+            guard presentedID == nil, let prompt, let window, window.attachedSheet == nil else { return }
+            presentedID = prompt.id
+            let alert = NSAlert()
+            alert.alertStyle = prompt.style
+            alert.messageText = prompt.title
+            if prompt.messages.count > 4 {
+                alert.informativeText = "\(prompt.messages.count) items need attention."
+                alert.accessoryView = messageList(prompt.messages)
+            } else {
+                alert.informativeText = prompt.messages.joined(separator: "\n\n")
+            }
+            for button in prompt.buttons {
+                let control = alert.addButton(withTitle: button.title)
+                control.hasDestructiveAction = button.destructive
+                if let key = button.key { control.keyEquivalent = key }
+            }
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                if self.prompt?.id == prompt.id { self.prompt = nil }
+                presentedID = nil
+                prompt.respond(response == .alertFirstButtonReturn)
+            }
+        }
+
+        private func messageList(_ messages: [String]) -> NSScrollView {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 128))
+            let text = NSTextView(frame: scroll.bounds)
+            text.string = messages.joined(separator: "\n\n")
+            text.isEditable = false
+            text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            text.textContainerInset = NSSize(width: 4, height: 4)
+            text.autoresizingMask = [.width]
+            text.isVerticallyResizable = true
+            scroll.documentView = text
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            scroll.setAccessibilityLabel("File operation errors")
+            return scroll
+        }
+    }
+}
