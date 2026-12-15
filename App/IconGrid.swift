@@ -211,22 +211,9 @@ struct IconGrid: View {
     private func moveSelection(key: UInt16, extending: Bool, columns: Int, scroll: ScrollViewProxy) -> Bool {
         guard let arrow = BrowserArrow(keyCode: key) else { return false }
 
-        let rows = session.rows
-        guard !rows.isEmpty else { return true }
-
-        let target: Int
-        if let origin = session.listing.selectionIndex(preferred: lead) {
-            switch arrow {
-            case .up where origin < columns, .down where origin / columns == (rows.count - 1) / columns:
-                target = origin
-            default:
-                target = min(rows.count - 1, max(0, origin + arrow.offset(columns: columns)))
-            }
-        } else {
-            target = 0
-        }
-
-        let url = rows[target].url
+        let listing = session.listing
+        guard let target = listing.gridTarget(arrow, lead: lead, columns: columns) else { return true }
+        let url = listing.rows[target].url
         select(url, extending: extending, targetIndex: target)
         scroll.scrollTo(url)
         return true

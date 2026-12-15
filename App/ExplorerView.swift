@@ -1336,33 +1336,12 @@ struct ExplorerView: View {
         previewedSelection = nil
         quickLook.show(url, in: window) { [weak session, tabs, columns = $gridColumnCount, revealed = $previewedSelection] current, arrow in
             guard let session, session === tabs.active, session.itemScope == scope, session.visibleLayout == layout,
-                  let next = Self.previewNeighbor(of: current, in: session.listing, arrow: arrow,
-                                                  columns: layout == .details ? nil : columns.wrappedValue) else { return nil }
+                  let next = session.listing.previewNeighbor(of: current, arrow: arrow,
+                                                             columns: layout == .details ? nil : columns.wrappedValue) else { return nil }
             session.selection = [next]
             revealed.wrappedValue = next
             return next
         }
-    }
-
-    private static func previewNeighbor(of url: URL, in listing: FileListing, arrow: BrowserArrow, columns: Int?) -> URL? {
-        guard let index = listing.index(of: url) else { return nil }
-        let rows = listing.rows
-        let bounds: Range<Int>
-        switch arrow {
-        case .left, .right:
-            guard let columns else { return nil }
-            let rowStart = index / columns * columns
-            bounds = rowStart..<min(rowStart + columns, rows.count)
-        case .up, .down:
-            bounds = rows.indices
-        }
-        let offset = arrow.offset(columns: columns ?? 1)
-        var next = index + offset
-        while bounds.contains(next) {
-            if !rows[next].isFolder { return rows[next].url }
-            next += offset
-        }
-        return nil
     }
 
     private func activate(_ entry: FileEntry) {

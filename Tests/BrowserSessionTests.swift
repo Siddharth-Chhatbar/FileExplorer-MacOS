@@ -123,6 +123,50 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func gridExtendsSelectionIntoAPartialRowAndBackFromTheLead() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let urls = session.rows.map(\.url)
+            try #require(urls.count == 3)
+            let (a, b, c) = (urls[0], urls[1], urls[2])
+            session.selection = [b]
+            let down = try #require(session.listing.gridTarget(.down, lead: b, columns: 2))
+            let anchor = try #require(session.listing.selectionIndex(preferred: b))
+            session.selection = session.listing.urls(from: anchor, through: down)
+            #expect(session.selectedURLs == [b, c])
+            #expect(session.listing.gridTarget(.down, lead: c, columns: 2) == 2)
+            let up = try #require(session.listing.gridTarget(.up, lead: c, columns: 2))
+            session.selection = session.listing.urls(from: anchor, through: up)
+            #expect(session.selectedURLs == [a, b])
+            #expect(session.listing.gridTarget(.up, lead: b, columns: 2) == 1)
+            #expect(session.listing.gridTarget(.right, lead: b, columns: 2) == 2)
+            #expect(session.listing.gridTarget(.down, lead: b, columns: 1) == 2)
+        }
+    }
+
+    @Test func previewSkipsFoldersWithoutWrappingOrClampingToAPartialRow() async throws {
+        try await withFixture { root in
+            try Data().write(to: root.appending(path: "one.txt"))
+            try Data().write(to: root.appending(path: "two.txt"))
+            let session = BrowserSession()
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let one = try #require(session.rows.first { $0.name == "one.txt" })
+            let two = try #require(session.rows.first { $0.name == "two.txt" })
+            let folder = try #require(session.rows.first { $0.isFolder })
+            let listing = FileListing(rows: [one, folder, two])
+            #expect(listing.previewNeighbor(of: one.url, arrow: .right, columns: 3) == two.url)
+            #expect(listing.previewNeighbor(of: one.url, arrow: .right, columns: 2) == nil)
+            #expect(listing.previewNeighbor(of: one.url, arrow: .down, columns: 1) == two.url)
+            #expect(listing.previewNeighbor(of: two.url, arrow: .up, columns: nil) == one.url)
+            #expect(listing.previewNeighbor(of: one.url, arrow: .right, columns: nil) == nil)
+            let partial = FileListing(rows: [folder, one, two])
+            #expect(partial.previewNeighbor(of: one.url, arrow: .down, columns: 2) == nil)
+        }
+    }
+
     @Test func lookupMatchesAnIndexRebuiltAfterSortingAndReplacingRows() async throws {
         try await withFixture { root in
             let session = BrowserSession()
