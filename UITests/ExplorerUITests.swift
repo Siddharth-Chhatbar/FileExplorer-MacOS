@@ -3,6 +3,40 @@ import XCTest
 
 @MainActor
 final class ExplorerUITests: XCTestCase {
+    func testDetailsKeepsColumnWidthAndScrollPositionAfterVisitingIconGrid() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "C")
+            for index in 100...199 {
+                try Data().write(to: folder.appending(path: "\(index)-Example document.txt"))
+            }
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            resize(app.windows.firstMatch, to: 960)
+            let header = app.buttons["Name"]
+            let originalWidth = header.frame.width
+            let divider = header.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            divider.hover()
+            divider.click(forDuration: 0.1, thenDragTo: divider.withOffset(CGVector(dx: 90, dy: 0)))
+            let width = header.frame.width
+            XCTAssertGreaterThan(width, originalWidth + 10)
+
+            let details = app.outlines["folder-contents"]
+            details.scroll(byDeltaX: 0, deltaY: -5000)
+            let last = row("199-Example document.txt", in: app)
+            XCTAssertTrue(last.isHittable)
+            let position = last.frame.minY
+            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+            layout.click()
+            layout.menuItems["Small Icons"].click()
+            XCTAssertTrue(app.descendants(matching: .any)["folder-icon-grid"].firstMatch.waitForExistence(timeout: 5))
+            layout.click()
+            layout.menuItems["Details"].click()
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+            XCTAssertEqual(header.frame.width, width, accuracy: 1)
+            XCTAssertEqual(last.frame.minY, position, accuracy: 1)
+        }
+    }
+
     func testEmptyFolderRestoresItsHintAfterSearchAndAcceptsNewFolderFromBackground() throws {
         try withExplorer { app, root in
             let empty = root.appending(path: "Empty")
