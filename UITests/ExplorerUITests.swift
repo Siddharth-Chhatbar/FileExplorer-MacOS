@@ -25,12 +25,9 @@ final class ExplorerUITests: XCTestCase {
             let last = row("199-Example document.txt", in: app)
             XCTAssertTrue(last.isHittable)
             let position = last.frame.minY
-            let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
-            layout.click()
-            layout.menuItems["Small Icons"].click()
+            chooseLayout("Small Icons", in: app)
             XCTAssertTrue(app.descendants(matching: .any)["folder-icon-grid"].firstMatch.waitForExistence(timeout: 5))
-            layout.click()
-            layout.menuItems["Details"].click()
+            chooseLayout("Details", in: app)
             XCTAssertTrue(details.waitForExistence(timeout: 5))
             XCTAssertEqual(header.frame.width, width, accuracy: 1)
             XCTAssertEqual(last.frame.minY, position, accuracy: 1)
@@ -55,14 +52,38 @@ final class ExplorerUITests: XCTestCase {
             let item = try XCTUnwrap(app.menuItems.matching(identifier: "New Folder")
                 .allElementsBoundByIndex.first(where: { $0.isHittable }))
             item.click()
-            let sheet = app.sheets.firstMatch
-            let field = sheet.textFields["Folder Name"]
-            XCTAssertTrue(field.waitForExistence(timeout: 5))
-            field.click()
-            field.typeText("Drafts")
-            sheet.buttons["Create"].click()
+            submitNewFolder("Drafts", in: app)
             XCTAssertTrue(row("Drafts", in: app).waitForExistence(timeout: 5))
             XCTAssertFalse(hint.exists)
+        }
+    }
+
+    func testEmptyFolderLinkCreatesAFolderInBothLayouts() throws {
+        try withExplorer { app, root in
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let hint = app.staticTexts["This folder is empty"]
+            let link = app.descendants(matching: .any)["empty-new-folder"].firstMatch
+
+            for icons in [false, true] {
+                if icons {
+                    chooseLayout("Medium Icons", in: app)
+                    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+                }
+                let empty = root.appending(path: icons ? "Empty Grid" : "Empty Details")
+                try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+                submit(empty, in: app)
+                assertCommittedPath(empty, in: app)
+                XCTAssertTrue(hint.waitForExistence(timeout: 5))
+                XCTAssertTrue(link.waitForExistence(timeout: 5))
+                XCTAssertTrue(link.isHittable)
+                link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+                let name = icons ? "From Empty Grid" : "From Empty Details"
+                submitNewFolder(name, in: app)
+                let created = icons ? grid.descendants(matching: .any)[name].firstMatch : row(name, in: app)
+                XCTAssertTrue(created.waitForExistence(timeout: 5))
+                XCTAssertFalse(hint.exists)
+                XCTAssertTrue(try empty.appending(path: name).resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            }
         }
     }
 
@@ -1294,34 +1315,23 @@ final class ExplorerUITests: XCTestCase {
             let directory = root.appending(path: "B")
             submit(directory, in: app)
             assertCommittedPath(directory, in: app)
-            let sheet = app.sheets.firstMatch
-            let field = sheet.textFields["Folder Name"]
             let fileMenu = app.menuBars.menuBarItems["File"]
 
-            @MainActor func nameFolder(_ name: String, confirm: Bool = true) {
-                XCTAssertTrue(field.waitForExistence(timeout: 5))
-                field.click()
-                field.typeText(name)
-                sheet.buttons[confirm ? "Create" : "Cancel"].click()
-            }
-
             app.typeKey("n", modifierFlags: [.command, .shift])
-            nameFolder("From Shortcut")
+            submitNewFolder("From Shortcut", in: app)
             XCTAssertTrue(row("From Shortcut", in: app).waitForExistence(timeout: 5))
             fileMenu.click()
             fileMenu.menuItems["New Folder"].click()
-            nameFolder("From File Menu")
+            submitNewFolder("From File Menu", in: app)
             XCTAssertTrue(row("From File Menu", in: app).waitForExistence(timeout: 5))
             app.buttons["New Folder"].click()
-            nameFolder("From Toolbar")
+            submitNewFolder("From Toolbar", in: app)
             XCTAssertTrue(row("From Toolbar", in: app).waitForExistence(timeout: 5))
 
             for icons in [false, true] {
                 let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
                 if icons {
-                    let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
-                    layout.click()
-                    layout.menuItems["Medium Icons"].click()
+                    chooseLayout("Medium Icons", in: app)
                     XCTAssertTrue(grid.waitForExistence(timeout: 5))
                 }
                 let pane = icons ? grid : app.outlines["folder-contents"]
@@ -1334,21 +1344,21 @@ final class ExplorerUITests: XCTestCase {
                     .allElementsBoundByIndex.first(where: { $0.isHittable }))
                 item.click()
                 let name = icons ? "From Icon Grid" : "From Details"
-                nameFolder(name)
+                submitNewFolder(name, in: app)
                 let folder = icons ? grid.descendants(matching: .any)[name].firstMatch : row(name, in: app)
                 XCTAssertTrue(folder.waitForExistence(timeout: 5))
                 XCTAssertTrue(try directory.appending(path: name).resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
             }
 
             app.typeKey("n", modifierFlags: [.command, .shift])
-            nameFolder("Canceled", confirm: false)
+            submitNewFolder("Canceled", confirm: false, in: app)
             XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "Canceled").path))
 
             let existing = directory.appending(path: "File with spaces.txt")
             let contents = Data("keep this file".utf8)
             try contents.write(to: existing)
             app.typeKey("n", modifierFlags: [.command, .shift])
-            nameFolder(existing.lastPathComponent)
+            submitNewFolder(existing.lastPathComponent, in: app)
             XCTAssertTrue(operationError(in: app).waitForExistence(timeout: 5))
             assertAlertMessage("That name already exists in this folder.", in: app)
             XCTAssertEqual(try Data(contentsOf: existing), contents)
@@ -2204,6 +2214,21 @@ final class ExplorerUITests: XCTestCase {
         app.typeKey("l", modifierFlags: .command)
         app.typeText(directory.path)
         app.typeKey(.return, modifierFlags: [])
+    }
+
+    private func chooseLayout(_ title: String, in app: XCUIApplication) {
+        let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+        layout.click()
+        layout.menuItems[title].click()
+    }
+
+    private func submitNewFolder(_ name: String, confirm: Bool = true, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let sheet = app.sheets.firstMatch
+        let field = sheet.textFields["Folder Name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), file: file, line: line)
+        field.click()
+        field.typeText(name)
+        sheet.buttons[confirm ? "Create" : "Cancel"].click()
     }
 
     private func resize(_ window: XCUIElement, to width: CGFloat) {

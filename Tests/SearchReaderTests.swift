@@ -80,6 +80,63 @@ struct SearchReaderTests {
         }
     }
 
+    @Test func batcherPublishesSkippedFoldersPeriodicallyAndEmitsFirstMatchImmediately() {
+        let start = ContinuousClock.now
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        func entry(_ name: String) -> FileEntry {
+            FileEntry(url: root.appending(path: name), name: name, isFolder: false, isRegularFile: true, kind: "File", size: 0, modified: nil)
+        }
+        func skipped(_ name: String) -> SearchReader.SkippedFolder {
+            SearchReader.SkippedFolder(url: root.appending(path: name, directoryHint: .isDirectory), reason: "Permission denied")
+        }
+
+        var batcher = SearchReader.Batcher(startedAt: start)
+        batcher.append(skipped("DeniedA"))
+        #expect(batcher.readyBatch(at: start + .milliseconds(20)) == nil)
+        batcher.append(skipped("DeniedB"))
+        let firstErrors = batcher.readyBatch(at: start + .milliseconds(40))
+        #expect(firstErrors?.rows.isEmpty == true)
+        #expect(firstErrors?.skippedFolders.map(\.url.lastPathComponent) == ["DeniedA", "DeniedB"])
+        batcher.didPublish(at: start + .milliseconds(45))
+
+        batcher.append(skipped("DeniedC"))
+        #expect(batcher.readyBatch(at: start + .milliseconds(80)) == nil)
+        let secondErrors = batcher.readyBatch(at: start + .milliseconds(85))
+        #expect(secondErrors?.rows.isEmpty == true)
+        #expect(secondErrors?.skippedFolders.map(\.url.lastPathComponent) == ["DeniedC"])
+        batcher.didPublish(at: start + .milliseconds(90))
+
+        batcher.append(entry("first.txt"))
+        let firstMatch = batcher.readyBatch(at: start + .milliseconds(95))
+        #expect(firstMatch?.rows.map(\.name) == ["first.txt"])
+        #expect(firstMatch?.skippedFolders.isEmpty == true)
+        batcher.didPublish(at: start + .milliseconds(100))
+
+        batcher.append(entry("second.txt"))
+        batcher.append(skipped("DeniedD"))
+        #expect(batcher.readyBatch(at: start + .milliseconds(135)) == nil)
+        let throttled = batcher.readyBatch(at: start + .milliseconds(140))
+        #expect(throttled?.rows.map(\.name) == ["second.txt"])
+        #expect(throttled?.skippedFolders.map(\.url.lastPathComponent) == ["DeniedD"])
+        batcher.didPublish(at: start + .milliseconds(140))
+
+        batcher.append(entry("final.txt"))
+        batcher.append(skipped("DeniedE"))
+        #expect(batcher.readyBatch(at: start + .milliseconds(150)) == nil)
+        let flushed = batcher.finish()
+        #expect(flushed?.rows.map(\.name) == ["final.txt"])
+        #expect(flushed?.skippedFolders.map(\.url.lastPathComponent) == ["DeniedE"])
+        #expect(batcher.finish() == nil)
+
+        var early = SearchReader.Batcher(startedAt: start)
+        early.append(skipped("EarlyDenied"))
+        #expect(early.readyBatch(at: start + .milliseconds(5)) == nil)
+        early.append(entry("early.txt"))
+        let combined = early.readyBatch(at: start + .milliseconds(10))
+        #expect(combined?.rows.map(\.name) == ["early.txt"])
+        #expect(combined?.skippedFolders.map(\.url.lastPathComponent) == ["EarlyDenied"])
+    }
+
     @Test func cancellingAfterTheFirstMatchStopsPublication() async throws {
         try await withFixture { root in
             for number in 0..<10 {

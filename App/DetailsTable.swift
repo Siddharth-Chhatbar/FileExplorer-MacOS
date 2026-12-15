@@ -169,7 +169,11 @@ struct DetailsTable: View {
                     .truncationMode(.tail)
                     .help(entry.name)
             } icon: {
-                FileEntryIcon(entry: entry, size: size.iconSize)
+                if isVisible {
+                    FileEntryIcon(entry: entry, size: size.iconSize)
+                } else {
+                    Color.clear.frame(width: size.iconSize, height: size.iconSize)
+                }
             }
             .opacity(opacity(for: entry))
             .accessibilityValue(pendingCut.contains(entry.url) ? "Pending move" : "")

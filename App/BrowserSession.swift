@@ -387,7 +387,7 @@ final class BrowserSession: Identifiable {
     }
 
     @discardableResult
-    func endSearch() -> Task<Void, Never>? {
+    func endSearch(promoteFolderSort: Bool = true) -> Task<Void, Never>? {
         guard search != nil else { return nil }
         cancelRename()
         itemScope = UUID()
@@ -395,6 +395,9 @@ final class BrowserSession: Identifiable {
         searchRequest = nil
         sorts.removeValue(forKey: .search)?.cancel()
         search = nil
+        if promoteFolderSort, let folderSort = sorts[.folder] {
+            Task.detached(priority: .userInitiated) { await folderSort.value }
+        }
         return sorts[.folder]
     }
 
@@ -508,7 +511,7 @@ final class BrowserSession: Identifiable {
         for task in sorts.values { task.cancel() }
         sorts.removeAll()
         cancelNavigation()
-        endSearch()
+        endSearch(promoteFolderSort: false)
         refresh?.cancel()
         cancelRename()
         clearTransferPresentation()
@@ -817,7 +820,7 @@ final class BrowserSession: Identifiable {
     private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
         Self.openSessions.add(self)
         cancelNavigation()
-        endSearch()
+        endSearch(promoteFolderSort: false)
         cancelRename()
         let url: URL
         switch destination {
@@ -854,7 +857,7 @@ final class BrowserSession: Identifiable {
         itemScope = UUID()
         load = nil
         refresh?.cancel()
-        endSearch()
+        endSearch(promoteFolderSort: false)
         cancelRename()
         switch destination {
         case .visit where directory != url:
