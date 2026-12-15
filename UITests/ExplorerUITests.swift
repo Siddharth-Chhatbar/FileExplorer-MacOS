@@ -1462,7 +1462,7 @@ final class ExplorerUITests: XCTestCase {
             let a = root.appending(path: "A")
             let nested = a.appending(path: "Nested")
             let b = root.appending(path: "B")
-            for path in ["A/Report.txt", "A/Nested/report-draft.txt", "A/Nested/needle.txt", "B/report.txt"] {
+            for path in ["A/Report.txt", "A/Nested/report-draft.txt", "A/Nested/needle-1.txt", "A/Nested/needle-2.txt", "B/report.txt"] {
                 try Data().write(to: root.appending(path: path))
             }
             let bulk = a.appending(path: "Bulk")
@@ -1480,17 +1480,23 @@ final class ExplorerUITests: XCTestCase {
             app.typeKey("l", modifierFlags: .command)
             app.typeKey("f", modifierFlags: .command)
             app.typeText("report")
+            nameHeader(in: app).click()
             XCTAssertTrue(row("report-draft.txt", in: app).waitForExistence(timeout: 5))
             XCTAssertEqual(Set(names(in: app)), ["Report.txt", "report-draft.txt"])
             assertText(a.path, in: row("Report.txt", in: app).staticTexts["search-containing-folder"])
             assertText(nested.path, in: row("report-draft.txt", in: app).staticTexts["search-containing-folder"])
 
+            search.click()
             app.typeKey("a", modifierFlags: .command)
             app.typeText("bulk")
             app.typeKey("a", modifierFlags: .command)
             app.typeText("needle")
-            XCTAssertTrue(row("needle.txt", in: app).waitForExistence(timeout: 5))
-            XCTAssertEqual(names(in: app), ["needle.txt"])
+            XCTAssertTrue(row("needle-1.txt", in: app).waitForExistence(timeout: 10))
+            let status = app.staticTexts["search-status"].firstMatch
+            let finished = NSPredicate(format: "label == %@ OR value == %@", "2 results", "2 results")
+            let complete = XCTNSPredicateExpectation(predicate: finished, object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 10), .completed)
+            XCTAssertEqual(names(in: app), ["needle-2.txt", "needle-1.txt"])
 
             app.typeKey("t", modifierFlags: .command)
             assertCommittedPath(a, in: app)
@@ -1504,10 +1510,10 @@ final class ExplorerUITests: XCTestCase {
 
             tabButtons.matching(NSPredicate(format: "label == %@", "A")).firstMatch.click()
             assertText("needle", in: search)
-            XCTAssertEqual(names(in: app), ["needle.txt"])
+            XCTAssertEqual(names(in: app), ["needle-2.txt", "needle-1.txt"])
             app.typeKey(.escape, modifierFlags: [])
             XCTAssertTrue(search.waitForNonExistence(timeout: 5))
-            XCTAssertEqual(names(in: app), ["Bulk", "Nested", "Report.txt"])
+            XCTAssertEqual(names(in: app), ["Nested", "Bulk", "Report.txt"])
             XCTAssertEqual(selectedNames(in: app), ["Report.txt"])
             app.typeKey(.leftArrow, modifierFlags: .option)
             assertCommittedPath(root, in: app)

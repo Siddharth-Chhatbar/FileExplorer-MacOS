@@ -48,16 +48,21 @@ enum SearchReader {
         }
 
         var reader = DirectoryReader.EntryReader()
-        var deadline = ContinuousClock.now
+        var deadline: ContinuousClock.Instant?
         while !Task.isCancelled, let url = enumerator.nextObject() as? URL {
             if url.lastPathComponent.range(of: query, options: .caseInsensitive) != nil {
                 batch.rows.append(reader.entry(at: url))
             }
-            if batch.count > 0, batch.count >= 128 || ContinuousClock.now >= deadline {
-                await publish(batch)
-                batch = Batch()
-                deadline = ContinuousClock.now + .milliseconds(40)
+            guard !Task.isCancelled else { return }
+            guard batch.count > 0 else { continue }
+            if let deadline {
+                guard ContinuousClock.now >= deadline else { continue }
+            } else if batch.rows.isEmpty {
+                continue
             }
+            await publish(batch)
+            batch = Batch()
+            deadline = ContinuousClock.now + .milliseconds(40)
         }
         if !Task.isCancelled, batch.count > 0 { await publish(batch) }
     }

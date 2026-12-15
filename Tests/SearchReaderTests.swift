@@ -53,8 +53,44 @@ struct SearchReaderTests {
             await SearchReader.scan(root, query: "match") { await batches.append($0) }
             let values = await batches.values
             #expect(values.first?.rows.count == 1)
-            #expect(values.allSatisfy { $0.rows.count <= 128 })
+            let times = await batches.times
+            for (previous, next) in zip(times, times.dropFirst().dropLast()) {
+                #expect(previous.duration(to: next) >= .milliseconds(40))
+            }
+            #expect(values.flatMap(\.rows).count == 257)
             #expect(Set(values.flatMap(\.rows).map(\.url)).count == 257)
+        }
+    }
+
+    @Test func aDeepMatchIsPublishedAndAnAbsentQueryProducesNoRows() async throws {
+        try await withFixture { root in
+            var folder = root
+            for level in 0..<20 {
+                folder = folder.appending(path: "level-\(level)", directoryHint: .isDirectory)
+            }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let target = folder.appending(path: "needle.txt")
+            try Data().write(to: target)
+            let batches = SearchBatches()
+            await SearchReader.scan(root, query: "needle") { await batches.append($0) }
+            #expect(await batches.values.flatMap(\.rows).map(\.url) == [target])
+            let absent = SearchBatches()
+            await SearchReader.scan(root, query: "missing") { await absent.append($0) }
+            #expect(await absent.values.isEmpty)
+        }
+    }
+
+    @Test func cancellingAfterTheFirstMatchStopsPublication() async throws {
+        try await withFixture { root in
+            for number in 0..<10 {
+                try Data().write(to: root.appending(path: "match-\(number)"))
+            }
+            let batches = SearchBatches()
+            await SearchReader.scan(root, query: "match") { batch in
+                await batches.append(batch)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            #expect(await batches.values.map { $0.rows.count } == [1])
         }
     }
 
@@ -70,7 +106,10 @@ struct SearchReaderTests {
 private actor SearchBatches {
     private(set) var values: [SearchReader.Batch] = []
 
+    private(set) var times: [ContinuousClock.Instant] = []
+
     func append(_ batch: SearchReader.Batch) {
+        times.append(.now)
         values.append(batch)
     }
 }

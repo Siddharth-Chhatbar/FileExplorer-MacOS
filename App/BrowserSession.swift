@@ -420,16 +420,31 @@ final class BrowserSession: Identifiable {
     }
 
     private func receive(_ batch: SearchReader.Batch, fromSearch id: UUID) async {
-        while searchRequest?.id == id, let sorting = sorts[.search] {
-            await sorting.value
-        }
-        guard var request = searchRequest, request.id == id, var search, !Task.isCancelled else { return }
-        if !batch.rows.isEmpty {
-            search.listing.merge(batch.rows, using: sort, restoring: &request.selectionToRestore)
+        while searchRequest?.id == id, !Task.isCancelled {
+            if let sorting = sorts[.search] {
+                await sorting.value
+                continue
+            }
+            guard let rows = search?.listing.rows else { return }
+            let requested = sort
+            let merged: [FileEntry]
+            if batch.rows.isEmpty {
+                merged = rows
+            } else if rows.isEmpty && batch.rows.count == 1 {
+                merged = batch.rows
+            } else {
+                merged = await Task.detached(priority: .userInitiated) {
+                    requested.merging(batch.rows, into: rows)
+                }.value
+            }
+            guard var request = searchRequest, request.id == id, var search, !Task.isCancelled else { return }
+            guard requested == sort, sorts[.search] == nil else { continue }
+            search.listing.applyMerge(merged, incoming: batch.rows, restoring: &request.selectionToRestore)
+            search.skippedFolders.append(contentsOf: batch.skippedFolders)
             searchRequest = request
+            self.search = search
+            return
         }
-        search.skippedFolders.append(contentsOf: batch.skippedFolders)
-        self.search = search
     }
 
     @discardableResult
