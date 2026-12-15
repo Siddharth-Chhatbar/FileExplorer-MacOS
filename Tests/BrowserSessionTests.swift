@@ -113,7 +113,7 @@ struct BrowserSessionTests {
             try #require(urls.count == 3)
             session.selection = session.listing.urls(from: 2, through: 0)
             #expect(session.selectedURLs == urls)
-            session.applySort(EntrySort(order: .reverse))
+            await session.applySort(EntrySort(order: .reverse))?.value
             #expect(session.selectedURLs == Array(urls.reversed()))
             try FileManager.default.removeItem(at: urls[1])
             await session.createFolder(named: "D")?.value
@@ -182,7 +182,7 @@ struct BrowserSessionTests {
             }
 
             checkLookup(session.listing)
-            session.applySort(EntrySort(order: .reverse))
+            await session.applySort(EntrySort(order: .reverse))?.value
             checkLookup(session.listing)
             await session.visit(root.appending(path: "A", directoryHint: .isDirectory)).value
             checkLookup(session.listing)
@@ -448,7 +448,7 @@ struct BrowserSessionTests {
             #expect(!second.canGoBack)
             #expect(second.selectedEntry?.name == "one.txt")
             await second.visit(c).value
-            second.applySort(EntrySort(order: .reverse))
+            await second.applySort(EntrySort(order: .reverse))?.value
 
             tabs.select(first)
             #expect(tabs.active === first)
@@ -579,7 +579,7 @@ struct BrowserSessionTests {
             let affected = tabs.active
             let selection = try #require(affected.rows.last?.url)
             affected.selection = [selection]
-            affected.applySort(EntrySort(order: .reverse))
+            await affected.applySort(EntrySort(order: .reverse))?.value
             await tabs.open(at: b).value
             let unrelated = tabs.active
             await unrelated.visit(c).value
@@ -783,7 +783,7 @@ struct BrowserSessionTests {
             try Data().write(to: sibling)
             let session = BrowserSession()
             await session.visit(directory).value
-            session.applySort(EntrySort(order: .reverse))
+            await session.applySort(EntrySort(order: .reverse))?.value
             let sourceURL = try #require(session.rows.first { $0.name == "report.txt" }?.url)
             session.selection = [sourceURL]
             session.beginRename()
@@ -939,6 +939,121 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func anObsoleteHeaderSortCannotReplaceANewerOrderOrPublishAfterTabClosure(close: Bool) async throws {
+        try await withFixture { root in
+            try Data(count: 2).write(to: root.appending(path: "first.txt"))
+            try Data(count: 1).write(to: root.appending(path: "last.txt"))
+            let gate = DirectoryReadGate()
+            let tabs = BrowserTabs {
+                BrowserSession(sortRows: { rows, sort in
+                    let ordered = rows.sorted(using: sort)
+                    if sort == EntrySort(order: .reverse) { return await gate.hold(ordered) }
+                    return ordered
+                })
+            }
+            defer { tabs.closeAll() }
+            await tabs.open(at: root).value
+            let session = tabs.active
+            let selected = try #require(session.rows.last?.url)
+            let sorting = try #require(session.applySort(EntrySort(order: .reverse)))
+            await gate.waitForRead()
+            session.selection = [selected]
+            if close {
+                #expect(tabs.close(session))
+            } else {
+                session.applySort(EntrySort(column: .size))
+            }
+            await gate.release()
+            await sorting.value
+            let files = close ? ["first.txt", "last.txt"] : ["last.txt", "first.txt"]
+            #expect(session.rows.map(\.name) == ["A", "B", "C"] + files)
+            #expect(session.selectedEntry?.url == selected)
+        }
+    }
+
+    @Test func aPendingNavigationUsesTheLastHeaderAndSelectsItsFirstRow() async throws {
+        try await withFixture { root in
+            let gate = DirectoryReadGate()
+            let session = BrowserSession { url in
+                await gate.hold(try await DirectoryReader.read(url))
+            }
+            defer { session.cancelReads() }
+            let visit = session.visit(root)
+            await gate.waitForRead()
+            session.applySort(EntrySort(column: .size))
+            session.applySort(EntrySort(order: .reverse))
+            await gate.release()
+            await visit.value
+            #expect(session.rows.map(\.name) == ["C", "B", "A"])
+            #expect(session.selectedEntry?.name == "C")
+        }
+    }
+
+    @Test func aLateRefreshUsesTheLatestOrderAndSelection() async throws {
+        try await withFixture { root in
+            let gate = DirectoryReadGate()
+            let session = BrowserSession { url in
+                let rows = try await DirectoryReader.read(url)
+                if rows.count == 4 { return await gate.hold(rows) }
+                return rows
+            }
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let selected = try #require(session.rows.last?.url)
+            let creation = try #require(session.createFolder(named: "D"))
+            await gate.waitForRead()
+            let sorting = session.applySort(EntrySort(order: .reverse))
+            session.selection = [selected]
+            await sorting?.value
+            #expect(session.selectedEntry?.url == selected)
+            await gate.release()
+            await creation.value
+            #expect(session.rows.map(\.name) == ["D", "C", "B", "A"])
+            #expect(session.selectedEntry?.url == selected)
+        }
+    }
+
+    @Test func aSearchBatchDuringSortingKeepsURLTiesAndEscapeRestoresTheSortedFolder() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            for folder in [a, b] {
+                try Data().write(to: folder.appending(path: "report.txt"))
+            }
+            try Data().write(to: b.appending(path: "z.txt"))
+            let gate = DirectoryReadGate()
+            let sortGate = DirectoryReadGate()
+            let session = BrowserSession(scanSearch: { _, _, publish in
+                let first = (try? await DirectoryReader.read(b)) ?? []
+                let last = (try? await DirectoryReader.read(a)) ?? []
+                await publish(SearchReader.Batch(rows: first))
+                await publish(SearchReader.Batch(rows: await gate.hold(last)))
+            }, sortRows: { rows, sort in
+                let ordered = rows.sorted(using: sort)
+                if rows.count == 2 { return await sortGate.hold(ordered) }
+                return ordered
+            })
+            defer { session.cancelReads() }
+            await session.visit(root).value
+            let selected = try #require(session.rows.first { $0.name == "B" }?.url)
+            session.selection = [selected]
+            session.beginSearch()
+            let scan = try #require(session.updateSearch("report"))
+            await gate.waitForRead()
+            let sorting = session.applySort(EntrySort(order: .reverse))
+            await sortGate.waitForRead()
+            await gate.release()
+            await sortGate.release()
+            await scan.value
+            await sorting?.value
+            #expect(session.rows.map(\.name) == ["Nested", "z.txt", "report.txt", "report.txt"])
+            #expect(session.rows.suffix(2).map { $0.containingFolder.lastPathComponent } == ["A", "B"])
+            await session.endSearch()?.value
+            #expect(session.rows.map(\.name) == ["C", "B", "A"])
+            #expect(session.selection == [selected])
+        }
+    }
+
     @Test func sizeSortKeepsFoldersFirstNameTiesStableAndSelectionOnTheSameURLs() async throws {
         try await withFixture { root in
             let c = root.appending(path: "C", directoryHint: .isDirectory)
@@ -953,12 +1068,12 @@ struct BrowserSessionTests {
             await session.visit(c).value
             session.selection = [one, two]
 
-            session.applySort(EntrySort(column: .size, order: .forward))
+            await session.applySort(EntrySort(column: .size, order: .forward))?.value
             #expect(session.rows.map(\.name) == ["Nested", "2.txt", "3.txt", "1.txt"])
             #expect(session.rows.first?.size == nil)
             #expect(session.selection == [one, two])
 
-            session.applySort(EntrySort(column: .size, order: .reverse))
+            await session.applySort(EntrySort(column: .size, order: .reverse))?.value
             #expect(session.rows.map(\.name) == ["Nested", "1.txt", "2.txt", "3.txt"])
             #expect(session.selection == [one, two])
         }
@@ -996,7 +1111,7 @@ struct BrowserSessionTests {
             #expect(session.rows.prefix(2).map(\.name) == ["Nested", "00001.txt"])
             #expect(session.rows.last?.name == "10000.txt")
 
-            session.applySort(EntrySort(column: .name, order: .reverse))
+            await session.applySort(EntrySort(column: .name, order: .reverse))?.value
             #expect(session.rows.prefix(2).map(\.name) == ["Nested", "10000.txt"])
             #expect(session.rows.last?.name == "00001.txt")
         }
