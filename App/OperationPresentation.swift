@@ -132,6 +132,7 @@ struct OperationOverlay: View {
 
 struct OperationSheet: View {
     let session: BrowserSession
+    let windowPrompt: BrowserSheetPrompt?
     let restoreFocus: () -> Void
 
     var body: some View {
@@ -170,6 +171,7 @@ struct OperationSheet: View {
                 restoreFocus()
             }
         }
+        if let windowPrompt { return windowPrompt }
         let failures = session.operationFailures
         guard let first = failures.first else { return nil }
         let ids = Set(failures.map(\.id))
@@ -240,7 +242,8 @@ private struct OperationProgressCard: ViewModifier {
     }
 }
 
-private struct BrowserSheetPrompt {
+@MainActor
+struct BrowserSheetPrompt {
     struct Button {
         static let dismiss = Button(title: "OK")
 
@@ -254,7 +257,33 @@ private struct BrowserSheetPrompt {
     let title: String
     let messages: [String]
     let buttons: [Button]
+    var accessory: NSView? = nil
     let respond: (Bool) -> Void
+
+    static func newFolder(id: UUID, respond: @escaping (String?) -> Void) -> Self {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
+        field.placeholderString = "Folder Name"
+        field.setAccessibilityLabel("Folder Name")
+        return Self(id: id, style: .warning, title: "New Folder", messages: [],
+            buttons: [.init(title: "Create"), .init(title: "Cancel", key: "\u{1b}")], accessory: field) { accepted in
+            respond(accepted ? field.stringValue : nil)
+        }
+    }
+
+    static func selectDefaultApp(id: UUID, file: URL, applications: [URL], respond: @escaping (URL?) -> Void) -> Self {
+        let picker = NSPopUpButton()
+        picker.setAccessibilityLabel("Default app")
+        let choices = FileContextActions.defaultApplicationChoices(for: file, from: applications)
+        for item in choices.items { picker.menu?.addItem(item) }
+        picker.selectItem(at: choices.selectedIndex)
+        picker.sizeToFit()
+        return Self(id: id, style: .warning, title: "Select Default App",
+            messages: ["Choose the app macOS should use for all files of the same type as “\(file.lastPathComponent)”."],
+            buttons: [.init(title: "Set Default"), .init(title: "Cancel", key: "\u{1b}")], accessory: picker) { accepted in
+            let index = picker.indexOfSelectedItem
+            respond(accepted && applications.indices.contains(index) ? applications[index] : nil)
+        }
+    }
 }
 
 private struct BrowserSheetPresenter: NSViewRepresentable {
@@ -301,6 +330,10 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
                 let control = alert.addButton(withTitle: button.title)
                 control.hasDestructiveAction = button.destructive
                 if let key = button.key { control.keyEquivalent = key }
+            }
+            if let accessory = prompt.accessory {
+                alert.accessoryView = accessory
+                alert.window.initialFirstResponder = accessory
             }
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self else { return }

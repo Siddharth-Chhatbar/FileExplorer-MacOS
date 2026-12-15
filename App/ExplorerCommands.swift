@@ -250,29 +250,15 @@ struct FileContextActions {
         return menu
     }
 
-    static func selectDefaultApplication(for file: URL, from applications: [URL], in window: NSWindow) async -> URL? {
-        let picker = NSPopUpButton()
-        picker.setAccessibilityLabel("Default app")
-        for application in applications {
+    static func defaultApplicationChoices(for file: URL, from applications: [URL]) -> (items: [NSMenuItem], selectedIndex: Int) {
+        let current = NSWorkspace.shared.urlForApplication(toOpen: file)
+        let items = applications.map { application in
             let item = NSMenuItem(title: applicationName(application), action: nil, keyEquivalent: "")
             item.image = applicationIcon(application)
-            picker.menu?.addItem(item)
+            return item
         }
-        let current = NSWorkspace.shared.urlForApplication(toOpen: file)
-        picker.selectItem(at: current.flatMap { applications.firstIndex(of: $0) } ?? 0)
-        picker.sizeToFit()
-
-        let alert = NSAlert()
-        alert.messageText = "Select Default App"
-        alert.informativeText = "Choose the app macOS should use for all files of the same type as “\(file.lastPathComponent)”."
-        alert.accessoryView = picker
-        alert.addButton(withTitle: "Set Default")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = picker
-
-        guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn,
-              applications.indices.contains(picker.indexOfSelectedItem) else { return nil }
-        return applications[picker.indexOfSelectedItem]
+        let selectedIndex = current.flatMap { applications.firstIndex(of: $0) } ?? 0
+        return (items, selectedIndex)
     }
 
     private static func applicationIcon(_ url: URL) -> NSImage {
