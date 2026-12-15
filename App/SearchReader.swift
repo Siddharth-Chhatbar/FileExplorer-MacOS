@@ -15,6 +15,50 @@ enum SearchReader {
         var count: Int { rows.count + skippedFolders.count }
     }
 
+    struct Batcher: Sendable {
+        static let interval: Duration = .milliseconds(40)
+
+        private var batch = Batch()
+        private var publishedRow = false
+        private var deadline: ContinuousClock.Instant
+
+        var isEmpty: Bool { batch.count == 0 }
+
+        init(startedAt: ContinuousClock.Instant = .now) {
+            deadline = startedAt + Self.interval
+        }
+
+        mutating func append(_ entry: FileEntry) {
+            batch.rows.append(entry)
+        }
+
+        mutating func append(_ skipped: SkippedFolder) {
+            batch.skippedFolders.append(skipped)
+        }
+
+        mutating func readyBatch(at now: ContinuousClock.Instant = .now) -> Batch? {
+            let isFirstMatch = !publishedRow && !batch.rows.isEmpty
+            guard isFirstMatch || now >= deadline else { return nil }
+            return takeBatch()
+        }
+
+        mutating func didPublish(at now: ContinuousClock.Instant = .now) {
+            deadline = now + Self.interval
+        }
+
+        mutating func finish() -> Batch? {
+            takeBatch()
+        }
+
+        private mutating func takeBatch() -> Batch? {
+            guard !isEmpty else { return nil }
+            if !batch.rows.isEmpty { publishedRow = true }
+            let ready = batch
+            batch = Batch()
+            return ready
+        }
+    }
+
     static func scan(
         _ directory: URL, query: String, publish: @escaping @Sendable (Batch) async -> Void
     ) async {
@@ -30,40 +74,34 @@ enum SearchReader {
 
     private static func enumerate(_ directory: URL, query: String, publish: (Batch) async -> Void) async {
         guard !query.isEmpty, !Task.isCancelled else { return }
-        var batch = Batch()
+        var batcher = Batcher()
         let enumerator = FileManager.default.enumerator(
             at: directory,
             includingPropertiesForKeys: Array(DirectoryReader.metadataKeys),
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) { url, error in
-            batch.skippedFolders.append(SkippedFolder(url: url, reason: error.localizedDescription))
+            batcher.append(SkippedFolder(url: url, reason: error.localizedDescription))
             return !Task.isCancelled
         }
         guard let enumerator else {
-            if batch.count == 0 {
-                batch.skippedFolders.append(SkippedFolder(url: directory, reason: "The folder couldn’t be read."))
+            if batcher.isEmpty {
+                batcher.append(SkippedFolder(url: directory, reason: "The folder couldn’t be read."))
             }
-            if !Task.isCancelled { await publish(batch) }
+            if !Task.isCancelled, let batch = batcher.finish() { await publish(batch) }
             return
         }
 
         var reader = DirectoryReader.EntryReader()
-        var deadline: ContinuousClock.Instant?
         while !Task.isCancelled, let url = enumerator.nextObject() as? URL {
             if url.lastPathComponent.range(of: query, options: .caseInsensitive) != nil {
-                batch.rows.append(reader.entry(at: url))
+                batcher.append(reader.entry(at: url))
             }
             guard !Task.isCancelled else { return }
-            guard batch.count > 0 else { continue }
-            if let deadline {
-                guard ContinuousClock.now >= deadline else { continue }
-            } else if batch.rows.isEmpty {
-                continue
+            if !batcher.isEmpty, let batch = batcher.readyBatch() {
+                await publish(batch)
+                batcher.didPublish()
             }
-            await publish(batch)
-            batch = Batch()
-            deadline = ContinuousClock.now + .milliseconds(40)
         }
-        if !Task.isCancelled, batch.count > 0 { await publish(batch) }
+        if !Task.isCancelled, let batch = batcher.finish() { await publish(batch) }
     }
 }

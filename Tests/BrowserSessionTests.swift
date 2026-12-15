@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 import Testing
 @testable import FileExplorer
@@ -1156,6 +1157,57 @@ struct BrowserSessionTests {
             #expect(session.rows.map(\.name) == ["Nested", "z.txt", "report.txt", "report.txt"])
             #expect(session.rows.suffix(2).map { $0.containingFolder.lastPathComponent } == ["A", "B"])
             await session.endSearch()?.value
+            #expect(session.rows.map(\.name) == ["C", "B", "A"])
+            #expect(session.selection == [selected])
+        }
+    }
+
+    @Test func escapingSearchReusesAnInFlightUtilityFolderSortWithoutRestartingIt() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            try Data().write(to: a.appending(path: "match-a.txt"))
+            try Data().write(to: b.appending(path: "match-b.txt"))
+            let priorities = OSAllocatedUnfairLock(initialState: [TaskPriority]())
+            let session = BrowserSession(sortRows: { rows, sort in
+                if rows.count == 3, sort == EntrySort(order: .reverse) {
+                    priorities.withLock { $0.append(Task.currentPriority) }
+                    let deadline = ContinuousClock.now + .seconds(2)
+                    while Task.currentPriority < .userInitiated, ContinuousClock.now < deadline, !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    priorities.withLock { $0.append(Task.currentPriority) }
+                }
+                return rows.sorted(using: sort)
+            })
+            defer { session.cancelReads() }
+
+            func waitForSamples(_ count: Int) async throws -> [TaskPriority] {
+                let deadline = ContinuousClock.now + .seconds(3)
+                while priorities.withLock({ $0.count }) < count, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                return priorities.withLock { $0 }
+            }
+
+            await session.visit(root).value
+            let selected = try #require(session.rows.first { $0.name == "B" }?.url)
+            session.selection = [selected]
+            session.beginSearch()
+            await session.updateSearch("match")?.value
+            #expect(session.rows.map(\.name) == ["match-a.txt", "match-b.txt"])
+
+            await session.applySort(EntrySort(order: .reverse))?.value
+            let initial = try await waitForSamples(1)
+            try #require(initial == [.utility])
+            #expect(session.rows.map(\.name) == ["match-b.txt", "match-a.txt"])
+
+            let pendingFolderSort = try #require(session.endSearch())
+            #expect(session.search == nil)
+            let observed = try await waitForSamples(2)
+            let promoted = try #require(observed.last)
+            #expect(promoted >= .userInitiated)
+            await pendingFolderSort.value
+            #expect(priorities.withLock { $0.count } == 2)
             #expect(session.rows.map(\.name) == ["C", "B", "A"])
             #expect(session.selection == [selected])
         }

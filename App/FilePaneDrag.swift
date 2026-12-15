@@ -307,7 +307,7 @@ struct FilePaneDrag: NSViewRepresentable {
                     if forwarded.timestamp == event.timestamp, forwarded.eventNumber == event.eventNumber { return false }
                 }
                 gesture = nil
-                guard window.isKeyWindow, event.clickCount == 1, bounds.contains(point),
+                guard window.isKeyWindow, event.clickCount == 1, !session.rows.isEmpty, bounds.contains(point),
                       !event.modifierFlags.contains(.control), isFileArea(at: point) else { return false }
                 let selection = session.selection
                 guard let item = item(at: point) else {

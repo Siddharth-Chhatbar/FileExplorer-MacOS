@@ -2,6 +2,16 @@
 
 When available, the local `PLAN.md` defines milestone scope, architecture, keyboard behavior, and acceptance checks. Use it to find the files each milestone owns.
 
+## Agent workflow
+
+- Use GPT-6.3 Astra with medium reasoning effort for orchestration.
+- Use Gemini 4 Neon with high reasoning effort for every implementation subagent, including follow-up fixes.
+- Use GPT-6.3 Astra with medium reasoning effort for code review. Focus on correctness and how easily a human can follow the code. Explain the concrete impact of each finding and skip stylistic nits.
+- By default, the user and the GPT-6.3 Astra orchestrator on medium reasoning effort review the UI together.
+- When the user explicitly requests UI review by subagents, launch two independent reviewers in parallel. Use GPT-6.3 Astra with medium reasoning effort for one and Gemini 4 Neon with high reasoning effort for the other. Summarize their findings and any disagreements for the user.
+- For correctness findings, show how a user action, filesystem event, or asynchronous operation can realistically trigger the problem. Skip hypothetical states with no credible path in the app. Keep safeguards for rare but reachable failures such as data loss.
+- Prefer the smallest clear implementation. Avoid speculative guards, unused abstractions, and duplicate logic. Preserve readability, behavior, and test coverage when reducing line count.
+
 ## Code conventions
 
 - Keep application and test source free of explanatory comments. Express intent through identifiers, types, and function boundaries. Put architectural rationale and operating instructions in Markdown. Keep directives required by the toolchain.
