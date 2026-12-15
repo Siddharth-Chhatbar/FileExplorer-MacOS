@@ -5,6 +5,50 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func replacingAFileAtTheSamePathInvalidatesItsIconAndPreview() async throws {
+        try await withFixture { root in
+            let (_, folder, _) = fixtureDirectories(in: root)
+            let url = folder.appending(path: "image.png")
+            try Data([1]).write(to: url)
+            let original = try await DirectoryReader.read(folder)
+            let before = FileEntryIcon.Keys(entry: try #require(original.first), size: 64, previewScale: 2)
+            try Data([2]).write(to: url, options: .atomic)
+            let modified = Date(timeIntervalSinceReferenceDate: 60)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+            let replacement = try await DirectoryReader.read(folder)
+            let after = FileEntryIcon.Keys(entry: try #require(replacement.first), size: 64, previewScale: 2)
+            #expect(before.file != after.file)
+            #expect(before.preview != after.preview)
+
+            let timestamp = try #require(replacement.first?.modified)
+            try Data([2, 3]).write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: url.path)
+            let resized = try await DirectoryReader.read(folder)
+            let larger = FileEntryIcon.Keys(entry: try #require(resized.first), size: 64, previewScale: 2)
+            #expect(after.file != larger.file)
+            #expect(after.preview != larger.preview)
+        }
+    }
+
+    @Test func gridSizeAndScaleInvalidateOnlyThePreviewAndDetailsSkipsIt() async throws {
+        try await withFixture { root in
+            let (_, folder, _) = fixtureDirectories(in: root)
+            try Data().write(to: folder.appending(path: "image.png"))
+            let entries = try await DirectoryReader.read(folder)
+            let entry = try #require(entries.first)
+            let details = FileEntryIcon.Keys(entry: entry, size: 16, previewScale: nil)
+            let grid = FileEntryIcon.Keys(entry: entry, size: 64, previewScale: 2)
+            let larger = FileEntryIcon.Keys(entry: entry, size: 96, previewScale: 2)
+            let scaled = FileEntryIcon.Keys(entry: entry, size: 64, previewScale: 1)
+            #expect(details.preview == nil)
+            #expect(details.file == grid.file)
+            #expect(grid.file == larger.file)
+            #expect(grid.file == scaled.file)
+            #expect(grid.preview != larger.preview)
+            #expect(grid.preview != scaled.preview)
+        }
+    }
+
     @Test func dragPreservesOrderAndSkipsItemsAlreadyInTheDestination() async throws {
         try await withFixture { root in
             let (a, b, _) = fixtureDirectories(in: root)

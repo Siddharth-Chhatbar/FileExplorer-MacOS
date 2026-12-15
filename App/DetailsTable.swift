@@ -1,7 +1,5 @@
 import AppKit
-import QuickLookThumbnailing
 import SwiftUI
-import UniformTypeIdentifiers
 
 enum DetailsSize: Int {
     case small, standard, large, extraLarge
@@ -231,91 +229,6 @@ struct DetailsTable: View {
             [session.sort]
         } set: { comparators in
             if let sort = comparators.first { session.applySort(sort) }
-        }
-    }
-}
-
-struct FileEntryIcon: View {
-    let entry: FileEntry
-    var size: CGFloat = 16
-    var showsPreview = false
-
-    @Environment(\.displayScale) private var scale
-    @State private var rendered: RenderedIcon?
-
-    private struct RenderedIcon {
-        let key: String
-        let image: NSImage
-    }
-
-    private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
-    private static let fileIcon = NSWorkspace.shared.icon(for: .item)
-    private static let icons: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 512
-        return cache
-    }()
-    private static let previews: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 24 * 1024 * 1024
-        return cache
-    }()
-
-    var body: some View {
-        let fileKey = "\(entry.url.absoluteString)\0\(entry.modified?.timeIntervalSinceReferenceDate ?? 0)\0\(entry.size ?? -1)"
-        let previewKey = "\(fileKey)\0\(size)\0\(scale)"
-        let key = showsPreview ? previewKey : fileKey
-        let fallback = entry.isFolder ? Self.folderIcon : Self.fileIcon
-        let current = rendered?.key == key ? rendered?.image : nil
-        let cachedPreview = showsPreview ? Self.previews.object(forKey: previewKey as NSString) : nil
-        let image = current ?? cachedPreview ?? Self.icons.object(forKey: fileKey as NSString) ?? fallback
-        Image(nsImage: image)
-            .resizable()
-            .interpolation(.high)
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .task(id: key) {
-                guard !Task.isCancelled else { return }
-                if let cached = cachedPreview {
-                    rendered = RenderedIcon(key: key, image: cached)
-                    return
-                }
-
-                let icon = await Self.nativeIcon(at: entry.url, key: fileKey)
-                guard !Task.isCancelled else { return }
-                rendered = RenderedIcon(key: key, image: icon)
-
-                guard showsPreview, canShowThumbnail,
-                      let preview = await thumbnail(), !Task.isCancelled else { return }
-                let pixels = Int((size * scale).rounded(.up))
-                Self.previews.setObject(preview, forKey: previewKey as NSString, cost: pixels * pixels * 4)
-                rendered = RenderedIcon(key: key, image: preview)
-            }
-    }
-
-    private var canShowThumbnail: Bool {
-        guard entry.isRegularFile, let type = UTType(filenameExtension: entry.url.pathExtension) else { return false }
-        return [.image, .audiovisualContent, .compositeContent, .rtf].contains { type.conforms(to: $0) }
-    }
-
-    private static func nativeIcon(at url: URL, key: String) async -> NSImage {
-        if let cached = icons.object(forKey: key as NSString) { return cached }
-        let icon = await Task.detached(priority: .utility) {
-            NSWorkspace.shared.icon(forFile: url.path)
-        }.value
-        icons.setObject(icon, forKey: key as NSString)
-        return icon
-    }
-
-    private func thumbnail() async -> NSImage? {
-        let generator = QLThumbnailGenerator.shared
-        let request = QLThumbnailGenerator.Request(fileAt: entry.url, size: CGSize(width: size, height: size), scale: scale,
-                                                   representationTypes: .thumbnail)
-        return await withTaskCancellationHandler {
-            guard !Task.isCancelled else { return nil }
-            return try? await generator.generateBestRepresentation(for: request).nsImage
-        } onCancel: {
-            generator.cancel(request)
         }
     }
 }
