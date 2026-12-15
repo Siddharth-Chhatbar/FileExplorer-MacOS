@@ -883,6 +883,8 @@ final class ExplorerUITests: XCTestCase {
 
     func testQuickLookArrowsMoveGridSelectionInThePressedDirection() throws {
         try withQuickLookFiles { app, names in
+            let window = app.windows.firstMatch
+            if window.frame.width < 1000 { resize(window, to: 1000) }
             let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
             layout.click()
             layout.menuItems["Large Icons"].click()
@@ -913,6 +915,9 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(right.isSelected || right.value as? String == "Selected")
             app.typeKey(.leftArrow, modifierFlags: [])
             XCTAssertTrue(first.isSelected || first.value as? String == "Selected")
+            app.typeKey(.rightArrow, modifierFlags: .shift)
+            XCTAssertTrue(first.isSelected || first.value as? String == "Selected")
+            XCTAssertTrue(right.isSelected || right.value as? String == "Selected")
         }
     }
 
@@ -1997,7 +2002,7 @@ final class ExplorerUITests: XCTestCase {
         try withExplorer { app, root in
             let folder = root.appending(path: "Preview Fixtures", directoryHint: .isDirectory)
             let names = ["A Preview.png"] + (1...12).map { "B Preview \($0).pdf" }
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: folder.appending(path: "Nested"), withIntermediateDirectories: true)
             let pdf = folder.appending(path: names[1])
             try writePreviewFixtures(image: folder.appending(path: names[0]), pdf: pdf)
             for name in names.dropFirst(2) {

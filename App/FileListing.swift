@@ -27,6 +27,42 @@ struct FileListing {
         return rows.firstIndex { selection.contains($0.url) }
     }
 
+    private func gridRow(containing index: Int, columns: Int) -> Range<Int> {
+        let start = index / columns * columns
+        return start..<min(start + columns, rows.count)
+    }
+
+    func gridTarget(_ arrow: BrowserArrow, lead: URL?, columns: Int) -> Int? {
+        guard !rows.isEmpty else { return nil }
+        guard let origin = selectionIndex(preferred: lead) else { return 0 }
+        let row = gridRow(containing: origin, columns: columns)
+        switch arrow {
+        case .up where row.lowerBound == 0, .down where row.upperBound == rows.count:
+            return origin
+        default:
+            return min(rows.count - 1, max(0, origin + arrow.offset(columns: columns)))
+        }
+    }
+
+    func previewNeighbor(of url: URL, arrow: BrowserArrow, columns: Int?) -> URL? {
+        guard let index = self.index(of: url) else { return nil }
+        let bounds: Range<Int>
+        switch arrow {
+        case .left, .right:
+            guard let columns else { return nil }
+            bounds = gridRow(containing: index, columns: columns)
+        case .up, .down:
+            bounds = rows.indices
+        }
+        let offset = arrow.offset(columns: columns ?? 1)
+        var next = index + offset
+        while bounds.contains(next) {
+            if !rows[next].isFolder { return rows[next].url }
+            next += offset
+        }
+        return nil
+    }
+
     func urls(from start: Int, through end: Int) -> Set<URL> {
         Set(rows[min(start, end)...max(start, end)].lazy.map(\.url))
     }
