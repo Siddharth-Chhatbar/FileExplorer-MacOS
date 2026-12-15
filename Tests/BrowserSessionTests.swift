@@ -1014,6 +1014,40 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func refreshedSearchRestoresLateMatchesUnlessSelectionChanges(changeSelection: Bool) async throws {
+        try await withFixture { root in
+            let (_, folder, _) = fixtureDirectories(in: root)
+            for name in ["first.txt", "last.txt", "other.txt"] {
+                try Data().write(to: folder.appending(path: name))
+            }
+            let rows = try await DirectoryReader.read(folder).sorted(using: EntrySort())
+            let gate = DirectoryReadGate()
+            let session = BrowserSession(scanSearch: { _, _, publish in
+                await publish(SearchReader.Batch(rows: Array(rows.prefix(2))))
+                await publish(SearchReader.Batch(rows: await gate.hold(Array(rows.suffix(1)))))
+            })
+            defer { session.cancelReads() }
+            await session.visit(folder).value
+            session.beginSearch()
+            let scan = try #require(session.updateSearch("txt"))
+            await gate.waitForRead()
+            await gate.release()
+            await scan.value
+            let original: Set<URL> = [rows[0].url, rows[2].url]
+            session.selection = original
+            let refresh = try #require(session.createFolder(named: "empty"))
+            await gate.waitForRead()
+            #expect(session.selection == [rows[0].url])
+            if changeSelection { session.selection = [rows[1].url] }
+            await session.applySort(EntrySort(order: .reverse))?.value
+            await gate.release()
+            await refresh.value
+            #expect(session.rows.map(\.name) == ["other.txt", "last.txt", "first.txt"])
+            #expect(session.selection == (changeSelection ? [rows[1].url] : original))
+        }
+    }
+
     @Test func aSearchBatchDuringSortingKeepsURLTiesAndEscapeRestoresTheSortedFolder() async throws {
         try await withFixture { root in
             let (a, b, _) = fixtureDirectories(in: root)

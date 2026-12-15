@@ -101,8 +101,8 @@ struct FileListing {
         restore(&pending, from: rows)
     }
 
-    mutating func merge(_ batch: [FileEntry], using sort: EntrySort, restoring pending: inout Set<URL>) {
-        rows = sort.merging(batch, into: rows)
+    mutating func applyMerge(_ merged: [FileEntry], incoming batch: [FileEntry], restoring pending: inout Set<URL>) {
+        rows = merged
         restore(&pending, from: batch)
     }
 
