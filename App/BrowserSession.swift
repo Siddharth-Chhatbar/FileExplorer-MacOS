@@ -90,6 +90,7 @@ struct EntrySort: SortComparator, Sendable {
 @Observable
 final class BrowserSession: Identifiable {
     typealias ReadDirectory = @Sendable (URL) async throws -> [FileEntry]
+    typealias SortRows = @Sendable ([FileEntry], EntrySort) async -> [FileEntry]
     typealias ScanSearch = @Sendable (URL, String, @escaping @Sendable (SearchReader.Batch) async -> Void) async -> Void
     typealias RunTransfer = @Sendable (TransferJob) -> AsyncStream<TransferEvent>
     typealias RunTrash = @Sendable ([URL]) async -> [TrashResult]
@@ -255,6 +256,10 @@ final class BrowserSession: Identifiable {
 
     private static let openSessions = NSHashTable<BrowserSession>.weakObjects()
 
+    private enum ListingTarget { case folder, search }
+
+    @ObservationIgnored private var sorts: [ListingTarget: Task<Void, Never>] = [:]
+    private let sortRows: SortRows
     private let readDirectory: ReadDirectory
     private let scanSearch: ScanSearch
     private let recentHistory: RecentHistory?
@@ -342,8 +347,14 @@ final class BrowserSession: Identifiable {
     init(
         readDirectory: @escaping ReadDirectory = DirectoryReader.read,
         scanSearch: @escaping ScanSearch = SearchReader.scan,
+        sortRows: @escaping SortRows = { rows, sort in
+            await Task.detached(priority: Task.currentPriority) {
+                rows.sorted(using: sort)
+            }.value
+        },
         recentHistory: RecentHistory? = nil
     ) {
+        self.sortRows = sortRows
         self.scanSearch = scanSearch
         self.readDirectory = readDirectory
         self.recentHistory = recentHistory
@@ -375,19 +386,23 @@ final class BrowserSession: Identifiable {
         }
     }
 
-    func endSearch() {
-        guard search != nil else { return }
+    @discardableResult
+    func endSearch() -> Task<Void, Never>? {
+        guard search != nil else { return nil }
         cancelRename()
         itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
+        sorts.removeValue(forKey: .search)?.cancel()
         search = nil
+        return sorts[.folder]
     }
 
     private func startSearch(_ query: String, restoring selectionToRestore: Set<URL>) -> Task<Void, Never>? {
         itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
+        sorts.removeValue(forKey: .search)?.cancel()
         search = Search(query: query)
         guard !query.isEmpty, let directory else { return nil }
         search?.isSearching = true
@@ -404,7 +419,10 @@ final class BrowserSession: Identifiable {
         return task
     }
 
-    private func receive(_ batch: SearchReader.Batch, fromSearch id: UUID) {
+    private func receive(_ batch: SearchReader.Batch, fromSearch id: UUID) async {
+        while searchRequest?.id == id, let sorting = sorts[.search] {
+            await sorting.value
+        }
         guard var request = searchRequest, request.id == id, var search, !Task.isCancelled else { return }
         if !batch.rows.isEmpty {
             search.listing.merge(batch.rows, using: sort, restoring: &request.selectionToRestore)
@@ -472,6 +490,8 @@ final class BrowserSession: Identifiable {
 
     func cancelReads() {
         Self.openSessions.remove(self)
+        for task in sorts.values { task.cancel() }
+        sorts.removeAll()
         cancelNavigation()
         endSearch()
         refresh?.cancel()
@@ -755,11 +775,28 @@ final class BrowserSession: Identifiable {
         operationFailures.removeAll { ids.contains($0.id) }
     }
 
-    func applySort(_ sort: EntrySort) {
-        guard self.sort != sort else { return }
+    @discardableResult
+    func applySort(_ sort: EntrySort) -> Task<Void, Never>? {
+        let visible: ListingTarget = search == nil ? .folder : .search
+        guard self.sort != sort else { return sorts[visible] }
         self.sort = sort
-        snapshot?.listing.sort(using: sort)
-        search?.listing.sort(using: sort)
+        if search != nil { scheduleSort(.search, priority: .userInitiated) }
+        scheduleSort(.folder, priority: search == nil ? .userInitiated : .utility)
+        return sorts[visible]
+    }
+
+    private func scheduleSort(_ target: ListingTarget, priority: TaskPriority) {
+        guard sorts[target] == nil else { return }
+        let rows = target == .folder ? snapshot?.listing.rows : search?.listing.rows
+        guard let rows, rows.count > 1 else { return }
+        sorts[target] = Task(priority: priority) { [weak self] in
+            guard let self, let sorted = try? await self.sortedRows(rows) else { return }
+            switch target {
+            case .folder: snapshot?.listing.reorder(sorted)
+            case .search: search?.listing.reorder(sorted)
+            }
+            sorts[target] = nil
+        }
     }
 
     private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
@@ -773,24 +810,23 @@ final class BrowserSession: Identifiable {
         case let .history(index): url = history[index]
         }
 
-        let requestedSort = sort
-        let request = Task { [weak self, readDirectory] in
+        let request = Task { [weak self] in
             while !Task.isCancelled {
+                guard let self else { return }
                 do {
-                    let sorted = try await Self.sortedRows(in: url, by: requestedSort, read: readDirectory)
-                    guard !Task.isCancelled, let self else { return }
+                    let sorted = try await readSortedRows(in: url)
                     if load?.needsReload == true {
                         load?.needsReload = false
                         continue
                     }
-                    completeNavigation(to: destination, url: url, rows: sorted, sortedBy: requestedSort)
+                    completeNavigation(to: destination, url: url, rows: sorted)
                     if let historyGeneration {
                         recentHistory?.recordLocation(url, after: historyGeneration)
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self?.load = nil
-                    self?.error = NavigationError(readError: error, directory: url)
+                    load = nil
+                    self.error = NavigationError(readError: error, directory: url)
                 }
                 return
             }
@@ -799,7 +835,7 @@ final class BrowserSession: Identifiable {
         return request
     }
 
-    private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry], sortedBy requestedSort: EntrySort) {
+    private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry]) {
         itemScope = UUID()
         load = nil
         refresh?.cancel()
@@ -816,7 +852,7 @@ final class BrowserSession: Identifiable {
             break
         }
 
-        let rows = sort == requestedSort ? rows : rows.sorted(using: sort)
+        sorts.removeValue(forKey: .folder)?.cancel()
         snapshot = Snapshot(directory: url, listing: FileListing(rows: rows))
     }
 
@@ -846,12 +882,12 @@ final class BrowserSession: Identifiable {
 
     private func refreshListing(in destination: URL, pendingRename: RenameDraft?) -> Task<Void, Never> {
         refresh?.cancel()
-        let requestedSort = sort
-        let request = Task { [weak self, readDirectory] in
+        let request = Task { [weak self] in
+            guard let self else { return }
             do {
-                let sorted = try await Self.sortedRows(in: destination, by: requestedSort, read: readDirectory)
-                guard !Task.isCancelled, let self, directory == destination else { return }
-                let rows = sort == requestedSort ? sorted : sorted.sorted(using: sort)
+                let rows = try await readSortedRows(in: destination)
+                guard directory == destination else { return }
+                sorts.removeValue(forKey: .folder)?.cancel()
                 var restore = snapshot?.listing.selection ?? []
                 if let draft = pendingRename, case let .renamed(renamedURL) = draft.state {
                     if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
@@ -859,7 +895,7 @@ final class BrowserSession: Identifiable {
                 }
                 snapshot?.listing.replaceRows(rows, restoring: restore)
             } catch {
-                guard !Task.isCancelled, let self, directory == destination else { return }
+                guard !Task.isCancelled, directory == destination else { return }
                 let reason = error.localizedDescription
                 if let draft = pendingRename, renameDraft === draft, case let .renamed(renamedURL) = draft.state {
                     operationFailures.append(OperationFailure(source: draft.source, kind: .renameRefresh(destination: renamedURL, reason: reason)))
@@ -874,15 +910,25 @@ final class BrowserSession: Identifiable {
     }
 
     func breadcrumbItems(in folder: URL) async throws -> [FileEntry] {
-        try await Self.sortedRows(in: folder, by: EntrySort(), read: readDirectory)
-    }
-
-    private nonisolated static func sortedRows(in url: URL, by sort: EntrySort, read: ReadDirectory) async throws -> [FileEntry] {
-        let entries = try await read(url)
+        let entries = try await readDirectory(folder)
         try Task.checkCancellation()
-        let rows = await Task.detached(priority: .userInitiated) { entries.sorted(using: sort) }.value
+        let rows = await sortRows(entries, EntrySort())
         try Task.checkCancellation()
         return rows
+    }
+
+    private func readSortedRows(in directory: URL) async throws -> [FileEntry] {
+        try await sortedRows(readDirectory(directory))
+    }
+
+    private func sortedRows(_ entries: [FileEntry]) async throws -> [FileEntry] {
+        try Task.checkCancellation()
+        while true {
+            let requested = sort
+            let rows = await sortRows(entries, requested)
+            try Task.checkCancellation()
+            if requested == sort { return rows }
+        }
     }
 }
 

@@ -89,8 +89,8 @@ struct FileListing {
         selection = urls
     }
 
-    mutating func sort(using sort: EntrySort) {
-        rows.sort(using: sort)
+    mutating func reorder(_ sortedRows: [FileEntry]) {
+        rows = sortedRows
     }
 
     mutating func replaceRows(_ rows: [FileEntry], restoring urls: Set<URL>) {

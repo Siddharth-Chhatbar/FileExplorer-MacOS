@@ -337,6 +337,48 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testLatestHeaderSortSurvivesRefreshAndSearchExit() throws {
+        try withExplorer { app, root in
+            @MainActor func assertOrder(_ expected: [String], line: UInt = #line) {
+                let matches = NSPredicate { _, _ in self.names(in: app) == expected }
+                let order = XCTNSPredicateExpectation(predicate: matches, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [order], timeout: 5), .completed, line: line)
+                XCTAssertEqual(names(in: app), expected, line: line)
+            }
+
+            let folder = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(folder, in: app)
+            nameCell("3.txt", in: app).click()
+            nameHeader(in: app).click()
+            assertOrder(Array(files.reversed()))
+            nameHeader(in: app).click()
+            assertOrder(files)
+
+            try Data(count: 8).write(to: folder.appending(path: "1.txt"))
+            app.typeKey("r", modifierFlags: .command)
+            app.buttons["Date Modified"].coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).click()
+            let byModificationDate = ["2.txt", "3.txt", "4.txt", "5.txt", "1.txt"]
+            assertOrder(byModificationDate)
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText(".txt")
+            XCTAssertTrue(row("1.txt", in: app).waitForExistence(timeout: 5))
+            assertOrder(byModificationDate)
+            nameCell("2.txt", in: app).click()
+            app.typeKey("r", modifierFlags: .command)
+            nameHeader(in: app).click()
+            assertOrder(files)
+            nameHeader(in: app).click()
+            assertOrder(Array(files.reversed()))
+            XCTAssertEqual(selectedNames(in: app), ["2.txt"])
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(app.textFields["explorer-search"].waitForNonExistence(timeout: 5))
+            assertOrder(Array(files.reversed()))
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+        }
+    }
+
     func testSelectionFollowsFilesThroughHeaderSortAndPathEditingOwnsTextKeys() throws {
         try withExplorer { app, root in
             let c = submitFilesFolder(under: root, in: app)
