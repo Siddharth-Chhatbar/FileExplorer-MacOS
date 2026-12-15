@@ -5,6 +5,35 @@ import Testing
 
 @MainActor
 struct BrowserSessionTests {
+    @Test func dragPreservesOrderAndSkipsItemsAlreadyInTheDestination() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            let first = b.appending(path: "z.txt")
+            let second = a.appending(path: "middle.txt")
+            let third = b.appending(path: "a.txt")
+            for url in [first, second, third] { try Data().write(to: url) }
+            var drag = FileDragSources([first, second, third])
+            #expect(drag.hover(over: a) == [first, third])
+            #expect(drag.hover(over: a) == [first, third])
+            #expect(drag.hover(over: b) == [second])
+            #expect(drag.eligible(for: a) == [first, third])
+        }
+    }
+
+    @Test func draggingOntoASelectedFolderRejectsTheWholeGroupAndCancellationClearsTheDrag() async throws {
+        try await withFixture { root in
+            let (a, b, c) = fixtureDirectories(in: root)
+            var drag = FileDragSources([a, b])
+            #expect(drag.hover(over: root).isEmpty)
+            #expect(drag.hover(over: a).isEmpty)
+            #expect(drag.eligible(for: b).isEmpty)
+            #expect(drag.hover(over: c) == [a, b])
+            drag.end()
+            #expect(drag.hover(over: c).isEmpty)
+            #expect(drag.eligible(for: c).isEmpty)
+        }
+    }
+
     @Test func contextMenusGroupCommandsAndOfferSharingOnlyForOneFile() async throws {
         try await withFixture { root in
             let session = BrowserSession()

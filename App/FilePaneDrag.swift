@@ -21,6 +21,41 @@ struct FileItemFrame {
     let isFolder: Bool
 }
 
+struct FileDragSources {
+    private let urls: [URL]
+    private var paths: Set<String> = []
+    private var indicesByParent: [String: IndexSet] = [:]
+    private var lastHover: (folder: URL, sources: [URL])?
+
+    init(_ urls: [URL]) {
+        self.urls = urls
+        for (index, url) in urls.enumerated() {
+            paths.insert(url.standardizedFileURL.path)
+            let parent = url.deletingLastPathComponent().standardizedFileURL.path
+            indicesByParent[parent, default: IndexSet()].insert(index)
+        }
+    }
+
+    mutating func hover(over folder: URL) -> [URL] {
+        if let lastHover, lastHover.folder == folder { return lastHover.sources }
+        let sources = eligible(for: folder)
+        lastHover = (folder, sources)
+        return sources
+    }
+
+    func eligible(for folder: URL) -> [URL] {
+        let path = folder.standardizedFileURL.path
+        guard !paths.contains(path) else { return [] }
+        guard let excluded = indicesByParent[path] else { return urls }
+        guard excluded.count < urls.count else { return [] }
+        return urls.indices.compactMap { excluded.contains($0) ? nil : urls[$0] }
+    }
+
+    mutating func end() {
+        self = FileDragSources([])
+    }
+}
+
 struct FilePaneDrag: NSViewRepresentable {
     let session: BrowserSession
     var tileFrames: [FileItemFrame]? = nil
@@ -46,7 +81,8 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private static weak var dragSource: Surface?
-        private var draggedURLs: [URL] = []
+        private var drag = FileDragSources([])
+        private var dragOrigin: (session: BrowserSession, scope: UUID)?
         private var session: BrowserSession?
         private var scope: UUID?
         private var tileFrames: [FileItemFrame]?
@@ -68,7 +104,7 @@ struct FilePaneDrag: NSViewRepresentable {
         private var dropHighlight: CGRect?
         private static let selectionModifiers: NSEvent.ModifierFlags = [.shift, .command, .option, .control]
 
-        override var isFlipped: Bool { true }
+        nonisolated override var isFlipped: Bool { true }
 
         init() {
             super.init(frame: .zero)
@@ -438,6 +474,7 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private func startDrag(_ entries: [FileEntry], primary: URL, with event: NSEvent) {
+            guard let session, scope == session.itemScope else { return }
             let point = convert(event.locationInWindow, from: nil)
             let frame = CGRect(x: point.x - 16, y: point.y - 16, width: 32, height: 32)
             let items = entries.map { entry in
@@ -448,11 +485,12 @@ struct FilePaneDrag: NSViewRepresentable {
                 item.setDraggingFrame(frame, contents: icon)
                 return item
             }
-            draggedURLs = entries.map(\.url)
+            dragOrigin = (session, session.itemScope)
+            drag = FileDragSources(entries.map(\.url))
             Self.dragSource = self
             beginDraggingSession(with: items, event: event, source: self)
             takeFocus?()
-            session?.selection = Set(entries.lazy.map(\.url))
+            session.selection = Set(entries.lazy.map(\.url))
         }
 
         func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -462,7 +500,8 @@ struct FilePaneDrag: NSViewRepresentable {
         func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-            draggedURLs = []
+            drag.end()
+            dragOrigin = nil
             Self.dragSource = nil
             dropHighlight = nil
             needsDisplay = true
@@ -486,21 +525,20 @@ struct FilePaneDrag: NSViewRepresentable {
 
         override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
             defer { draggingExited(sender) }
-            guard let destination = destination(for: sender) else { return false }
+            guard let destination = destination(for: sender, dropping: true) else { return false }
             return session?.moveFiles(destination.sources, into: destination.url) != nil
         }
 
-        private func destination(for sender: any NSDraggingInfo) -> (url: URL, frame: CGRect, sources: [URL])? {
+        private func destination(for sender: any NSDraggingInfo, dropping: Bool = false) -> (url: URL, frame: CGRect, sources: [URL])? {
             guard let source = sender.draggingSource as? Surface, source === Self.dragSource,
-                  !source.draggedURLs.isEmpty, let session, scope == session.itemScope,
+                  let origin = source.dragOrigin, origin.scope == origin.session.itemScope,
+                  let session, scope == session.itemScope,
                   session.renameDraft == nil else { return nil }
             let point = convert(sender.draggingLocation, from: nil)
             guard fileArea.contains(point),
                   let item = item(at: point),
                   item.isFolder else { return nil }
-            let destination = item.url.standardizedFileURL.path
-            guard !source.draggedURLs.contains(where: { $0.standardizedFileURL.path == destination }) else { return nil }
-            let sources = source.draggedURLs.filter { $0.deletingLastPathComponent().standardizedFileURL.path != destination }
+            let sources = dropping ? source.drag.eligible(for: item.url) : source.drag.hover(over: item.url)
             guard !sources.isEmpty else { return nil }
             return (item.url, item.rect.intersection(fileArea).insetBy(dx: 1, dy: 1), sources)
         }
