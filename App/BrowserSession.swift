@@ -1,91 +1,6 @@
 import Foundation
 import Observation
 
-enum EntryColumn: Sendable {
-    case name, modified, kind, size
-}
-
-enum BrowseLayout: Hashable, RawRepresentable {
-    enum IconSize: String, CaseIterable {
-        case small, medium, large
-    }
-
-    case details
-    case icons(IconSize)
-
-    init?(rawValue: String) {
-        if rawValue == "details" {
-            self = .details
-        } else if let size = IconSize(rawValue: rawValue) {
-            self = .icons(size)
-        } else {
-            return nil
-        }
-    }
-
-    var rawValue: String {
-        switch self {
-        case .details: "details"
-        case .icons(let size): size.rawValue
-        }
-    }
-}
-
-struct EntrySort: SortComparator, Sendable {
-    var column: EntryColumn = .name
-    var order: SortOrder = .forward
-
-    func compare(_ left: FileEntry, _ right: FileEntry) -> ComparisonResult {
-        if left.isFolder != right.isFolder {
-            return left.isFolder ? .orderedAscending : .orderedDescending
-        }
-        let primary: ComparisonResult
-        switch column {
-        case .name: primary = left.name.localizedStandardCompare(right.name)
-        case .modified: primary = compare(left.modified, right.modified)
-        case .kind: primary = left.kind.localizedStandardCompare(right.kind)
-        case .size: primary = compare(left.size, right.size)
-        }
-        if primary != .orderedSame {
-            if order == .forward { return primary }
-            return primary == .orderedAscending ? .orderedDescending : .orderedAscending
-        }
-        if column != .name {
-            let name = left.name.localizedStandardCompare(right.name)
-            if name != .orderedSame { return name }
-        }
-        return compare(left.url.absoluteString, right.url.absoluteString)
-    }
-
-    private func compare<Value: Comparable>(_ left: Value?, _ right: Value?) -> ComparisonResult {
-        switch (left, right) {
-        case let (left?, right?):
-            if left < right { return .orderedAscending }
-            if right < left { return .orderedDescending }
-            return .orderedSame
-        case (nil, _?): return .orderedAscending
-        case (_?, nil): return .orderedDescending
-        case (nil, nil): return .orderedSame
-        }
-    }
-
-    func merging(_ incoming: [FileEntry], into sorted: [FileEntry]) -> [FileEntry] {
-        let incoming = incoming.sorted(using: self)
-        var merged: [FileEntry] = []
-        merged.reserveCapacity(sorted.count + incoming.count)
-        var index = sorted.startIndex
-        for entry in incoming {
-            while index < sorted.endIndex, compare(sorted[index], entry) == .orderedAscending {
-                merged.append(sorted[index])
-                index += 1
-            }
-            merged.append(entry)
-        }
-        merged.append(contentsOf: sorted[index...])
-        return merged
-    }
-}
-
 @MainActor
 @Observable
 final class BrowserSession: Identifiable {
@@ -254,6 +169,25 @@ final class BrowserSession: Identifiable {
         var selectionToRestore: Set<URL>
     }
 
+    @MainActor
+    private struct DelayedReveal {
+        private var task: Task<Void, Never>?
+
+        mutating func schedule(until deadline: ContinuousClock.Instant, perform reveal: @escaping @MainActor () -> Void) {
+            task?.cancel()
+            task = Task {
+                do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+                guard !Task.isCancelled else { return }
+                reveal()
+            }
+        }
+
+        mutating func cancel() {
+            task?.cancel()
+            task = nil
+        }
+    }
+
     private static let openSessions = NSHashTable<BrowserSession>.weakObjects()
 
     private enum ListingTarget { case folder, search }
@@ -269,8 +203,9 @@ final class BrowserSession: Identifiable {
     @ObservationIgnored private var refresh: Task<Void, Never>?
     @ObservationIgnored private var searchRequest: SearchRequest?
     @ObservationIgnored private var activeTransfer: ActiveTransfer?
-    @ObservationIgnored private var revealTransfer: Task<Void, Never>?
-    @ObservationIgnored private var revealTrash: Task<Void, Never>?
+    @ObservationIgnored private var transferReveal = DelayedReveal()
+    @ObservationIgnored private var trashReveal = DelayedReveal()
+    private(set) var isClosed = false
     private(set) var snapshot: Snapshot?
     private(set) var search: Search?
     private(set) var error: NavigationError?
@@ -338,7 +273,7 @@ final class BrowserSession: Identifiable {
 
     var selectedURLs: [URL] { commandTargets.urls }
 
-    var canMoveToTrash: Bool { !isTrashing && renameDraft == nil }
+    var canMoveToTrash: Bool { !isClosed && !isTrashing && renameDraft == nil }
 
     var canMoveSelectionToTrash: Bool {
         canMoveToTrash && !selection.isEmpty
@@ -358,6 +293,7 @@ final class BrowserSession: Identifiable {
         self.scanSearch = scanSearch
         self.readDirectory = readDirectory
         self.recentHistory = recentHistory
+        Self.openSessions.add(self)
     }
 
     func beginSearch() {
@@ -486,14 +422,14 @@ final class BrowserSession: Identifiable {
 
     @discardableResult
     func createFolder(named name: String) -> Task<Void, Never>? {
-        guard let directory, Self.openSessions.contains(self) else { return nil }
+        guard let directory, !isClosed else { return nil }
         let scope = itemScope
         return Task { [weak self] in
             switch await FileOperations.createFolder(named: name, in: directory) {
             case .success:
                 await Self.refreshOpenSessions(afterChanging: [directory])
             case let .failure(reason):
-                guard let self, itemScope == scope, Self.openSessions.contains(self) else { return }
+                guard let self, itemScope == scope, !isClosed else { return }
                 operationFailures.append(OperationFailure(source: directory, kind: .createFolder(name: name, reason: reason)))
             }
         }
@@ -507,12 +443,14 @@ final class BrowserSession: Identifiable {
     }
 
     func cancelReads() {
+        isClosed = true
         Self.openSessions.remove(self)
         for task in sorts.values { task.cancel() }
         sorts.removeAll()
         cancelNavigation()
         endSearch(promoteFolderSort: false)
         refresh?.cancel()
+        refresh = nil
         cancelRename()
         clearTransferPresentation()
         clearTrashPresentation()
@@ -576,11 +514,12 @@ final class BrowserSession: Identifiable {
     }
 
     func reportClipboardFailure(for sources: [URL], operation: TransferOperation) {
+        guard !isClosed else { return }
         operationFailures.append(contentsOf: sources.map { OperationFailure(source: $0, kind: .clipboard(operation: operation)) })
     }
 
     func reportApplicationFailure(_ action: FileApplicationAction, file: URL, scope: UUID, error: Error) {
-        guard itemScope == scope, Self.openSessions.contains(self) else { return }
+        guard itemScope == scope, !isClosed else { return }
         operationFailures.append(OperationFailure(source: file, kind: .application(action, reason: error.localizedDescription)))
     }
 
@@ -607,7 +546,7 @@ final class BrowserSession: Identifiable {
             self?.clearTrashPresentation()
             let affected = Set(sources.lazy.map { $0.deletingLastPathComponent() })
             await Self.refreshOpenSessions(afterChanging: affected)
-            if let self, Self.openSessions.contains(self) {
+            if let self, !isClosed {
                 operationFailures.append(contentsOf: results.compactMap { result in
                     result.failure.map { OperationFailure(source: result.source, kind: .trash(reason: $0)) }
                 })
@@ -623,18 +562,14 @@ final class BrowserSession: Identifiable {
             if remaining == 0 { break }
         }
         guard remaining == 0 else { return }
-        revealTrash = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(500))
-            } catch { return }
-            guard !Task.isCancelled, let self, isTrashing, Self.openSessions.contains(self) else { return }
+        trashReveal.schedule(until: ContinuousClock.now + .milliseconds(500)) { [weak self] in
+            guard let self, isTrashing, !isClosed else { return }
             showsTrashProgress = true
         }
     }
 
     private func clearTrashPresentation() {
-        revealTrash?.cancel()
-        revealTrash = nil
+        trashReveal.cancel()
         showsTrashProgress = false
     }
 
@@ -643,7 +578,7 @@ final class BrowserSession: Identifiable {
         from clipboard: FileClipboard,
         runTransfer: @escaping RunTransfer = { FileOperations.transfer($0) }
     ) -> Task<Void, Never>? {
-        guard let directory else { return nil }
+        guard let directory, !isClosed else { return nil }
         let batch: TransferBatch
         let finishMove: (FileClipboard, FileClipboard.Move)?
         switch clipboard.beginPaste() {
@@ -660,7 +595,7 @@ final class BrowserSession: Identifiable {
 
     @discardableResult
     func moveFiles(_ sources: [URL], into directory: URL) -> Task<Void, Never>? {
-        guard !sources.isEmpty, renameDraft == nil else { return nil }
+        guard !isClosed, !sources.isEmpty, renameDraft == nil else { return nil }
         let batch = TransferBatch(operation: .move, sources: sources, destination: directory)
         return performTransfer(TransferJob(batch), runTransfer: { FileOperations.transfer($0) })
     }
@@ -703,7 +638,7 @@ final class BrowserSession: Identifiable {
             if self?.activeTransfer?.job.id == job.id { self?.clearTransferPresentation() }
             self?.runningTransfers -= 1
             defer {
-                if let self, Self.openSessions.contains(self), !failures.isEmpty {
+                if let self, !isClosed, !failures.isEmpty {
                     operationFailures.append(contentsOf: failures)
                 }
             }
@@ -741,7 +676,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func receive(_ event: TransferEvent, for job: TransferJob, runTransfer: @escaping RunTransfer) {
-        guard Self.openSessions.contains(self) else { return }
+        guard !isClosed else { return }
         switch event {
         case let .started(startedAt):
             guard job.isActive else { return }
@@ -769,22 +704,17 @@ final class BrowserSession: Identifiable {
 
     private func scheduleTransferPresentation(totalBytes: Int64?) {
         guard let activeTransfer else { return }
-        revealTransfer?.cancel()
         let job = activeTransfer.job
         let deadline = activeTransfer.startedAt + TransferPresentation.visibilityDelay(totalBytes: totalBytes)
-        revealTransfer = Task { [weak self] in
-            do {
-                try await ContinuousClock().sleep(until: deadline)
-            } catch { return }
-            guard let self, let activeTransfer = self.activeTransfer,
+        transferReveal.schedule(until: deadline) { [weak self] in
+            guard let self, !isClosed, let activeTransfer = self.activeTransfer,
                   activeTransfer.job.id == job.id, job.isActive else { return }
             transferPresentation = TransferPresentation(jobID: job.id, operation: job.batch.operation, progress: activeTransfer.progress)
         }
     }
 
     private func clearTransferPresentation() {
-        revealTransfer?.cancel()
-        revealTransfer = nil
+        transferReveal.cancel()
         activeTransfer = nil
         if transferPresentation != nil { transferPresentation = nil }
     }
@@ -818,7 +748,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
-        Self.openSessions.add(self)
+        guard !isClosed else { return Task {} }
         cancelNavigation()
         endSearch(promoteFolderSort: false)
         cancelRename()
@@ -875,7 +805,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func refresh(afterChanging affectedPaths: Set<String>, searchRoots: Set<URL>) -> [Task<Void, Never>] {
-        guard Self.openSessions.contains(self) else { return [] }
+        guard !isClosed else { return [] }
         if let pendingDirectory = load?.directory, affectedPaths.contains(pendingDirectory.path) {
             load?.needsReload = true
         }
@@ -985,63 +915,5 @@ struct CommandTargets {
             return Self(entries: [clicked])
         }
         return self
-    }
-}
-
-@MainActor
-@Observable
-final class BrowserTabs {
-    struct CommandScope: Equatable {
-        let activation: UUID
-        let items: UUID
-    }
-
-    private(set) var activation = UUID()
-    var commandScope: CommandScope { CommandScope(activation: activation, items: active.itemScope) }
-
-    private let makeSession: () -> BrowserSession
-    private var activeIndex = 0
-    private(set) var sessions: [BrowserSession]
-
-    var active: BrowserSession { sessions[activeIndex] }
-
-    init(makeSession: @escaping () -> BrowserSession = { BrowserSession() }) {
-        self.makeSession = makeSession
-        sessions = [makeSession()]
-    }
-
-    @discardableResult
-    func open(at fallback: URL) -> Task<Void, Never> {
-        let directory = active.directory ?? fallback
-        let session = makeSession()
-        sessions.append(session)
-        activeIndex = sessions.count - 1
-        activation = UUID()
-        return session.visit(directory)
-    }
-
-    func select(_ session: BrowserSession) {
-        if session !== active, let index = sessions.firstIndex(where: { $0 === session }) {
-            activation = UUID()
-            activeIndex = index
-        }
-    }
-
-    func close(_ session: BrowserSession) -> Bool {
-        guard let index = sessions.firstIndex(where: { $0 === session }) else { return true }
-        guard sessions.count > 1 else { return false }
-        if session === active { activation = UUID() }
-        sessions.remove(at: index)
-        if index < activeIndex { activeIndex -= 1 }
-        activeIndex = min(activeIndex, sessions.count - 1)
-        session.cancelReads()
-        return true
-    }
-
-    func closeActive() -> Bool { close(active) }
-
-    func closeAll() {
-        activation = UUID()
-        for session in sessions { session.cancelReads() }
     }
 }

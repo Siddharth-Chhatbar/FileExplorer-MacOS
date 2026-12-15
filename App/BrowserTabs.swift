@@ -1,0 +1,60 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class BrowserTabs {
+    struct CommandScope: Equatable {
+        let activation: UUID
+        let items: UUID
+    }
+
+    private(set) var activation = UUID()
+    var commandScope: CommandScope { CommandScope(activation: activation, items: active.itemScope) }
+
+    private let makeSession: () -> BrowserSession
+    private var activeIndex = 0
+    private(set) var sessions: [BrowserSession]
+
+    var active: BrowserSession { sessions[activeIndex] }
+
+    init(makeSession: @escaping () -> BrowserSession = { BrowserSession() }) {
+        self.makeSession = makeSession
+        sessions = [makeSession()]
+    }
+
+    @discardableResult
+    func open(at fallback: URL) -> Task<Void, Never> {
+        let directory = active.directory ?? fallback
+        let session = makeSession()
+        sessions.append(session)
+        activeIndex = sessions.count - 1
+        activation = UUID()
+        return session.visit(directory)
+    }
+
+    func select(_ session: BrowserSession) {
+        if session !== active, let index = sessions.firstIndex(where: { $0 === session }) {
+            activation = UUID()
+            activeIndex = index
+        }
+    }
+
+    func close(_ session: BrowserSession) -> Bool {
+        guard let index = sessions.firstIndex(where: { $0 === session }) else { return true }
+        guard sessions.count > 1 else { return false }
+        if session === active { activation = UUID() }
+        sessions.remove(at: index)
+        if index < activeIndex { activeIndex -= 1 }
+        activeIndex = min(activeIndex, sessions.count - 1)
+        session.cancelReads()
+        return true
+    }
+
+    func closeActive() -> Bool { close(active) }
+
+    func closeAll() {
+        activation = UUID()
+        for session in sessions { session.cancelReads() }
+    }
+}

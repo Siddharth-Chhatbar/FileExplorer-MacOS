@@ -263,6 +263,26 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func aClosedTabRejectsFolderCreationTrashAndApplicationFailures() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            await session.visit(root).value
+            let entry = try #require(session.rows.first)
+            session.cancelReads()
+
+            let creation = session.createFolder(named: "After Close")
+            let trash = session.moveToTrash([entry]) { _ in [] }
+            session.reportApplicationFailure(.open, file: entry.url, scope: session.itemScope, error: CocoaError(.fileReadUnknown))
+
+            await creation?.value
+            await trash?.value
+            #expect(creation == nil)
+            #expect(trash == nil)
+            #expect(session.operationFailures.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "After Close").path))
+        }
+    }
+
     @Test func switchingTabsChangingItemsOrClosingTheWindowInvalidatesPendingCommands() async throws {
         try await withFixture { root in
             let tabs = BrowserTabs()
