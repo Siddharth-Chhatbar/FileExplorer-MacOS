@@ -47,7 +47,7 @@ final class BrowserTabs {
         sessions.remove(at: index)
         if index < activeIndex { activeIndex -= 1 }
         activeIndex = min(activeIndex, sessions.count - 1)
-        session.cancelReads()
+        session.close()
         return true
     }
 
@@ -55,6 +55,6 @@ final class BrowserTabs {
 
     func closeAll() {
         activation = UUID()
-        for session in sessions { session.cancelReads() }
+        for session in sessions { session.close() }
     }
 }

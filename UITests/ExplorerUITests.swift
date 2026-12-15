@@ -782,6 +782,28 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testClickingAnotherGridTileCancelsRenameWithoutChangingTheFile() throws {
+        try withExplorer { app, root in
+            let folder = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(folder, in: app)
+            chooseLayout("Medium Icons", in: app)
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let first = grid.descendants(matching: .any)["2.txt"].firstMatch
+            let second = grid.descendants(matching: .any)["3.txt"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            app.typeKey(.F2, modifierFlags: [])
+            let editor = app.textFields["rename-editor"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            app.typeText("Draft")
+            second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(second.isSelected || second.value as? String == "Selected")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "2.txt").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: "Draft.txt").path))
+        }
+    }
+
     func testGridControlClickAndDoubleClickTargetTheVisibleFolder() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "A")

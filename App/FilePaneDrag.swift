@@ -330,9 +330,14 @@ struct FilePaneDrag: NSViewRepresentable {
 
         private func consume(_ event: NSEvent) -> Bool {
             guard let window, event.window === window, window.attachedSheet == nil,
-                  !isHiddenOrHasHiddenAncestor, let session, scope == session.itemScope,
-                  session.renameDraft == nil else { return false }
+                  !isHiddenOrHasHiddenAncestor, let session, scope == session.itemScope else { return false }
             let point = convert(event.locationInWindow, from: nil)
+            if let draft = session.renameDraft {
+                guard grid != nil, draft.isEditing, event.type == .leftMouseDown, window.isKeyWindow,
+                      !event.modifierFlags.contains(.control), isFileArea(at: point),
+                      let item = item(at: point), item.url != draft.source else { return false }
+                session.cancelRename()
+            }
             if let grid, event.type == .rightMouseDown ||
                 (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
                 guard isFileArea(at: point) else { return false }

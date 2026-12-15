@@ -442,7 +442,7 @@ final class BrowserSession: Identifiable {
         error = nil
     }
 
-    func cancelReads() {
+    func close() {
         isClosed = true
         Self.openSessions.remove(self)
         for task in sorts.values { task.cancel() }

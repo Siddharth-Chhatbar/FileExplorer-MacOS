@@ -82,7 +82,7 @@ struct BrowserSessionTests {
     @Test func contextMenusGroupCommandsAndOfferSharingOnlyForOneFile() async throws {
         try await withFixture { root in
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             try Data().write(to: root.appending(path: "note.txt"))
             let app = root.appending(path: "Reader.app", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
@@ -120,7 +120,7 @@ struct BrowserSessionTests {
     @Test func commandsUseTheSelectionUnlessTheActionTargetsTheClickedItem() async throws {
         try await withFixture { root in
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             try Data().write(to: root.appending(path: "note.txt"))
             await session.visit(root).value
             let a = try #require(session.rows.first { $0.name == "A" }?.url)
@@ -159,7 +159,7 @@ struct BrowserSessionTests {
             try Data().write(to: root.appending(path: "A/report.txt"))
             try Data().write(to: root.appending(path: "B/report.txt"))
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let folder = try #require(session.rows.last?.url)
             session.selection = [folder]
@@ -181,7 +181,7 @@ struct BrowserSessionTests {
     @Test func reversedRangeIncludesBothEndpointsAndRefreshDropsOnlyMissingTargets() async throws {
         try await withFixture { root in
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let urls = session.rows.map(\.url)
             try #require(urls.count == 3)
@@ -200,7 +200,7 @@ struct BrowserSessionTests {
     @Test func gridExtendsSelectionIntoAPartialRowAndBackFromTheLead() async throws {
         try await withFixture { root in
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let urls = session.rows.map(\.url)
             try #require(urls.count == 3)
@@ -225,7 +225,7 @@ struct BrowserSessionTests {
             try Data().write(to: root.appending(path: "one.txt"))
             try Data().write(to: root.appending(path: "two.txt"))
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let one = try #require(session.rows.first { $0.name == "one.txt" })
             let two = try #require(session.rows.first { $0.name == "two.txt" })
@@ -244,7 +244,7 @@ struct BrowserSessionTests {
     @Test func lookupMatchesAnIndexRebuiltAfterSortingAndReplacingRows() async throws {
         try await withFixture { root in
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let original = session.rows.map(\.url)
 
@@ -268,7 +268,7 @@ struct BrowserSessionTests {
             let session = BrowserSession()
             await session.visit(root).value
             let entry = try #require(session.rows.first)
-            session.cancelReads()
+            session.close()
 
             let creation = session.createFolder(named: "After Close")
             let trash = session.moveToTrash([entry]) { _ in [] }
@@ -311,7 +311,7 @@ struct BrowserSessionTests {
             defer { preferences.removePersistentDomain(forName: suite) }
             let history = RecentHistory(preferences: preferences)
             let session = BrowserSession(recentHistory: history)
-            defer { session.cancelReads() }
+            defer { session.close() }
             let (a, b, c) = fixtureDirectories(in: root)
             try Data().write(to: a.appending(path: "report.txt"))
 
@@ -370,7 +370,7 @@ struct BrowserSessionTests {
                 if url == a { return await gate.hold(entries) }
                 return try await DirectoryReader.read(url)
             }, recentHistory: history)
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
 
             let request = try #require(session.visit(path: a.path))
@@ -403,7 +403,7 @@ struct BrowserSessionTests {
                     await publish(SearchReader.Batch(rows: rows))
                 }
             })
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             await session.visit(a).value
             session.selection = [try #require(session.rows.first { $0.name == "old.txt" }?.url)]
@@ -485,7 +485,7 @@ struct BrowserSessionTests {
             defer { board.releaseGlobally() }
             let clipboard = FileClipboard(pasteboard: board)
             let session = BrowserSession()
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(a).value
             session.beginSearch()
             await session.updateSearch("report")?.value
@@ -1072,7 +1072,7 @@ struct BrowserSessionTests {
             let session = BrowserSession { url in
                 await gate.hold(try await DirectoryReader.read(url))
             }
-            defer { session.cancelReads() }
+            defer { session.close() }
             let visit = session.visit(root)
             await gate.waitForRead()
             session.applySort(EntrySort(column: .size))
@@ -1092,7 +1092,7 @@ struct BrowserSessionTests {
                 if rows.count == 4 { return await gate.hold(rows) }
                 return rows
             }
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let selected = try #require(session.rows.last?.url)
             let creation = try #require(session.createFolder(named: "D"))
@@ -1121,7 +1121,7 @@ struct BrowserSessionTests {
                 await publish(SearchReader.Batch(rows: Array(rows.prefix(2))))
                 await publish(SearchReader.Batch(rows: await gate.hold(Array(rows.suffix(1)))))
             })
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(folder).value
             session.beginSearch()
             let scan = try #require(session.updateSearch("txt"))
@@ -1161,7 +1161,7 @@ struct BrowserSessionTests {
                 if rows.count == 2 { return await sortGate.hold(ordered) }
                 return ordered
             })
-            defer { session.cancelReads() }
+            defer { session.close() }
             await session.visit(root).value
             let selected = try #require(session.rows.first { $0.name == "B" }?.url)
             session.selection = [selected]
@@ -1199,7 +1199,7 @@ struct BrowserSessionTests {
                 }
                 return rows.sorted(using: sort)
             })
-            defer { session.cancelReads() }
+            defer { session.close() }
 
             func waitForSamples(_ count: Int) async throws -> [TaskPriority] {
                 let deadline = ContinuousClock.now + .seconds(3)
