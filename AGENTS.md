@@ -7,6 +7,7 @@ When available, the local `PLAN.md` defines milestone scope, architecture, keybo
 - Keep application and test source free of explanatory comments. Express intent through identifiers, types, and function boundaries. Put architectural rationale and operating instructions in Markdown. Keep directives required by the toolchain.
 - Keep SwiftUI views responsible for presentation and focus. Route toolbar, menu, and keyboard actions through the same commands. Keep browser state in its session and filesystem work at the filesystem boundary, off the main actor.
 - Keep ordered rows, URL selection, and range lookup in `FileListing`. Each `BrowserSession` owns separate folder and search listings.
+- Keep per-file icon loading and thumbnail caching in `App/FileEntryIcon.swift`. Only Icon Grid requests thumbnails.
 - Use file URLs for row identity and operation targets. Preserve selection across sorting, and reject stale asynchronous results after navigation or a tab closes.
 - Keep the tab list and active tab window-local in `BrowserTabs`. Use the active `BrowserSession` for navigation and file commands.
 - Reuse existing code and keep changes scoped to the behavior requested. Name tests for observable behavior, including focus, selection, and filesystem effects.
