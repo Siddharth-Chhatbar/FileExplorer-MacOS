@@ -88,9 +88,12 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private static weak var dragSource: Surface?
+        private weak var activeDraggingSession: NSDraggingSession?
         private var drag = FileDragSources([])
         private var dragOrigin: (session: BrowserSession, scope: UUID)?
         private var session: BrowserSession?
+        private weak var observedSession: BrowserSession?
+        private var rowObservation = UUID()
         private var scope: UUID?
         private var tileFrames: [FileItemFrame]?
         private var takeFocus: (() -> Void)?
@@ -131,7 +134,36 @@ struct FilePaneDrag: NSViewRepresentable {
             self.session = session
             self.tileFrames = tileFrames
             self.takeFocus = takeFocus
+            syncRowObservation()
             if tileFrames == nil { needsLayout = true }
+        }
+
+        private func syncRowObservation() {
+            guard tileFrames == nil, window != nil, let session else {
+                observedSession = nil
+                rowObservation = UUID()
+                return
+            }
+            guard observedSession !== session else { return }
+            observedSession = session
+            let token = UUID()
+            rowObservation = token
+            observeRows(in: session, token: token)
+        }
+
+        private func observeRows(in session: BrowserSession, token: UUID) {
+            withObservationTracking {
+                _ = session.rows
+                _ = session.search != nil
+            } onChange: { [weak self, weak session] in
+                DispatchQueue.main.async {
+                    guard let self, let session, self.window != nil, self.tileFrames == nil,
+                          self.rowObservation == token else { return }
+                    self.needsLayout = true
+                    self.updateRows()
+                    self.observeRows(in: session, token: token)
+                }
+            }
         }
 
         override func updateTrackingAreas() {
@@ -155,8 +187,10 @@ struct FilePaneDrag: NSViewRepresentable {
                 stopObservingRows()
                 observedClip = clip
                 clip.postsBoundsChangedNotifications = true
+                table.postsFrameChangedNotifications = true
                 let center = NotificationCenter.default
                 center.addObserver(self, selector: #selector(updateViewport), name: NSView.boundsDidChangeNotification, object: clip)
+                center.addObserver(self, selector: #selector(updateRows), name: NSView.frameDidChangeNotification, object: table)
                 center.addObserver(self, selector: #selector(updateDividers), name: NSTableView.columnDidResizeNotification, object: table)
                 center.addObserver(self, selector: #selector(selectionChanged), name: NSTableView.selectionDidChangeNotification, object: table)
             }
@@ -192,8 +226,8 @@ struct FilePaneDrag: NSViewRepresentable {
             }
         }
 
-        private func updateRows() {
-            guard let table else { return }
+        @objc private func updateRows() {
+            guard let table = detailsTable else { return }
             table.enumerateAvailableRowViews { row, _ in
                 if let separator = row.subviews.first(where: { $0.className == "_NSTableRowSeparatorDrawingView" }),
                    !separator.isHidden {
@@ -214,6 +248,7 @@ struct FilePaneDrag: NSViewRepresentable {
         private func stopObservingRows() {
             setHoveredRow(nil)
             NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: observedClip)
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
             NotificationCenter.default.removeObserver(self, name: NSTableView.columnDidResizeNotification, object: nil)
             NotificationCenter.default.removeObserver(self, name: NSTableView.selectionDidChangeNotification, object: nil)
             observedClip = nil
@@ -256,11 +291,14 @@ struct FilePaneDrag: NSViewRepresentable {
                 ]) { [weak self] event in
                     self?.consume(event) == true ? nil : event
                 }
+                syncRowObservation()
             }
         }
 
         func stopMonitoring() {
             marquee = nil
+            observedSession = nil
+            rowObservation = UUID()
             stopObservingRows()
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
@@ -495,7 +533,9 @@ struct FilePaneDrag: NSViewRepresentable {
             dragOrigin = (session, session.itemScope)
             drag = FileDragSources(entries.map(\.url))
             Self.dragSource = self
-            beginDraggingSession(with: items, event: event, source: self)
+            let dragging = beginDraggingSession(with: items, event: event, source: self)
+            dragging.animatesToStartingPositionsOnCancelOrFail = false
+            activeDraggingSession = dragging
             takeFocus?()
             session.selection = Set(entries.lazy.map(\.url))
         }
@@ -507,6 +547,8 @@ struct FilePaneDrag: NSViewRepresentable {
         func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            guard activeDraggingSession === session else { return }
+            activeDraggingSession = nil
             drag.end()
             dragOrigin = nil
             Self.dragSource = nil
