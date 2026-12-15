@@ -623,6 +623,50 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testLargeDragMovesOnlyToTheFinalFolderInBothLayouts() throws {
+        try withExplorer { app, root in
+            let manager = FileManager.default
+            let files = (1...1_000).map { String(format: "%04d.txt", $0) }
+            for icons in [false, true] {
+                let source = root.appending(path: icons ? "Grid" : "Details")
+                let destination = source.appending(path: "Archive")
+                let other = source.appending(path: "Inbox")
+                try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+                try manager.createDirectory(at: other, withIntermediateDirectories: false)
+                for name in files { try Data().write(to: source.appending(path: name)) }
+                submit(source, in: app)
+                assertCommittedPath(source, in: app)
+                let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+                if icons {
+                    let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
+                    layout.click()
+                    layout.menuItems["Small Icons"].click()
+                    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+                }
+                @MainActor func item(_ name: String) -> XCUIElement {
+                    if icons { return grid.descendants(matching: .any)[name].firstMatch }
+                    return row(name, in: app).cells.firstMatch.staticTexts[name]
+                }
+                let archive = item("Archive")
+                let inbox = item("Inbox")
+                let first = item(files[0])
+                first.click()
+                app.typeKey("a", modifierFlags: .command)
+                XCUIElement.perform(withKeyModifiers: .command) {
+                    archive.click()
+                    inbox.click()
+                }
+                first.click(forDuration: 0.1, thenDragTo: item(files[1]))
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: source.path).count, 1_002)
+                first.click(forDuration: 0.1, thenDragTo: archive, withVelocity: .slow, thenHoldForDuration: 0.2)
+                XCTAssertTrue(first.waitForNonExistence(timeout: 20))
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: destination.path).sorted(), files)
+                XCTAssertTrue(try manager.contentsOfDirectory(atPath: other.path).isEmpty)
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: source.path).sorted(), ["Archive", "Inbox"])
+            }
+        }
+    }
+
     func testDraggingSelectionOntoAFolderMovesOnlyTheSelectedFilesInBothLayouts() throws {
         try withExplorer { app, root in
             let source = root.appending(path: "C")
