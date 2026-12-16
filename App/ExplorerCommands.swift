@@ -297,6 +297,7 @@ extension FocusedValues {
 
 struct ExplorerCommands: Commands {
     @FocusedValue(\.explorerActions) private var actions
+    @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
@@ -313,6 +314,9 @@ struct ExplorerCommands: Commands {
         }
         CommandMenu("Navigate") {
             actionItems(ExplorerAction.navigationActions)
+        }
+        CommandMenu("Settings") {
+            Button("Open Settings…") { openSettings() }
         }
         CommandGroup(after: .pasteboard) {
             actionItems(ExplorerAction.clipboardActions)

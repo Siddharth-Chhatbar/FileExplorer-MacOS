@@ -326,10 +326,117 @@ final class ExplorerUITests: XCTestCase {
             assertCommittedPath(a, in: app)
 
             app.typeKey(",", modifierFlags: .command)
+            selectSettingsSection("Access", in: app)
             XCTAssertTrue(openSettings.waitForExistence(timeout: 5))
             XCTAssertTrue(openSettings.isEnabled)
             assertText("System Settings → Privacy & Security → Full Disk Access", in: settingsPath)
             XCTAssertFalse(skip.exists)
+        }
+    }
+
+    func testSettingsOpensFromMenuBarAndPathErrorAndSwitchesAcrossEverySection() throws {
+        try withExplorer { app, root in
+            let locked = root.appending(path: "Locked")
+            try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+            let mockTerm = try createMockApplication(named: "MockTerm", in: root)
+            let mockEditor = try createMockApplication(named: "MockEditor", in: root)
+
+            assertCommittedPath(root, in: app)
+            let settingsMenu = app.menuBars.menuBarItems["Settings"]
+            XCTAssertTrue(settingsMenu.waitForExistence(timeout: 5))
+            settingsMenu.click()
+            let openSettings = settingsMenu.menuItems["Open Settings…"]
+            XCTAssertTrue(openSettings.waitForExistence(timeout: 5))
+            openSettings.click()
+
+            let clearHistory = app.buttons["clear-history"]
+            let finderFavorites = app.buttons["apply-finder-style-favorites"]
+            XCTAssertTrue(finderFavorites.waitForExistence(timeout: 5))
+            XCTAssertTrue(finderFavorites.isEnabled)
+            XCTAssertTrue(clearHistory.exists)
+            XCTAssertTrue(clearHistory.isEnabled)
+
+            selectSettingsSection("Apps", in: app)
+            let terminal = app.buttons["terminalPath"]
+            let editor = app.buttons["codeEditorPath"]
+            let useDefault = app.buttons["Use Default"]
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            XCTAssertTrue(editor.exists)
+            XCTAssertEqual(editor.label, "Choose…")
+            XCTAssertFalse(useDefault.exists)
+
+            selectSettingsSection("Access", in: app)
+            let accessTitle = app.descendants(matching: .any)["filesystem-access-title"].firstMatch
+            let accessPath = app.staticTexts["filesystem-access-settings-path"]
+            let openSystemSettings = app.buttons["open-full-disk-access-settings"]
+            XCTAssertTrue(openSystemSettings.waitForExistence(timeout: 5))
+            XCTAssertTrue(openSystemSettings.isEnabled)
+            XCTAssertTrue(accessTitle.exists)
+            assertText("System Settings → Privacy & Security → Full Disk Access", in: accessPath)
+
+            selectSettingsSection("Updates", in: app)
+            let checkUpdates = app.buttons["Check for Updates"]
+            XCTAssertTrue(checkUpdates.waitForExistence(timeout: 5))
+            XCTAssertTrue(checkUpdates.isEnabled)
+
+            selectSettingsSection("General", in: app)
+            XCTAssertTrue(clearHistory.waitForExistence(timeout: 5))
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(clearHistory.waitForNonExistence(timeout: 5))
+
+            app.typeKey(",", modifierFlags: .command)
+            XCTAssertTrue(clearHistory.waitForExistence(timeout: 5))
+            selectSettingsSection("Apps", in: app)
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            chooseApplication(mockTerm, from: terminal, in: app)
+            XCTAssertTrue(useDefault.waitForExistence(timeout: 5))
+            XCTAssertEqual(terminal.label, "MockTerm")
+            chooseApplication(mockEditor, from: editor, in: app)
+            XCTAssertEqual(editor.label, "MockEditor")
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
+
+            app.terminate()
+            app.launch()
+            assertCommittedPath(root, in: app)
+            settingsMenu.click()
+            XCTAssertTrue(openSettings.waitForExistence(timeout: 5))
+            openSettings.click()
+            selectSettingsSection("Apps", in: app)
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            XCTAssertEqual(terminal.label, "MockTerm")
+            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertTrue(useDefault.exists)
+            useDefault.click()
+            XCTAssertTrue(useDefault.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
+
+            app.terminate()
+            app.launch()
+            assertCommittedPath(root, in: app)
+            settingsMenu.click()
+            XCTAssertTrue(openSettings.waitForExistence(timeout: 5))
+            openSettings.click()
+            selectSettingsSection("Apps", in: app)
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertFalse(useDefault.exists)
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
+
+            submit(locked, in: app)
+            let pathErrorSettings = app.descendants(matching: .any)["path-error-settings"].firstMatch
+            XCTAssertTrue(pathErrorSettings.waitForExistence(timeout: 5))
+            pathErrorSettings.click()
+            selectSettingsSection("Access", in: app)
+            XCTAssertTrue(openSystemSettings.waitForExistence(timeout: 5))
+            app.typeKey("w", modifierFlags: .command)
         }
     }
 
@@ -1481,8 +1588,57 @@ final class ExplorerUITests: XCTestCase {
 
             app.buttons.matching(identifier: "browser-tab").element(boundBy: 0).click()
             assertCommittedPath(c, in: app)
-            XCTAssertEqual(names(in: app), files)
+            XCTAssertTrue(row("6.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["1.txt", "3.txt", "4.txt", "6.txt"])
             XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+        }
+    }
+
+    func testOpenFoldersAutoRefreshAcrossDetailsIconGridAndTabs() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let c = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(c, in: app)
+            nameCell("1.txt", in: app).click()
+            XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+
+            app.typeKey("t", modifierFlags: .command)
+            submit(a, in: app)
+            assertCommittedPath(a, in: app)
+
+            app.typeKey("t", modifierFlags: .command)
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            nameHeader(in: app).click()
+            XCTAssertEqual(names(in: app), Array(files.reversed()))
+            nameCell("3.txt", in: app).click()
+
+            let layoutMenu = app.descendants(matching: .any)["browse-layout"].firstMatch
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            layoutMenu.click()
+            layoutMenu.menuItems["Large Icons"].click()
+            XCTAssertTrue(grid.descendants(matching: .any)["3.txt"].firstMatch.waitForExistence(timeout: 5))
+
+            let manager = FileManager.default
+            try manager.removeItem(at: c.appending(path: "2.txt"))
+            try manager.moveItem(at: c.appending(path: "5.txt"), to: c.appending(path: "6.txt"))
+            try Data("new".utf8).write(to: c.appending(path: "7.txt"))
+
+            XCTAssertTrue(grid.descendants(matching: .any)["7.txt"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(grid.descendants(matching: .any)["6.txt"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(grid.descendants(matching: .any)["2.txt"].firstMatch.waitForNonExistence(timeout: 5))
+            let selectedTile = grid.descendants(matching: .any)["3.txt"].firstMatch
+            XCTAssertTrue(selectedTile.isSelected || selectedTile.value as? String == "Selected")
+
+            app.buttons.matching(identifier: "browser-tab").element(boundBy: 0).click()
+            assertCommittedPath(c, in: app)
+            XCTAssertTrue(row("7.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["1.txt", "3.txt", "4.txt", "6.txt", "7.txt"])
+            XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+
+            app.buttons.matching(identifier: "browser-tab").element(boundBy: 1).click()
+            assertCommittedPath(a, in: app)
+            XCTAssertEqual(names(in: app), ["Nested"])
         }
     }
 
@@ -2393,6 +2549,43 @@ final class ExplorerUITests: XCTestCase {
         app.typeKey("l", modifierFlags: .command)
         app.typeText(directory.path)
         app.typeKey(.return, modifierFlags: [])
+    }
+
+    private func selectSettingsSection(_ title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let tab = app.toolbars.buttons[title].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
+        tab.click()
+    }
+
+    private func createMockApplication(named name: String, in root: URL) throws -> URL {
+        let bundle = root.appending(path: "\(name).app", directoryHint: .isDirectory)
+        let contents = bundle.appending(path: "Contents", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "local.fileexplorer.\(name.lowercased())",
+            "CFBundleName": name,
+            "CFBundlePackageType": "APPL"
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try data.write(to: contents.appending(path: "Info.plist"))
+        return bundle
+    }
+
+    private func chooseApplication(_ bundle: URL, from button: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        button.click()
+        let sheet = app.sheets.firstMatch
+        let choose = sheet.buttons["Choose"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5), file: file, line: line)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let goField = sheet.textFields.firstMatch
+        XCTAssertTrue(goField.waitForExistence(timeout: 5), file: file, line: line)
+        app.typeText(bundle.path)
+        app.typeKey(.return, modifierFlags: [])
+        let enabled = NSPredicate(format: "isEnabled == true")
+        let expectation = XCTNSPredicateExpectation(predicate: enabled, object: choose)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, file: file, line: line)
+        choose.click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), file: file, line: line)
     }
 
     private func chooseLayout(_ title: String, in app: XCUIApplication) {
