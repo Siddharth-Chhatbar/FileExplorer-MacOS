@@ -18,19 +18,23 @@ struct DetailsPaneTests {
             let alphaEntry = try #require(rows.first { $0.name == "alpha.txt" })
             let betaEntry = try #require(rows.first { $0.name == "beta.txt" })
 
-            #expect(DetailsPaneSubject(directory: root, listing: listing) == .single(folderEntry))
+            #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(listing: listing)) == .single(folderEntry))
 
             listing.select([])
-            #expect(DetailsPaneSubject(directory: root, listing: listing) == .folder(root))
-            #expect(DetailsPaneSubject(directory: nil, listing: listing) == nil)
+            #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(listing: listing)) == .folder(root))
+            #expect(DetailsPaneSubject(directory: nil, targets: CommandTargets(listing: listing)) == nil)
 
             listing.select([alphaEntry.url])
-            #expect(DetailsPaneSubject(directory: root, listing: listing) == .single(alphaEntry))
+            #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(listing: listing)) == .single(alphaEntry))
 
             listing.select([alphaEntry.url, betaEntry.url])
-            #expect(DetailsPaneSubject(directory: root, listing: listing) == .multiple([alphaEntry, betaEntry]))
+            #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(listing: listing)) == .multiple([alphaEntry, betaEntry]))
+
+            listing.select([root.appending(path: "missing.txt")])
+            #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(listing: listing)) == .folder(root))
 
             #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(entries: [])) == .folder(root))
+            #expect(DetailsPaneSubject(directory: nil, targets: CommandTargets(entries: [])) == nil)
             #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(entries: [alphaEntry])) == .single(alphaEntry))
             #expect(DetailsPaneSubject(directory: root, targets: CommandTargets(entries: [alphaEntry, betaEntry])) == .multiple([alphaEntry, betaEntry]))
         }

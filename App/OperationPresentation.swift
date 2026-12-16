@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 struct TransferCardFrame: PreferenceKey {
@@ -252,13 +253,54 @@ struct BrowserSheetPrompt {
         var destructive = false
     }
 
+    struct Alert {
+        let style: NSAlert.Style
+        let title: String
+        let messages: [String]
+        let buttons: [Button]
+        var accessory: NSView? = nil
+        let respond: (Bool) -> Void
+    }
+
+    enum Content {
+        case alert(Alert)
+        case sheet(makeView: (@escaping () -> Void) -> AnyView, dismiss: () -> Void)
+    }
+
     let id: UUID
-    let style: NSAlert.Style
-    let title: String
-    let messages: [String]
-    let buttons: [Button]
-    var accessory: NSView? = nil
-    let respond: (Bool) -> Void
+    let content: Content
+
+    init(
+        id: UUID,
+        style: NSAlert.Style,
+        title: String,
+        messages: [String],
+        buttons: [Button],
+        accessory: NSView? = nil,
+        respond: @escaping (Bool) -> Void
+    ) {
+        self.id = id
+        content = .alert(Alert(
+            style: style, title: title, messages: messages,
+            buttons: buttons, accessory: accessory, respond: respond
+        ))
+    }
+
+    init(id: UUID, content: Content) {
+        self.id = id
+        self.content = content
+    }
+
+    static func properties(
+        id: UUID,
+        request: DetailsPaneRequest,
+        initialProperties: ItemProperties?,
+        dismiss: @escaping () -> Void
+    ) -> Self {
+        Self(id: id, content: .sheet(makeView: { close in
+            AnyView(PropertiesSheet(request: request, initialProperties: initialProperties, dismiss: close))
+        }, dismiss: dismiss))
+    }
 
     static func newFolder(id: UUID, respond: @escaping (String?) -> Void) -> Self {
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
@@ -299,6 +341,7 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
     final class Presenter: NSView {
         var prompt: BrowserSheetPrompt?
         private var presentedID: UUID?
+        private weak var presentedSheet: NSWindow?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -315,31 +358,77 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
         }
 
         func presentIfNeeded() {
+            if prompt == nil, let presentedSheet, let window, window.attachedSheet === presentedSheet {
+                window.endSheet(presentedSheet)
+                return
+            }
             guard presentedID == nil, let prompt, let window, window.attachedSheet == nil else { return }
             presentedID = prompt.id
-            let alert = NSAlert()
-            alert.alertStyle = prompt.style
-            alert.messageText = prompt.title
-            if prompt.messages.count > 4 {
-                alert.informativeText = "\(prompt.messages.count) items need attention."
-                alert.accessoryView = messageList(prompt.messages)
-            } else {
-                alert.informativeText = prompt.messages.joined(separator: "\n\n")
+            switch prompt.content {
+            case let .alert(spec):
+                presentAlert(spec, id: prompt.id, in: window)
+            case let .sheet(makeView, dismiss):
+                presentSheet(makeView: makeView, id: prompt.id, in: window, dismiss: dismiss)
             }
-            for button in prompt.buttons {
+        }
+
+        private func presentAlert(_ spec: BrowserSheetPrompt.Alert, id: UUID, in window: NSWindow) {
+            let alert = NSAlert()
+            alert.alertStyle = spec.style
+            alert.messageText = spec.title
+            if spec.messages.count > 4 {
+                alert.informativeText = "\(spec.messages.count) items need attention."
+                alert.accessoryView = messageList(spec.messages)
+            } else {
+                alert.informativeText = spec.messages.joined(separator: "\n\n")
+            }
+            for button in spec.buttons {
                 let control = alert.addButton(withTitle: button.title)
                 control.hasDestructiveAction = button.destructive
                 if let key = button.key { control.keyEquivalent = key }
             }
-            if let accessory = prompt.accessory {
+            if let accessory = spec.accessory {
                 alert.accessoryView = accessory
                 alert.window.initialFirstResponder = accessory
             }
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self else { return }
-                if self.prompt?.id == prompt.id { self.prompt = nil }
+                if self.prompt?.id == id { self.prompt = nil }
                 presentedID = nil
-                prompt.respond(response == .alertFirstButtonReturn)
+                spec.respond(response == .alertFirstButtonReturn)
+            }
+        }
+
+        private func presentSheet(
+            makeView: (@escaping () -> Void) -> AnyView,
+            id: UUID,
+            in window: NSWindow,
+            dismiss: @escaping () -> Void
+        ) {
+            let sheetWindow = SheetWindow(
+                contentRect: .zero,
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            sheetWindow.isReleasedWhenClosed = false
+            let close: () -> Void = { [weak window, weak sheetWindow] in
+                guard let window, let sheetWindow else { return }
+                window.endSheet(sheetWindow)
+            }
+            sheetWindow.cancel = close
+            let hosting = NSHostingController(rootView: makeView(close))
+            hosting.sizingOptions = .preferredContentSize
+            sheetWindow.contentViewController = hosting
+            presentedSheet = sheetWindow
+            window.beginSheet(sheetWindow) { [weak self] _ in
+                sheetWindow.cancel = nil
+                sheetWindow.contentViewController = nil
+                guard let self else { return }
+                if self.prompt?.id == id { self.prompt = nil }
+                presentedID = nil
+                presentedSheet = nil
+                dismiss()
             }
         }
 
@@ -358,5 +447,23 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
             scroll.setAccessibilityLabel("File operation errors")
             return scroll
         }
+    }
+}
+
+private final class SheetWindow: NSPanel {
+    var cancel: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        cancel?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .function, .numericPad])
+        if modifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
+            cancel?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }

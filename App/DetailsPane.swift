@@ -9,42 +9,17 @@ enum DetailsPaneSubject: Equatable, Hashable, Sendable {
     case single(FileEntry)
     case multiple([FileEntry])
 
-    init?(directory: URL?, listing: FileListing) {
-        if listing.selection.isEmpty {
+    init?(directory: URL?, targets: CommandTargets) {
+        let entries = targets.entries
+        switch entries.count {
+        case 0:
             guard let directory else { return nil }
             self = .folder(directory)
-            return
+        case 1:
+            self = .single(entries[0])
+        default:
+            self = .multiple(entries)
         }
-        if let entry = listing.singleEntry(in: listing.selection) {
-            self = .single(entry)
-            return
-        }
-        if let entries = listing.entries(matching: listing.selection), !entries.isEmpty {
-            self = entries.count == 1 ? .single(entries[0]) : .multiple(entries)
-            return
-        }
-        guard let directory else { return nil }
-        self = .folder(directory)
-    }
-
-    init?(directory: URL?, targets: CommandTargets) {
-        if let single = targets.single {
-            self = .single(single)
-            return
-        }
-        if targets.count > 1 {
-            let entries = targets.entries
-            if entries.count > 1 {
-                self = .multiple(entries)
-                return
-            }
-            if let single = entries.first {
-                self = .single(single)
-                return
-            }
-        }
-        guard let directory else { return nil }
-        self = .folder(directory)
     }
 
     var shareableURL: URL? {
@@ -277,7 +252,6 @@ struct DetailsPaneRequest: Equatable, Hashable, Sendable {
     let itemScope: UUID
     let directory: URL?
     let subject: DetailsPaneSubject
-    var revision: Int = 0
 }
 
 @MainActor
@@ -346,23 +320,16 @@ struct DetailsPane: View {
     @State private var loader = ItemPropertiesLoader()
 
     private var subject: DetailsPaneSubject? {
-        DetailsPaneSubject(directory: session.directory, listing: session.listing)
+        DetailsPaneSubject(directory: session.directory, targets: session.commandTargets)
     }
 
     private var request: DetailsPaneRequest? {
         guard let subject else { return nil }
-        let revision: Int
-        if case .folder = subject, session.search == nil {
-            revision = session.rows.count
-        } else {
-            revision = 0
-        }
         return DetailsPaneRequest(
             tabID: session.id,
             itemScope: session.itemScope,
             directory: session.directory,
-            subject: subject,
-            revision: revision
+            subject: subject
         )
     }
 
@@ -477,7 +444,7 @@ struct DetailsPane: View {
             switch subject {
             case let .folder(url):
                 metadataRow("Type", value: properties?.kind ?? "Folder", identifier: "details-pane-kind")
-                if let count = properties?.folderItemCount {
+                if let count = session.snapshot?.listing.rows.count ?? properties?.folderItemCount {
                     metadataRow("Items", value: ItemProperties.itemCountLabel(count), identifier: "details-pane-items")
                 }
                 metadataRow("Location", value: properties?.location ?? (url.path == "/" ? "/" : url.deletingLastPathComponent().path), identifier: "details-pane-location")
@@ -523,7 +490,13 @@ struct DetailsPane: View {
 
     private func propertiesButton(for subject: DetailsPaneSubject) -> some View {
         Button {
-            onProperties(subject, loader.properties)
+            let initialProperties: ItemProperties?
+            if case .folder = subject {
+                initialProperties = nil
+            } else {
+                initialProperties = loader.properties
+            }
+            onProperties(subject, initialProperties)
         } label: {
             Label("Properties", systemImage: "info.circle")
         }
@@ -554,22 +527,19 @@ struct DetailsPane: View {
 }
 
 struct PropertiesSheet: View {
-    let subject: DetailsPaneSubject
     let request: DetailsPaneRequest
-    let initialProperties: ItemProperties?
     let dismiss: () -> Void
 
     @State private var loader: ItemPropertiesLoader
 
+    private var subject: DetailsPaneSubject { request.subject }
+
     init(
-        subject: DetailsPaneSubject,
         request: DetailsPaneRequest,
         initialProperties: ItemProperties?,
         dismiss: @escaping () -> Void
     ) {
-        self.subject = subject
         self.request = request
-        self.initialProperties = initialProperties
         self.dismiss = dismiss
         _loader = State(initialValue: ItemPropertiesLoader(initialRequest: request, initialProperties: initialProperties))
     }

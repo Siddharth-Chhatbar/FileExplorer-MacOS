@@ -891,7 +891,7 @@ struct CommandTargets {
         clicked = clickedURL.flatMap { url in entries.first { $0.url == url } }
     }
 
-    fileprivate init(listing: FileListing) {
+    init(listing: FileListing) {
         if listing.selection.count > 1 {
             self.listing = listing
             resolved = []

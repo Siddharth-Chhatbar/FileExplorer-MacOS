@@ -91,14 +91,6 @@ struct ExplorerView: View {
         let command: CommandSnapshot
     }
 
-    private struct PresentedProperties: Identifiable {
-        let id = UUID()
-        let subject: DetailsPaneSubject
-        let request: DetailsPaneRequest
-        let initialProperties: ItemProperties?
-        let command: CommandSnapshot
-    }
-
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let closeWindow: () -> Void
@@ -125,8 +117,6 @@ struct ExplorerView: View {
     @State private var pathCopyConfirmation: PathCopyConfirmation?
     @State private var transferCardFrame = CGRect.null
     @State private var pendingPrompt: PendingPrompt?
-    @State private var presentedProperties: PresentedProperties?
-    @State private var lastPropertiesCommand: CommandSnapshot?
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -229,16 +219,12 @@ struct ExplorerView: View {
         .onChange(of: session.itemScope) { quickLook.dismiss() }
         .onChange(of: tabs.commandScope) {
             pendingPrompt = nil
-            lastPropertiesCommand = nil
-            presentedProperties = nil
         }
         .onChange(of: session.visibleLayout) {
             if pendingPrompt?.command.layout != nil { pendingPrompt = nil }
         }
         .onDisappear {
             pendingPrompt = nil
-            lastPropertiesCommand = nil
-            presentedProperties = nil
             quickLook.dismiss()
             tabs.closeAll()
         }
@@ -401,15 +387,6 @@ struct ExplorerView: View {
         }
         .background {
             OperationSheet(session: session, windowPrompt: validWindowPrompt) { restoreFocus(afterPromptFor: session) }
-        }
-        .sheet(item: $presentedProperties, onDismiss: handlePropertiesDismiss) { presented in
-            PropertiesSheet(
-                subject: presented.subject,
-                request: presented.request,
-                initialProperties: presented.initialProperties
-            ) {
-                presentedProperties = nil
-            }
         }
     }
 
@@ -748,7 +725,7 @@ struct ExplorerView: View {
     }
 
     private var commandWindow: NSWindow? {
-        guard validWindowPrompt == nil, presentedProperties == nil, let window = windowReference.window,
+        guard validWindowPrompt == nil, let window = windowReference.window,
               window.attachedSheet == nil, window.sheetParent == nil else { return nil }
         return window
     }
@@ -953,41 +930,17 @@ struct ExplorerView: View {
 
     private func presentProperties(for subject: DetailsPaneSubject, initialProperties: ItemProperties?, in window: NSWindow) {
         let command = commandSnapshot(in: window)
+        let id = UUID()
         let request = DetailsPaneRequest(
             tabID: command.session.id,
             itemScope: command.session.itemScope,
             directory: command.session.directory,
             subject: subject
         )
-        lastPropertiesCommand = command
-        presentedProperties = PresentedProperties(
-            subject: subject,
-            request: request,
-            initialProperties: initialProperties,
-            command: command
-        )
-    }
-
-    private func handlePropertiesDismiss() {
-        guard let command = lastPropertiesCommand else { return }
-        lastPropertiesCommand = nil
-        restoreFocusAfterSheet(for: command)
-    }
-
-    private func restoreFocusAfterSheet(for command: CommandSnapshot) {
-        guard isValid(command, in: windowReference.window) else { return }
-        restoreFocus(afterPromptFor: command.session)
-        guard command.window.attachedSheet != nil else { return }
-        Task { @MainActor in
-            for _ in 0..<20 {
-                guard isValid(command, in: windowReference.window) else { return }
-                if command.window.attachedSheet == nil {
-                    restoreFocus(afterPromptFor: command.session)
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(25))
-            }
+        let prompt = BrowserSheetPrompt.properties(id: id, request: request, initialProperties: initialProperties) {
+            _ = finishPrompt(id, for: command)
         }
+        pendingPrompt = PendingPrompt(prompt: prompt, command: command)
     }
 
     private func requestNewFolder(in window: NSWindow) {
