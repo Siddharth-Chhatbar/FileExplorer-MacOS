@@ -61,9 +61,15 @@ extension EnvironmentValues {
 }
 
 struct FilePaneDrag: NSViewRepresentable {
+    struct Grid {
+        let frames: [FileItemFrame]
+        let click: (URL, NSEvent.ModifierFlags, Int) -> Void
+        let menu: (Set<URL>, URL?) -> NSMenu?
+    }
+
     @Environment(\.filePaneExclusion) private var exclusion
     let session: BrowserSession
-    var tileFrames: [FileItemFrame]? = nil
+    var grid: Grid?
     var detailsSize: DetailsSize = .standard
     let takeFocus: () -> Void
 
@@ -72,7 +78,7 @@ struct FilePaneDrag: NSViewRepresentable {
     func updateNSView(_ view: Surface, context: Context) {
         view.detailsSize = detailsSize
         view.exclusion = exclusion
-        view.configure(session: session, tileFrames: tileFrames, takeFocus: takeFocus)
+        view.configure(session: session, grid: grid, takeFocus: takeFocus)
     }
 
     static func dismantleNSView(_ view: Surface, coordinator: ()) {
@@ -83,7 +89,7 @@ struct FilePaneDrag: NSViewRepresentable {
         var exclusion = CGRect.null
         private enum Gesture {
             case resize(NSTableColumn, originX: CGFloat, width: CGFloat)
-            case item(origin: CGPoint, url: URL, selection: Set<URL>)
+            case item(origin: CGPoint, url: URL, selection: Set<URL>, modifiers: NSEvent.ModifierFlags)
             case empty(origin: CGPoint, selection: Set<URL>, modifiers: NSEvent.ModifierFlags)
         }
 
@@ -95,7 +101,7 @@ struct FilePaneDrag: NSViewRepresentable {
         private weak var observedSession: BrowserSession?
         private var rowObservation = UUID()
         private var scope: UUID?
-        private var tileFrames: [FileItemFrame]?
+        private var grid: Grid?
         private var takeFocus: (() -> Void)?
         private weak var table: NSTableView?
         private weak var observedClip: NSClipView?
@@ -108,7 +114,7 @@ struct FilePaneDrag: NSViewRepresentable {
         private var forwardedMouseDown: NSEvent?
         private var marquee: CGRect? {
             didSet {
-                if (oldValue == nil) != (marquee == nil), tileFrames == nil { updateRows() }
+                if (oldValue == nil) != (marquee == nil), grid == nil { updateRows() }
             }
         }
         private var dropHighlight: CGRect?
@@ -123,7 +129,7 @@ struct FilePaneDrag: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        func configure(session: BrowserSession, tileFrames: [FileItemFrame]?, takeFocus: @escaping () -> Void) {
+        func configure(session: BrowserSession, grid: Grid?, takeFocus: @escaping () -> Void) {
             if scope != session.itemScope {
                 gesture = nil
                 marquee = nil
@@ -132,14 +138,14 @@ struct FilePaneDrag: NSViewRepresentable {
                 scope = session.itemScope
             }
             self.session = session
-            self.tileFrames = tileFrames
+            self.grid = grid
             self.takeFocus = takeFocus
             syncRowObservation()
-            if tileFrames == nil { needsLayout = true }
+            if grid == nil { needsLayout = true }
         }
 
         private func syncRowObservation() {
-            guard tileFrames == nil, window != nil, let session else {
+            guard grid == nil, window != nil, let session else {
                 observedSession = nil
                 rowObservation = UUID()
                 return
@@ -157,7 +163,7 @@ struct FilePaneDrag: NSViewRepresentable {
                 _ = session.search != nil
             } onChange: { [weak self, weak session] in
                 DispatchQueue.main.async {
-                    guard let self, let session, self.window != nil, self.tileFrames == nil,
+                    guard let self, let session, self.window != nil, self.grid == nil,
                           self.rowObservation == token else { return }
                     self.needsLayout = true
                     self.updateRows()
@@ -172,7 +178,7 @@ struct FilePaneDrag: NSViewRepresentable {
                 removeTrackingArea(hoverArea)
                 self.hoverArea = nil
             }
-            guard tileFrames == nil else { return }
+            guard grid == nil else { return }
             let area = NSTrackingArea(
                 rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self
             )
@@ -182,7 +188,7 @@ struct FilePaneDrag: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            guard tileFrames == nil, let table = detailsTable, let clip = table.enclosingScrollView?.contentView else { return }
+            guard grid == nil, let table = detailsTable, let clip = table.enclosingScrollView?.contentView else { return }
             if observedClip !== clip {
                 stopObservingRows()
                 observedClip = clip
@@ -287,7 +293,7 @@ struct FilePaneDrag: NSViewRepresentable {
             stopMonitoring()
             if window != nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [
-                    .leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown
+                    .rightMouseDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown
                 ]) { [weak self] event in
                     self?.consume(event) == true ? nil : event
                 }
@@ -324,9 +330,23 @@ struct FilePaneDrag: NSViewRepresentable {
 
         private func consume(_ event: NSEvent) -> Bool {
             guard let window, event.window === window, window.attachedSheet == nil,
-                  !isHiddenOrHasHiddenAncestor, let session, scope == session.itemScope,
-                  session.renameDraft == nil else { return false }
+                  !isHiddenOrHasHiddenAncestor, let session, scope == session.itemScope else { return false }
             let point = convert(event.locationInWindow, from: nil)
+            if let draft = session.renameDraft {
+                guard grid != nil, draft.isEditing, event.type == .leftMouseDown, window.isKeyWindow,
+                      !event.modifierFlags.contains(.control), isFileArea(at: point),
+                      let item = item(at: point), item.url != draft.source else { return false }
+                session.cancelRename()
+            }
+            if let grid, event.type == .rightMouseDown ||
+                (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+                guard isFileArea(at: point) else { return false }
+                let clicked = item(at: point)?.url
+                let urls = clicked.map { session.selection.contains($0) ? session.selection : [$0] } ?? []
+                guard let menu = grid.menu(urls, clicked) else { return false }
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+                return true
+            }
             switch event.type {
             case .leftMouseDown:
                 if !event.modifierFlags.contains(.control), let table, let header = table.headerView,
@@ -345,26 +365,32 @@ struct FilePaneDrag: NSViewRepresentable {
                     if forwarded.timestamp == event.timestamp, forwarded.eventNumber == event.eventNumber { return false }
                 }
                 gesture = nil
-                guard window.isKeyWindow, event.clickCount == 1, !session.rows.isEmpty, bounds.contains(point),
+                guard window.isKeyWindow, !session.rows.isEmpty,
                       !event.modifierFlags.contains(.control), isFileArea(at: point) else { return false }
+                if event.clickCount == 2, let grid, event.modifierFlags.intersection([.command, .shift]).isEmpty,
+                   let item = item(at: point) {
+                    grid.click(item.url, event.modifierFlags, 2)
+                    return true
+                }
+                guard event.clickCount == 1 else { return false }
                 let selection = session.selection
                 guard let item = item(at: point) else {
                     setHoveredRow(nil)
                     gesture = .empty(origin: point, selection: selection, modifiers: event.modifierFlags)
                     return true
                 }
-                if tileFrames == nil {
+                if grid == nil {
                     guard event.modifierFlags.intersection(Self.selectionModifiers).isEmpty else { return false }
                     return trackDetailsPress(event, at: point, item: item, selection: selection, in: window)
                 }
-                gesture = .item(origin: point, url: item.url, selection: selection)
-                return false
+                gesture = .item(origin: point, url: item.url, selection: selection, modifiers: event.modifierFlags)
+                return true
             case .leftMouseDragged:
                 switch gesture {
                 case let .resize(column, originX, width):
                     column.width = min(column.maxWidth, max(column.minWidth, width + point.x - originX))
                     return true
-                case let .item(origin, url, selection):
+                case let .item(origin, url, selection, _):
                     guard hypot(origin.x - point.x, origin.y - point.y) >= 4 else { return true }
                     gesture = nil
                     let urls: Set<URL> = selection.contains(url) ? selection : [url]
@@ -382,9 +408,13 @@ struct FilePaneDrag: NSViewRepresentable {
             case .leftMouseUp:
                 defer {
                     gesture = nil
-                    if tileFrames == nil { updateHover() }
+                    if grid == nil { updateHover() }
                 }
                 if case .resize = gesture { return true }
+                if case let .item(_, url, _, modifiers) = gesture {
+                    if isFileArea(at: point), item(at: point)?.url == url { grid?.click(url, modifiers, 1) }
+                    return true
+                }
                 guard case let .empty(origin, selection, modifiers) = gesture else { return false }
                 if marquee != nil {
                     updateMarquee(from: origin, to: point, selection: selection, modifiers: modifiers)
@@ -429,8 +459,8 @@ struct FilePaneDrag: NSViewRepresentable {
 
         private func itemsIntersecting(_ rect: CGRect) -> Set<URL> {
             guard !rect.isEmpty else { return [] }
-            if let tileFrames {
-                return Set(tileFrames.lazy.filter { $0.rect.intersects(rect) }.map(\.url))
+            if let grid {
+                return Set(grid.frames.lazy.filter { $0.rect.intersects(rect) }.map(\.url))
             }
             guard let table = detailsTable, let listing = session?.listing else { return [] }
             let range = table.rows(in: table.convert(rect, from: self))
@@ -439,7 +469,7 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private var fileArea: CGRect {
-            if tileFrames != nil { return bounds }
+            if grid != nil { return bounds }
             guard let table = detailsTable, let clip = table.enclosingScrollView?.contentView else { return .null }
             let area = convert(clip.bounds, from: clip).intersection(bounds)
             guard let header = table.headerView, header.window != nil else { return area }
@@ -473,7 +503,7 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private func item(at point: CGPoint) -> FileItemFrame? {
-            if let tileFrames { return tileFrames.first { $0.rect.contains(point) } }
+            if let grid { return grid.frames.first { $0.rect.contains(point) } }
             guard let table = detailsTable, let rows = session?.rows else { return nil }
             let index = table.row(at: table.convert(point, from: self))
             guard rows.indices.contains(index) else { return nil }
@@ -584,7 +614,7 @@ struct FilePaneDrag: NSViewRepresentable {
                   let session, scope == session.itemScope,
                   session.renameDraft == nil else { return nil }
             let point = convert(sender.draggingLocation, from: nil)
-            guard fileArea.contains(point),
+            guard fileArea.contains(point), !exclusion.contains(point),
                   let item = item(at: point),
                   item.isFolder else { return nil }
             let sources = dropping ? source.drag.eligible(for: item.url) : source.drag.hover(over: item.url)

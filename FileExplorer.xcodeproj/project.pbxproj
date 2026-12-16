@@ -144,6 +144,18 @@
 			path = "BrowserSession.swift";
 			sourceTree = "<group>";
 		};
+		0000000000000000000000C8 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "BrowserTabs.swift";
+			sourceTree = "<group>";
+		};
+		0000000000000000000000CA = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "BrowseOptions.swift";
+			sourceTree = "<group>";
+		};
 		0000000000000000000000AA = {
 			isa = "PBXFileReference";
 			lastKnownFileType = "sourcecode.swift";
@@ -179,6 +191,8 @@
 				"0000000000000000000000C6",
 				"00000000000000000000000A",
 				"00000000000000000000000B",
+				"0000000000000000000000C8",
+				"0000000000000000000000CA",
 				"0000000000000000000000AA",
 				"00000000000000000000000C",
 				"00000000000000000000000D",
@@ -229,6 +243,14 @@
 			isa = "PBXBuildFile";
 			fileRef = "00000000000000000000000B";
 		};
+		0000000000000000000000C9 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000C8";
+		};
+		0000000000000000000000CB = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000CA";
+		};
 		0000000000000000000000AB = {
 			isa = "PBXBuildFile";
 			fileRef = "0000000000000000000000AA";
@@ -257,6 +279,8 @@
 				"0000000000000000000000C7",
 				"000000000000000000000011",
 				"000000000000000000000012",
+				"0000000000000000000000C9",
+				"0000000000000000000000CB",
 				"0000000000000000000000AB",
 				"000000000000000000000013",
 				"000000000000000000000014",

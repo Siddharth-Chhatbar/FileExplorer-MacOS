@@ -782,6 +782,49 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testClickingAnotherGridTileCancelsRenameWithoutChangingTheFile() throws {
+        try withExplorer { app, root in
+            let folder = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(folder, in: app)
+            chooseLayout("Medium Icons", in: app)
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let first = grid.descendants(matching: .any)["2.txt"].firstMatch
+            let second = grid.descendants(matching: .any)["3.txt"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            app.typeKey(.F2, modifierFlags: [])
+            let editor = app.textFields["rename-editor"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            app.typeText("Draft")
+            second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(second.isSelected || second.value as? String == "Selected")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "2.txt").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: "Draft.txt").path))
+        }
+    }
+
+    func testGridControlClickAndDoubleClickTargetTheVisibleFolder() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "A")
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            chooseLayout("Medium Icons", in: app)
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            let tile = grid.descendants(matching: .any)["Nested"].firstMatch
+            XCTAssertTrue(tile.waitForExistence(timeout: 5))
+            let center = tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            XCUIElement.perform(withKeyModifiers: .control) { center.click() }
+            let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Path")
+                .allElementsBoundByIndex.first(where: { $0.isHittable }))
+            copy.click()
+            let nested = folder.appending(path: "Nested")
+            XCTAssertEqual(NSPasteboard.general.string(forType: .string), nested.path)
+            center.doubleClick()
+            assertCommittedPath(nested, in: app)
+        }
+    }
+
     func testPlainClicksReplaceOrClearIconGridSelection() throws {
         try withExplorer { app, root in
             let directory = submitFilesFolder(under: root, in: app)
@@ -844,6 +887,41 @@ final class ExplorerUITests: XCTestCase {
                 let tile = grid.descendants(matching: .any)[name].firstMatch
                 return tile.isSelected || tile.value as? String == "Selected"
             }), ["1.txt", "2.txt"])
+        }
+    }
+
+    func testOpeningATabDismissesThePreviousTabsFileMenu() throws {
+        try withExplorer { app, root in
+            let directory = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(directory, in: app)
+            nameCell("2.txt", in: app).rightClick()
+            let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
+                .allElementsBoundByIndex.first(where: { $0.isHittable }))
+            app.typeKey("t", modifierFlags: .command)
+            XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(app.buttons.matching(identifier: "browser-tab").count, 2)
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertEqual(app.buttons.matching(identifier: "browser-tab").count, 1)
+            assertCommittedPath(directory, in: app)
+        }
+    }
+
+    func testCancellingCodeEditorChoiceLeavesTheFileSelectedAndPromptsAgain() throws {
+        try withExplorer { app, root in
+            let directory = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(directory, in: app)
+            nameCell("2.txt", in: app).click()
+            for _ in 0..<2 {
+                nameCell("2.txt", in: app).rightClick()
+                let open = try XCTUnwrap(app.menuItems.matching(identifier: "Open in Code Editor")
+                    .allElementsBoundByIndex.first(where: { $0.isHittable }))
+                open.click()
+                let sheet = app.sheets.firstMatch
+                XCTAssertTrue(sheet.buttons["Choose"].waitForExistence(timeout: 5))
+                sheet.buttons["Cancel"].click()
+                XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+                XCTAssertEqual(selectedNames(in: app), ["2.txt"])
+            }
         }
     }
 
@@ -1318,7 +1396,10 @@ final class ExplorerUITests: XCTestCase {
             let fileMenu = app.menuBars.menuBarItems["File"]
 
             app.typeKey("n", modifierFlags: [.command, .shift])
-            submitNewFolder("From Shortcut", in: app)
+            let field = app.sheets.textFields["Folder Name"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            app.typeText("From Shortcut")
+            app.typeKey(.return, modifierFlags: [])
             XCTAssertTrue(row("From Shortcut", in: app).waitForExistence(timeout: 5))
             fileMenu.click()
             fileMenu.menuItems["New Folder"].click()

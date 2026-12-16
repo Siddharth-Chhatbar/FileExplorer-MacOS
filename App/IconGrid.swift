@@ -24,15 +24,19 @@ struct IconGrid: View {
     let session: BrowserSession
     let size: BrowseLayout.IconSize
     let pendingCut: Set<URL>
-    let focusRequest: UUID?
-    let isFocused: Bool
     let previewedSelection: URL?
     let columnsChanged: (Int) -> Void
-    let mayTakeFocus: () -> Bool
-    let focusChanged: (Bool) -> Void
-    let takeFocus: () -> Void
-    let activate: () -> Void
+    let focus: Focus
     let contextActions: (Set<URL>, URL?) -> FileContextActions?
+
+    struct Focus {
+        let request: UUID?
+        let isFocused: Bool
+        let mayTakeFocus: () -> Bool
+        let changed: (Bool) -> Void
+        let takeFocus: () -> Void
+        let activate: () -> Void
+    }
 
     @State private var anchor: URL?
     @State private var lead: URL?
@@ -57,18 +61,17 @@ struct IconGrid: View {
                     .padding(.horizontal, inset)
                     .padding(.vertical, compact ? 8 : 12)
                 }
-                .contextMenu {
-                    if let actions = contextActions([], nil) { actions.buttons }
-                }
                 .overlayPreferenceValue(FileTileFrames.self) { anchors in
                     GeometryReader { geometry in
-                        FilePaneDrag(
-                            session: session,
-                            tileFrames: anchors.map { url, tile in
-                                FileItemFrame(url: url, rect: geometry[tile.anchor], isFolder: tile.isFolder)
-                            },
-                            takeFocus: takeFocus
-                        )
+                        let frames = anchors.map { url, tile in
+                            FileItemFrame(url: url, rect: geometry[tile.anchor], isFolder: tile.isFolder)
+                        }
+                        let grid = FilePaneDrag.Grid(frames: frames, click: { url, modifiers, count in
+                            focus.takeFocus()
+                            select(url, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
+                            if count == 2 { focus.activate() }
+                        }, menu: { urls, clicked in contextActions(urls, clicked)?.menu })
+                        FilePaneDrag(session: session, grid: grid, takeFocus: focus.takeFocus)
                     }
                 }
                 .onChange(of: session.directory) {
@@ -92,12 +95,12 @@ struct IconGrid: View {
                     scroll.scrollTo(url)
                 }
                 .background {
-                    GridKeyboard(focusRequest: focusRequest, mayTakeFocus: mayTakeFocus, focusChanged: focusChanged, selectAll: {
+                    GridKeyboard(focus: focus, selectAll: {
                         session.selection = Set(session.rows.lazy.map(\.url))
                     }) { event in
                         let modifiers = event.modifierFlags.intersection([.shift, .command, .option, .control])
                         if modifiers.isEmpty, event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter {
-                            activate()
+                            focus.activate()
                             return true
                         }
                         guard modifiers.isEmpty || modifiers == .shift else { return false }
@@ -114,7 +117,7 @@ struct IconGrid: View {
 
     private func tile(for entry: FileEntry) -> some View {
         let selected = session.selection.contains(entry.url)
-        let focused = isFocused && selected && (lead == entry.url || session.selection.count == 1)
+        let focused = focus.isFocused && selected && (lead == entry.url || session.selection.count == 1)
         let cut = pendingCut.contains(entry.url)
         return VStack(spacing: 5) {
             FileEntryIcon(entry: entry, size: size.symbolSize, showsPreview: true)
@@ -158,18 +161,7 @@ struct IconGrid: View {
         .frame(maxWidth: .infinity)
         .frame(height: size.symbolSize + 53, alignment: .top)
         .modifier(IconTileHover(isSelected: selected))
-        .overlay {
-            if session.renameDraft?.source != entry.url {
-                IconClickSurface { modifiers, count in
-                    takeFocus()
-                    select(entry.url, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
-                    if count == 2, modifiers.intersection([.shift, .command]).isEmpty { activate() }
-                } makeMenu: {
-                    let selection = session.selection
-                    return contextActions(selection.contains(entry.url) ? selection : [entry.url], entry.url)?.menu
-                }
-            }
-        }
+        .contentShape(.accessibility, Rectangle())
         .anchorPreference(key: FileTileFrames.self, value: .bounds) {
             [entry.url: FileTileFrames.Tile(anchor: $0, isFolder: entry.isFolder)]
         }
@@ -180,13 +172,13 @@ struct IconGrid: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(entry.name)
         .accessibilityAction {
-            takeFocus()
+            focus.takeFocus()
             select(entry.url, extending: false)
         }
         .accessibilityAction(named: Text("Open")) {
-            takeFocus()
+            focus.takeFocus()
             select(entry.url, extending: false)
-            activate()
+            focus.activate()
         }
     }
 
@@ -244,18 +236,16 @@ private struct IconTileHover: ViewModifier {
 }
 
 private struct GridKeyboard: NSViewRepresentable {
-    let focusRequest: UUID?
-    let mayTakeFocus: () -> Bool
-    let focusChanged: (Bool) -> Void
+    let focus: IconGrid.Focus
     let selectAll: () -> Void
     let handleKey: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> KeyboardView { KeyboardView() }
 
     func updateNSView(_ view: KeyboardView, context: Context) {
-        view.focusRequest = focusRequest
-        view.mayTakeFocus = mayTakeFocus
-        view.focusChanged = focusChanged
+        view.focusRequest = focus.request
+        view.mayTakeFocus = focus.mayTakeFocus
+        view.focusChanged = focus.changed
         view.selectAllItems = selectAll
         view.handleKey = handleKey
         view.applyFocusRequest()
@@ -313,34 +303,6 @@ private struct GridKeyboard: NSViewRepresentable {
                 guard let self else { return }
                 focusChanged?(window?.firstResponder === self)
             }
-        }
-    }
-}
-
-private struct IconClickSurface: NSViewRepresentable {
-    let click: (NSEvent.ModifierFlags, Int) -> Void
-    let makeMenu: () -> NSMenu?
-
-    func makeNSView(context: Context) -> ClickView { ClickView() }
-
-    func updateNSView(_ view: ClickView, context: Context) {
-        view.click = click
-        view.makeMenu = makeMenu
-    }
-
-    final class ClickView: NSView {
-        var click: ((NSEvent.ModifierFlags, Int) -> Void)?
-        var makeMenu: (() -> NSMenu?)?
-
-        override func mouseDown(with event: NSEvent) {}
-
-        override func mouseUp(with event: NSEvent) {
-            guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-            click?(event.modifierFlags, event.clickCount)
-        }
-
-        override func menu(for event: NSEvent) -> NSMenu? {
-            makeMenu?()
         }
     }
 }

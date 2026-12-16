@@ -137,7 +137,7 @@ struct FileOperationsTests {
             #expect(!session.showsTrashProgress)
             try await Task.sleep(for: .milliseconds(650))
             #expect(session.showsTrashProgress == (total >= 500_000_000))
-            session.cancelReads()
+            session.close()
             #expect(!session.showsTrashProgress)
             continuation.finish()
             await operation.value

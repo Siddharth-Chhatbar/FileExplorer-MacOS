@@ -31,6 +31,17 @@ private struct WindowFrost: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
+private extension View {
+    @ViewBuilder
+    func clearWindowBackground() -> some View {
+        if #available(macOS 26, *) {
+            containerBackground(.clear, for: .window)
+        } else {
+            self
+        }
+    }
+}
+
 enum FolderSymbols {
     static let home = FileManager.default.homeDirectoryForCurrentUser.path
     static let icons = [
@@ -67,6 +78,18 @@ struct ExplorerView: View {
         weak var window: NSWindow?
     }
 
+    private struct CommandSnapshot {
+        let window: NSWindow
+        let session: BrowserSession
+        let scope: BrowserTabs.CommandScope
+        let layout: BrowseLayout?
+    }
+
+    private struct PendingPrompt {
+        let prompt: BrowserSheetPrompt
+        let command: CommandSnapshot
+    }
+
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let closeWindow: () -> Void
@@ -90,6 +113,7 @@ struct ExplorerView: View {
     @State private var detailsSize: DetailsSize
     @State private var pathCopyConfirmation: PathCopyConfirmation?
     @State private var transferCardFrame = CGRect.null
+    @State private var pendingPrompt: PendingPrompt?
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -139,7 +163,7 @@ struct ExplorerView: View {
                 WindowFrost().allowsHitTesting(false)
             }
         }
-        .containerBackground(.clear, for: .window)
+        .clearWindowBackground()
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
@@ -189,10 +213,35 @@ struct ExplorerView: View {
         }
         .onChange(of: session.id) { quickLook.dismiss() }
         .onChange(of: session.itemScope) { quickLook.dismiss() }
+        .onChange(of: tabs.commandScope) { pendingPrompt = nil }
+        .onChange(of: session.visibleLayout) {
+            if pendingPrompt?.command.layout != nil { pendingPrompt = nil }
+        }
         .onDisappear {
+            pendingPrompt = nil
             quickLook.dismiss()
             tabs.closeAll()
         }
+    }
+
+    private func gridFocus(for session: BrowserSession) -> IconGrid.Focus {
+        IconGrid.Focus(
+            request: gridFocusRequest, isFocused: gridIsFocused,
+            mayTakeFocus: {
+                session === self.session && session.visibleLayout != .details && !isEditingText && session.renameDraft == nil
+            },
+            changed: { focused in
+                if session === self.session { gridIsFocused = focused }
+            },
+            takeFocus: {
+                guard session === self.session else { return }
+                session.cancelRename()
+                focusBrowser()
+            },
+            activate: {
+                if session === self.session { perform(.open) }
+            }
+        )
     }
 
     private func folderContents(for session: BrowserSession) -> some View {
@@ -217,23 +266,9 @@ struct ExplorerView: View {
 
             if case let .icons(size) = layout {
                 IconGrid(
-                    session: session, size: size, pendingCut: pendingCut, focusRequest: gridFocusRequest,
-                    isFocused: gridIsFocused, previewedSelection: previewedSelection,
-                    columnsChanged: { gridColumnCount = $0 },
-                    mayTakeFocus: {
-                        session === self.session && session.visibleLayout != .details && !isEditingText && session.renameDraft == nil
-                    },
-                    focusChanged: { focused in
-                        if session === self.session { gridIsFocused = focused }
-                    },
-                    takeFocus: {
-                        guard session === self.session else { return }
-                        session.cancelRename()
-                        focusBrowser()
-                    },
-                    activate: {
-                        if session === self.session { perform(.open) }
-                    },
+                    session: session, size: size, pendingCut: pendingCut,
+                    previewedSelection: previewedSelection, columnsChanged: { gridColumnCount = $0 },
+                    focus: gridFocus(for: session),
                     contextActions: { urls, clickedURL in
                         contextActions(for: urls, clickedURL: clickedURL, in: session, layout: layout)
                     }
@@ -319,7 +354,7 @@ struct ExplorerView: View {
             fileActionBar
         }
         .background {
-            OperationSheet(session: session) { restoreFocus(afterPromptFor: session) }
+            OperationSheet(session: session, windowPrompt: validWindowPrompt) { restoreFocus(afterPromptFor: session) }
         }
     }
 
@@ -441,7 +476,7 @@ struct ExplorerView: View {
                     setLayout(.icons(size ?? .medium))
                 }
             }
-            Picker("View", selection: Binding(get: { session.visibleLayout }, set: setLayout)) {
+            Picker("View", selection: Binding(get: { session.visibleLayout }, set: { setLayout($0) })) {
                 Text("Details")
                     .tag(BrowseLayout.details)
                     .accessibilityIdentifier("layout-details")
@@ -614,10 +649,13 @@ struct ExplorerView: View {
         .disabled(!available(action))
     }
 
+    private static let textEditorMenuActions = ExplorerAction.tabActions.union([.editPath, .find, .toggleSidebar])
+
     private var menuActions: Set<ExplorerAction> {
         if isEditingText || session.renameDraft != nil {
-            let editingActions: Set<ExplorerAction> = available(.find) ? [.editPath, .find] : [.editPath]
-            return ExplorerAction.tabActions.union(editingActions).union([.toggleSidebar])
+            return available(.find)
+                ? Self.textEditorMenuActions
+                : Self.textEditorMenuActions.subtracting([.find])
         }
         let targets = session.commandTargets
         return Set(ExplorerAction.allCases.filter { action in
@@ -627,26 +665,52 @@ struct ExplorerView: View {
 
     private var isEditingText: Bool { pathDraft != nil || focus == searchFocus }
 
+    private var validWindowPrompt: BrowserSheetPrompt? {
+        guard let pendingPrompt, isValid(pendingPrompt.command, in: windowReference.window) else { return nil }
+        return pendingPrompt.prompt
+    }
+
     private var commandWindow: NSWindow? {
-        guard let window = windowReference.window, window.attachedSheet == nil, window.sheetParent == nil else { return nil }
+        guard validWindowPrompt == nil, let window = windowReference.window,
+              window.attachedSheet == nil, window.sheetParent == nil else { return nil }
         return window
     }
 
+    private func menuCommandWindow(allowingTextEditor: Bool = false) -> NSWindow? {
+        guard let window = commandWindow, window.isKeyWindow,
+              allowingTextEditor || !(window.firstResponder is NSTextView) else { return nil }
+        return window
+    }
+
+    private func commandSnapshot(in window: NSWindow, layout: BrowseLayout? = nil) -> CommandSnapshot {
+        CommandSnapshot(window: window, session: session, scope: tabs.commandScope, layout: layout)
+    }
+
+    private func contextMenuCommand(for session: BrowserSession, layout: BrowseLayout) -> CommandSnapshot? {
+        guard let window = menuCommandWindow(), !isEditingText,
+              session === self.session, session.visibleLayout == layout,
+              session.renameDraft == nil else { return nil }
+        return commandSnapshot(in: window, layout: layout)
+    }
+
+    private func isValid(_ command: CommandSnapshot, in window: NSWindow?) -> Bool {
+        guard window === command.window, tabs.active === command.session,
+              tabs.commandScope == command.scope else { return false }
+        return command.layout.map { command.session.visibleLayout == $0 } ?? true
+    }
+
     private func contextActions(for urls: Set<URL>, clickedURL: URL?, in session: BrowserSession, layout: BrowseLayout) -> FileContextActions? {
-        guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
-              !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
+        guard let initial = contextMenuCommand(for: session, layout: layout),
               let entries = urls.isEmpty ? [] : session.listing.entries(matching: urls) else { return nil }
-        let scope = tabs.commandScope
+        let scope = initial.scope
         let context = CommandTargets(entries: entries, clickedURL: clickedURL)
         let file = context.single.flatMap { $0.isFolder ? nil : $0.url }
         let applications = file.map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
-        let menuLocation = window.mouseLocationOutsideOfEventStream
+        let menuLocation = initial.window.mouseLocationOutsideOfEventStream
         return FileContextActions(context: context, applications: applications, available: {
             available($0, targets: $1, inContext: true)
         }) { action in
-            guard let window = commandWindow, window.isKeyWindow, !(window.firstResponder is NSTextView),
-                  !isEditingText, session === self.session, session.visibleLayout == layout, session.renameDraft == nil,
-                  tabs.commandScope == scope,
+            guard let command = contextMenuCommand(for: session, layout: layout), command.scope == scope,
                   let entries = urls.isEmpty ? [] : session.listing.entries(matching: urls) else { return }
             switch action {
             case let .explorer(action):
@@ -654,19 +718,18 @@ struct ExplorerView: View {
                 perform(action, context: context.forAction(action))
             case let .openWith(application):
                 guard let file, entries.first?.isFolder == false else { return }
-                performFileApplicationAction(.openWith(application), file: file, in: session, scope: scope)
+                performFileApplicationAction(.openWith(application), file: file, in: command.session, scope: command.scope)
             case .selectDefaultApplication:
                 guard let file, entries.first?.isFolder == false, !applications.isEmpty else { return }
-                Task { @MainActor in
-                    guard tabs.commandScope == scope, commandWindow === window,
-                          let application = await FileContextActions.selectDefaultApplication(for: file, from: applications, in: window),
-                          windowReference.window === window, tabs.commandScope == scope,
-                          session.visibleLayout == layout,
+                let id = UUID()
+                let prompt = BrowserSheetPrompt.selectDefaultApp(id: id, file: file, applications: applications) { application in
+                    guard finishPrompt(id, for: command), let application,
                           session.listing.entries(matching: urls)?.first?.isFolder == false else { return }
                     performFileApplicationAction(.setDefault(application), file: file, in: session, scope: scope)
                 }
+                pendingPrompt = PendingPrompt(prompt: prompt, command: command)
             case .share:
-                guard let file, entries.first?.isFolder == false, let view = window.contentView else { return }
+                guard let file, entries.first?.isFolder == false, let view = command.window.contentView else { return }
                 let point = view.convert(menuLocation, from: nil)
                 let anchor = view.bounds.contains(point) ? NSRect(origin: point, size: .zero) : view.bounds
                 NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
@@ -700,10 +763,7 @@ struct ExplorerView: View {
     }
 
     private func performMenuAction(_ action: ExplorerAction) {
-        guard let window = commandWindow, window.isKeyWindow else { return }
-        if !ExplorerAction.tabActions.contains(action), action != .editPath, action != .find, action != .toggleSidebar {
-            guard !(window.firstResponder is NSTextView) else { return }
-        }
+        guard menuCommandWindow(allowingTextEditor: Self.textEditorMenuActions.contains(action)) != nil else { return }
         perform(action)
     }
 
@@ -792,51 +852,47 @@ struct ExplorerView: View {
         }
     }
 
+    private func finishPrompt(_ id: UUID, for command: CommandSnapshot) -> Bool {
+        guard pendingPrompt?.prompt.id == id else { return false }
+        pendingPrompt = nil
+        guard isValid(command, in: windowReference.window) else { return false }
+        restoreFocus(afterPromptFor: command.session)
+        return true
+    }
+
     private func requestNewFolder(in window: NSWindow) {
-        let session = self.session
-        let scope = tabs.commandScope
-        Task { @MainActor in
-            guard commandWindow === window, tabs.commandScope == scope, available(.newFolder) else { return }
-            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
-            field.placeholderString = "Folder Name"
-            field.setAccessibilityLabel("Folder Name")
-            let alert = NSAlert()
-            alert.messageText = "New Folder"
-            alert.accessoryView = field
-            alert.addButton(withTitle: "Create")
-            alert.addButton(withTitle: "Cancel")
-            alert.window.initialFirstResponder = field
-            let response = await alert.beginSheetModal(for: window)
-            guard windowReference.window === window, tabs.commandScope == scope else { return }
-            if response == .alertFirstButtonReturn { session.createFolder(named: field.stringValue) }
-            restoreFocus(afterPromptFor: session)
+        let command = commandSnapshot(in: window)
+        let id = UUID()
+        let prompt = BrowserSheetPrompt.newFolder(id: id) { name in
+            guard finishPrompt(id, for: command), let name else { return }
+            command.session.createFolder(named: name)
         }
+        pendingPrompt = PendingPrompt(prompt: prompt, command: command)
     }
 
     private func openDevelopmentTool(_ action: ExplorerAction, entry: FileEntry?, in window: NSWindow) {
-        let session = self.session
-        guard let directory = session.directory else { return }
-        let scope = tabs.commandScope
+        let command = commandSnapshot(in: window)
+        guard let directory = command.session.directory else { return }
         let target = entry?.url ?? directory
         if action == .openInTerminal {
             let folder = entry?.isFolder == false ? target.deletingLastPathComponent() : target
             let terminal = configuredApplication(.terminal)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
                 ?? URL(filePath: "/System/Applications/Utilities/Terminal.app")
-            performFileApplicationAction(.openWith(terminal), file: folder, in: session, scope: scope)
+            performFileApplicationAction(.openWith(terminal), file: folder, in: command.session, scope: command.scope)
             return
         }
         if let editor = configuredApplication(.codeEditor) {
-            performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
+            performFileApplicationAction(.openWith(editor), file: target, in: command.session, scope: command.scope)
             return
         }
         Task { @MainActor in
-            guard commandWindow === window, tabs.commandScope == scope,
-                  let editor = await DevelopmentApplication.codeEditor.choose(in: window), windowReference.window === window,
-                  tabs.commandScope == scope else { return }
-            if let entry, session.listing.entries(matching: [entry.url]) == nil { return }
+            guard isValid(command, in: commandWindow),
+                  let editor = await DevelopmentApplication.codeEditor.choose(in: command.window),
+                  isValid(command, in: windowReference.window) else { return }
+            if let entry, command.session.listing.entries(matching: [entry.url]) == nil { return }
             preferences.set(editor.path, forKey: DevelopmentApplication.codeEditor.pathKey)
-            performFileApplicationAction(.openWith(editor), file: target, in: session, scope: scope)
+            performFileApplicationAction(.openWith(editor), file: target, in: command.session, scope: command.scope)
         }
     }
 
