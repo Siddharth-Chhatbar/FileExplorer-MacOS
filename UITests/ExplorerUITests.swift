@@ -1490,8 +1490,57 @@ final class ExplorerUITests: XCTestCase {
 
             app.buttons.matching(identifier: "browser-tab").element(boundBy: 0).click()
             assertCommittedPath(c, in: app)
-            XCTAssertEqual(names(in: app), files)
+            XCTAssertTrue(row("6.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["1.txt", "3.txt", "4.txt", "6.txt"])
             XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+        }
+    }
+
+    func testOpenFoldersAutoRefreshAcrossDetailsIconGridAndTabs() throws {
+        try withExplorer { app, root in
+            let a = root.appending(path: "A")
+            let c = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(c, in: app)
+            nameCell("1.txt", in: app).click()
+            XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+
+            app.typeKey("t", modifierFlags: .command)
+            submit(a, in: app)
+            assertCommittedPath(a, in: app)
+
+            app.typeKey("t", modifierFlags: .command)
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            nameHeader(in: app).click()
+            XCTAssertEqual(names(in: app), Array(files.reversed()))
+            nameCell("3.txt", in: app).click()
+
+            let layoutMenu = app.descendants(matching: .any)["browse-layout"].firstMatch
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            layoutMenu.click()
+            layoutMenu.menuItems["Large Icons"].click()
+            XCTAssertTrue(grid.descendants(matching: .any)["3.txt"].firstMatch.waitForExistence(timeout: 5))
+
+            let manager = FileManager.default
+            try manager.removeItem(at: c.appending(path: "2.txt"))
+            try manager.moveItem(at: c.appending(path: "5.txt"), to: c.appending(path: "6.txt"))
+            try Data("new".utf8).write(to: c.appending(path: "7.txt"))
+
+            XCTAssertTrue(grid.descendants(matching: .any)["7.txt"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(grid.descendants(matching: .any)["6.txt"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(grid.descendants(matching: .any)["2.txt"].firstMatch.waitForNonExistence(timeout: 5))
+            let selectedTile = grid.descendants(matching: .any)["3.txt"].firstMatch
+            XCTAssertTrue(selectedTile.isSelected || selectedTile.value as? String == "Selected")
+
+            app.buttons.matching(identifier: "browser-tab").element(boundBy: 0).click()
+            assertCommittedPath(c, in: app)
+            XCTAssertTrue(row("7.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(names(in: app), ["1.txt", "3.txt", "4.txt", "6.txt", "7.txt"])
+            XCTAssertEqual(selectedNames(in: app), ["1.txt"])
+
+            app.buttons.matching(identifier: "browser-tab").element(boundBy: 1).click()
+            assertCommittedPath(a, in: app)
+            XCTAssertEqual(names(in: app), ["Nested"])
         }
     }
 

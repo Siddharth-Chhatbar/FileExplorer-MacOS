@@ -1296,6 +1296,319 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func externalFileChangesAutoRefreshWhilePreservingSortHistoryAndSurvivingSelection() async throws {
+        try await withFixture { root in
+            let (a, _, c) = fixtureDirectories(in: root)
+            let one = c.appending(path: "one.txt")
+            let two = c.appending(path: "two.txt")
+            let three = c.appending(path: "three.txt")
+            try Data("a".utf8).write(to: one)
+            try Data("b".utf8).write(to: two)
+            try Data("c".utf8).write(to: three)
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(a).value
+            await session.visit(c).value
+            await session.applySort(EntrySort(order: .reverse))?.value
+            let oneURL = try #require(session.rows.first { $0.name == "one.txt" }?.url)
+            let twoURL = try #require(session.rows.first { $0.name == "two.txt" }?.url)
+            session.selection = [oneURL, twoURL]
+            #expect(session.canGoBack)
+
+            let four = c.appending(path: "four.txt")
+            try Data("d".utf8).write(to: four)
+            try await waitUntil {
+                session.rows.map(\.name) == ["two.txt", "three.txt", "one.txt", "four.txt"]
+            }
+            #expect(session.selection == [oneURL, twoURL])
+            #expect(session.canGoBack)
+
+            let updatedBytes = Data(repeating: 7, count: 64)
+            let updatedDate = Date(timeIntervalSince1970: 1_700_000_000)
+            try updatedBytes.write(to: one)
+            try FileManager.default.setAttributes([.modificationDate: updatedDate], ofItemAtPath: one.path)
+            try await waitUntil {
+                guard let entry = session.rows.first(where: { $0.name == "one.txt" }) else { return false }
+                return entry.size == updatedBytes.count && entry.modified == updatedDate
+            }
+            #expect(session.selection == [oneURL, twoURL])
+
+            let five = c.appending(path: "five.txt")
+            try FileManager.default.moveItem(at: three, to: five)
+            try await waitUntil {
+                session.rows.map(\.name) == ["two.txt", "one.txt", "four.txt", "five.txt"]
+            }
+            #expect(session.selection == [oneURL, twoURL])
+
+            try FileManager.default.removeItem(at: two)
+            try await waitUntil {
+                session.rows.map(\.name) == ["one.txt", "four.txt", "five.txt"]
+            }
+            #expect(session.selection == [oneURL])
+            #expect(session.canGoBack)
+        }
+    }
+
+    @Test func burstOfExternalWritesProducesBoundedReloadsAndCoalescesInFlightRefreshes() async throws {
+        try await withFixture { root in
+            let (_, b, c) = fixtureDirectories(in: root)
+            let burstReads = OSAllocatedUnfairLock(initialState: 0)
+            let burstSession = BrowserSession { url in
+                if url.standardizedFileURL == b.standardizedFileURL {
+                    burstReads.withLock { $0 += 1 }
+                }
+                return try await DirectoryReader.read(url)
+            }
+            defer { burstSession.close() }
+            await burstSession.visit(b).value
+            burstReads.withLock { $0 = 0 }
+
+            for index in 1...30 {
+                let name = String(format: "%02d.txt", index)
+                try Data().write(to: b.appending(path: name))
+            }
+            try await waitUntil { burstSession.rows.count == 30 }
+            let totalBurstReads = burstReads.withLock { $0 }
+            #expect(totalBurstReads >= 1)
+            #expect(totalBurstReads <= 5)
+
+            let gate = DirectoryReadGate()
+            let coalesceReads = OSAllocatedUnfairLock(initialState: 0)
+            let coalesceSession = BrowserSession { url in
+                let count = coalesceReads.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                let entries = try await DirectoryReader.read(url)
+                if count == 2 { return await gate.hold(entries) }
+                return entries
+            }
+            defer { coalesceSession.close() }
+            await coalesceSession.visit(c).value
+            #expect(coalesceReads.withLock { $0 } == 1)
+
+            coalesceSession.refreshCurrentFolder()
+            await gate.waitForRead()
+            for _ in 0..<5 {
+                coalesceSession.refreshCurrentFolder()
+            }
+            try Data().write(to: c.appending(path: "after.txt"))
+            await gate.release()
+            try await waitUntil { coalesceSession.rows.map(\.name) == ["after.txt"] }
+            #expect(coalesceReads.withLock { $0 } <= 3)
+        }
+    }
+
+    @Test func externalChangesDeferDuringInlineRenameAndApplyWhenRenameEnds() async throws {
+        try await withFixture { root in
+            let (_, b, _) = fixtureDirectories(in: root)
+            let report = b.appending(path: "report.txt")
+            try Data("report".utf8).write(to: report)
+
+            let session = BrowserSession()
+            let witness = BrowserSession()
+            defer {
+                session.close()
+                witness.close()
+            }
+            await session.visit(b).value
+            await witness.visit(b).value
+
+            session.beginRename()
+            let cancelledDraft = try #require(session.renameDraft)
+            cancelledDraft.edit("draft.txt")
+
+            try Data().write(to: b.appending(path: "external.txt"))
+            try await waitUntil { witness.rows.map(\.name) == ["external.txt", "report.txt"] }
+            #expect(session.renameDraft === cancelledDraft)
+            #expect(session.renameDraft?.text == "draft.txt")
+            #expect(session.rows.map(\.name) == ["report.txt"])
+
+            session.cancelRename()
+            try await waitUntil { session.rows.map(\.name) == ["external.txt", "report.txt"] }
+            #expect(session.renameDraft == nil)
+
+            let reportURL = try #require(session.rows.first { $0.name == "report.txt" }?.url)
+            session.selection = [reportURL]
+            session.beginRename()
+            let submittedDraft = try #require(session.renameDraft)
+            submittedDraft.edit("renamed.txt")
+
+            try Data().write(to: b.appending(path: "external-two.txt"))
+            try await waitUntil { witness.rows.map(\.name) == ["external-two.txt", "external.txt", "report.txt"] }
+            #expect(session.renameDraft === submittedDraft)
+            #expect(session.renameDraft?.text == "renamed.txt")
+
+            await session.submitRename(submittedDraft)?.value
+            try await waitUntil {
+                session.rows.map(\.name) == ["external-two.txt", "external.txt", "renamed.txt"]
+            }
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == "renamed.txt")
+        }
+    }
+
+    @Test func externalChangesDuringSearchDoNotDisturbResultsAndApplyOnSearchExit() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            let witness = BrowserSession()
+            defer {
+                session.close()
+                witness.close()
+            }
+            await session.visit(root).value
+            await witness.visit(root).value
+
+            session.beginSearch()
+            await session.updateSearch("Nested")?.value
+            #expect(session.rows.map(\.name) == ["Nested"])
+
+            try Data().write(to: root.appending(path: "added.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "added.txt" } }
+            #expect(session.search != nil)
+            #expect(session.rows.map(\.name) == ["Nested"])
+
+            await session.endSearch()?.value
+            try await waitUntil { session.rows.contains { $0.name == "added.txt" } }
+            #expect(session.search == nil)
+        }
+    }
+
+    @Test func navigatingAwayAndClosingTabsStopUpdatesAndDiscardStaleReloads() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            try Data().write(to: b.appending(path: "stay.txt"))
+            let gate = DirectoryReadGate()
+            let aReads = OSAllocatedUnfairLock(initialState: 0)
+            let session = BrowserSession { url in
+                let isA = url.standardizedFileURL == a.standardizedFileURL
+                let count = isA ? aReads.withLock { value -> Int in
+                    value += 1
+                    return value
+                } : 0
+                let entries = try await DirectoryReader.read(url)
+                if isA && count == 2 { return await gate.hold(entries) }
+                return entries
+            }
+            let witness = BrowserSession()
+            defer {
+                session.close()
+                witness.close()
+            }
+
+            await session.visit(a).value
+            await witness.visit(a).value
+            #expect(aReads.withLock { $0 } == 1)
+
+            try Data().write(to: a.appending(path: "late.txt"))
+            await gate.waitForRead()
+
+            await session.visit(b).value
+            #expect(session.directory == b.standardizedFileURL)
+            #expect(session.rows.map(\.name) == ["stay.txt"])
+
+            await gate.release()
+            await Task.yield()
+            #expect(session.directory == b.standardizedFileURL)
+            #expect(session.rows.map(\.name) == ["stay.txt"])
+
+            let readsAfterLeaving = aReads.withLock { $0 }
+            try Data().write(to: a.appending(path: "after-leave.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "after-leave.txt" } }
+            #expect(aReads.withLock { $0 } == readsAfterLeaving)
+
+            let closedTabReads = OSAllocatedUnfairLock(initialState: 0)
+            let unrelatedTabReads = OSAllocatedUnfairLock(initialState: 0)
+            var tabIndex = 0
+            let tabs = BrowserTabs {
+                defer { tabIndex += 1 }
+                switch tabIndex {
+                case 1:
+                    return BrowserSession { url in
+                        closedTabReads.withLock { $0 += 1 }
+                        return try await DirectoryReader.read(url)
+                    }
+                case 2:
+                    return BrowserSession { url in
+                        unrelatedTabReads.withLock { $0 += 1 }
+                        return try await DirectoryReader.read(url)
+                    }
+                default:
+                    return BrowserSession()
+                }
+            }
+            defer { tabs.closeAll() }
+            let activeA = tabs.active
+            await activeA.visit(a).value
+            await tabs.open(at: a).value
+            let secondA = tabs.active
+            await tabs.open(at: a).value
+            let tabB = tabs.active
+            await tabB.visit(b).value
+            let bSentinel = b.appending(path: "ready.txt")
+            try Data().write(to: bSentinel)
+            try await waitUntil { tabB.rows.contains { $0.name == "ready.txt" } }
+            unrelatedTabReads.withLock { $0 = 0 }
+
+            try Data().write(to: a.appending(path: "shared.txt"))
+            try await waitUntil {
+                activeA.rows.contains { $0.name == "shared.txt" }
+                    && secondA.rows.contains { $0.name == "shared.txt" }
+            }
+            #expect(unrelatedTabReads.withLock { $0 } == 0)
+            #expect(tabB.rows.map(\.name) == ["ready.txt", "stay.txt"])
+
+            #expect(tabs.close(secondA))
+            let readsBeforeCloseWrite = closedTabReads.withLock { $0 }
+            try Data().write(to: a.appending(path: "after-close.txt"))
+            try await waitUntil { activeA.rows.contains { $0.name == "after-close.txt" } }
+            #expect(closedTabReads.withLock { $0 } == readsBeforeCloseWrite)
+            #expect(!secondA.rows.contains { $0.name == "after-close.txt" })
+        }
+    }
+
+    @Test func deepNestedExternalChangesDoNotReloadParentFolder() async throws {
+        try await withFixture { root in
+            let nested = root.appending(path: "A/Nested", directoryHint: .isDirectory)
+            let rootReads = OSAllocatedUnfairLock(initialState: 0)
+            let session = BrowserSession { url in
+                if url.standardizedFileURL == root.standardizedFileURL {
+                    rootReads.withLock { $0 += 1 }
+                }
+                return try await DirectoryReader.read(url)
+            }
+            let witness = BrowserSession()
+            defer {
+                session.close()
+                witness.close()
+            }
+            await session.visit(root).value
+            await witness.visit(nested).value
+            try Data().write(to: root.appending(path: "ready.txt"))
+            try await waitUntil { session.rows.contains { $0.name == "ready.txt" } }
+            let readsBeforeDeepWrite = rootReads.withLock { $0 }
+
+            try Data().write(to: nested.appending(path: "deep.txt"))
+            try await waitUntil { witness.rows.map(\.name) == ["deep.txt"] }
+            #expect(rootReads.withLock { $0 } == readsBeforeDeepWrite)
+        }
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(5),
+        condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                Issue.record("Timed out waiting for condition")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func fixtureDirectories(in root: URL) -> (URL, URL, URL) {
         (
             root.appending(path: "A", directoryHint: .isDirectory),
