@@ -26,6 +26,7 @@ final class BrowserTabs {
     @discardableResult
     func open(at fallback: URL) -> Task<Void, Never> {
         let directory = active.directory ?? fallback
+        active.resetTypeSelect()
         let session = makeSession()
         sessions.append(session)
         activeIndex = sessions.count - 1
@@ -35,6 +36,8 @@ final class BrowserTabs {
 
     func select(_ session: BrowserSession) {
         if session !== active, let index = sessions.firstIndex(where: { $0 === session }) {
+            active.resetTypeSelect()
+            session.resetTypeSelect()
             activation = UUID()
             activeIndex = index
         }
@@ -43,10 +46,12 @@ final class BrowserTabs {
     func close(_ session: BrowserSession) -> Bool {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return true }
         guard sessions.count > 1 else { return false }
-        if session === active { activation = UUID() }
+        let closingActive = session === active
+        if closingActive { activation = UUID() }
         sessions.remove(at: index)
         if index < activeIndex { activeIndex -= 1 }
         activeIndex = min(activeIndex, sessions.count - 1)
+        if closingActive { active.resetTypeSelect() }
         session.close()
         return true
     }

@@ -434,6 +434,24 @@ final class FileClipboard {
     }
 }
 
+extension NSEvent {
+    func typeSelectCharacters(acceptingSpace: Bool = true) -> String? {
+        guard type == .keyDown,
+              modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              let characters, !characters.isEmpty else { return nil }
+        if !acceptingSpace, characters.allSatisfy(\.isWhitespace) { return nil }
+        let printable = characters.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator:
+                false
+            default:
+                true
+            }
+        }
+        return printable ? characters : nil
+    }
+}
+
 struct BrowserInputAliases: NSViewRepresentable {
     private enum SideButton: Int {
         case back = 3
@@ -442,15 +460,18 @@ struct BrowserInputAliases: NSViewRepresentable {
 
     private let quickLook: QuickLookPreview?
     private let windowChanged: (NSWindow?) -> Void
+    private let handleSpace: () -> Bool
     private let handle: (ExplorerAction, NSEvent.EventType) -> Bool
 
     init(
         quickLook: QuickLookPreview? = nil,
         windowChanged: @escaping (NSWindow?) -> Void = { _ in },
+        handleSpace: @escaping () -> Bool = { false },
         handle: @escaping (ExplorerAction, NSEvent.EventType) -> Bool
     ) {
         self.quickLook = quickLook
         self.windowChanged = windowChanged
+        self.handleSpace = handleSpace
         self.handle = handle
     }
 
@@ -507,6 +528,7 @@ struct BrowserInputAliases: NSViewRepresentable {
             if modifiers == .option, key == "d" {
                 action = .editPath
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Space) {
+                if coordinator?.handleSpace?() == true { return nil }
                 guard !event.isARepeat else { return event }
                 action = .quickLook
             } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_F2) {
@@ -541,6 +563,7 @@ struct BrowserInputAliases: NSViewRepresentable {
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.windowChanged = windowChanged
+        context.coordinator.handleSpace = handleSpace
         context.coordinator.handle = handle
     }
 
@@ -559,6 +582,7 @@ struct BrowserInputAliases: NSViewRepresentable {
 
     final class Coordinator {
         var monitor: Any?
+        var handleSpace: (() -> Bool)?
         var handle: ((ExplorerAction, NSEvent.EventType) -> Bool)?
     }
 }

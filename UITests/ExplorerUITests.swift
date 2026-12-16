@@ -1325,6 +1325,104 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testTypeToSelectMatchesAcrossDetailsIconGridAndSearchAndSharesSpaceWithQuickLook() throws {
+        try withExplorer { app, root in
+            let folder = root.appending(path: "TypeSelect", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in ["Alpha.txt", "Apricot.txt", "Café.txt", "Zeta.txt"] {
+                try Data().write(to: folder.appending(path: name))
+            }
+            for index in 1...40 {
+                let padded = String(format: "%02d", index)
+                try Data().write(to: folder.appending(path: "Item \(padded).txt"))
+            }
+            let sampleImage = root.appending(path: "Sample.png")
+            let reportAlpha = folder.appending(path: "Report alpha.pdf")
+            let reportBeta = folder.appending(path: "Report beta.pdf")
+            try writePreviewFixtures(image: sampleImage, pdf: reportAlpha)
+            try FileManager.default.copyItem(at: reportAlpha, to: reportBeta)
+
+            submit(folder, in: app)
+            assertCommittedPath(folder, in: app)
+            XCTAssertTrue(row("Alpha.txt", in: app).waitForExistence(timeout: 5))
+
+            let preview = app.windows["quick-look-preview"]
+
+            app.typeText("ze")
+            assertDetailsRowSelected("Zeta.txt", in: app)
+            XCTAssertTrue(row("Zeta.txt", in: app).isHittable)
+
+            Thread.sleep(forTimeInterval: 1.2)
+            app.typeText("cafe")
+            assertDetailsRowSelected("Café.txt", in: app)
+
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeText("aa")
+            assertDetailsRowSelected("Apricot.txt", in: app)
+
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeText("aaa")
+            assertDetailsRowSelected("Apricot.txt", in: app)
+
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeText("report b")
+            assertDetailsRowSelected("Report beta.pdf", in: app)
+            XCTAssertFalse(preview.exists)
+
+            Thread.sleep(forTimeInterval: 1.2)
+            openQuickLook(for: "Report beta.pdf", panel: preview, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+
+            app.typeKey("l", modifierFlags: .command)
+            app.typeText("alpha")
+            assertPathDraft("alpha", in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            assertDetailsRowSelected("Report beta.pdf", in: app)
+
+            app.typeKey(.F2, modifierFlags: [])
+            let renameEditor = app.textFields["rename-editor"]
+            XCTAssertTrue(renameEditor.waitForExistence(timeout: 5))
+            app.typeText("zeta")
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(renameEditor.waitForNonExistence(timeout: 5))
+            assertDetailsRowSelected("Report beta.pdf", in: app)
+
+            chooseLayout("Medium Icons", in: app)
+            let grid = app.descendants(matching: .any)["folder-icon-grid"].firstMatch
+            XCTAssertTrue(grid.waitForExistence(timeout: 5))
+
+            app.typeText("aa")
+            assertGridSelected("Apricot.txt", in: grid)
+
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeText("cafe")
+            assertGridSelected("Café.txt", in: grid)
+
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeText("report b")
+            assertGridSelected("Report beta.pdf", in: grid)
+            XCTAssertFalse(preview.exists)
+
+            app.typeKey(.rightArrow, modifierFlags: [])
+            assertGridSelected("Zeta.txt", in: grid)
+            app.typeKey(.leftArrow, modifierFlags: [])
+            assertGridSelected("Report beta.pdf", in: grid)
+
+            openQuickLook(for: "Report beta.pdf", panel: preview, in: app)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+
+            app.typeKey("f", modifierFlags: .command)
+            app.typeText("report")
+            XCTAssertTrue(row("Report beta.pdf", in: app).waitForExistence(timeout: 5))
+            app.typeKey(.return, modifierFlags: [])
+            app.typeText("report b")
+            assertDetailsRowSelected("Report beta.pdf", in: app)
+            XCTAssertFalse(preview.exists)
+        }
+    }
+
     func testDoubleClickOpensTheClickedFolder() throws {
         try withExplorer { app, root in
             assertCommittedPath(root, in: app)
@@ -2603,6 +2701,20 @@ final class ExplorerUITests: XCTestCase {
 
     private func selectedNames(in app: XCUIApplication) -> Set<String> {
         Set(detailRows(in: app).allElementsBoundByIndex.filter(\.isSelected).map(name))
+    }
+
+    private func assertDetailsRowSelected(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let target = row(name, in: app)
+        let predicate = NSPredicate { _, _ in target.exists && target.isSelected }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 3), .completed, target.debugDescription, file: file, line: line)
+    }
+
+    private func assertGridSelected(_ name: String, in grid: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let tile = grid.descendants(matching: .any)[name].firstMatch
+        let predicate = NSPredicate { _, _ in tile.exists && (tile.isSelected || tile.value as? String == "Selected") }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 3), .completed, tile.debugDescription, file: file, line: line)
     }
 
     private func name(of row: XCUIElement) -> String {

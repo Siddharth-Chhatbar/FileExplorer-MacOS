@@ -215,7 +215,12 @@ final class BrowserSession: Identifiable {
     private(set) var search: Search?
     private(set) var error: NavigationError?
     private(set) var sort = EntrySort()
-    var browseLayout: BrowseLayout = .details
+    var browseLayout: BrowseLayout = .details {
+        didSet {
+            if browseLayout != oldValue { resetTypeSelect() }
+        }
+    }
+    @ObservationIgnored private var typeSelectBuffer = TypeSelectBuffer()
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
     private(set) var renameDraft: RenameDraft?
@@ -231,13 +236,51 @@ final class BrowserSession: Identifiable {
         get { listing.selection }
         set {
             guard newValue != selection else { return }
-            if search == nil {
-                snapshot?.listing.select(newValue)
-            } else {
-                search?.listing.select(newValue)
-                searchRequest?.selectionToRestore.removeAll()
-            }
+            resetTypeSelect()
+            applySelection(newValue)
         }
+    }
+
+    private func applySelection(_ urls: Set<URL>) {
+        if search == nil {
+            snapshot?.listing.select(urls)
+        } else {
+            search?.listing.select(urls)
+            searchRequest?.selectionToRestore.removeAll()
+        }
+    }
+
+    func isTypeSelectActive(at now: ContinuousClock.Instant = .now) -> Bool {
+        typeSelectBuffer.isActive(at: now)
+    }
+
+    func resetTypeSelect() {
+        typeSelectBuffer.reset()
+    }
+
+    @discardableResult
+    func clearTypeSelect(at now: ContinuousClock.Instant = .now) -> Bool {
+        let active = typeSelectBuffer.isActive(at: now)
+        typeSelectBuffer.reset()
+        return active
+    }
+
+    @discardableResult
+    func typeSelect(
+        _ characters: String,
+        preferredCurrent: URL? = nil,
+        at now: ContinuousClock.Instant = .now
+    ) -> URL? {
+        guard renameDraft == nil, !characters.isEmpty else { return nil }
+        if characters.allSatisfy(\.isWhitespace), !typeSelectBuffer.isActive(at: now) {
+            return nil
+        }
+        let prefix = typeSelectBuffer.append(characters, at: now)
+        let current = preferredCurrent.flatMap { listing.selection.contains($0) ? $0 : nil } ?? listing.firstSelectedURL
+        guard let target = listing.typeSelectTarget(for: prefix, after: current) else { return nil }
+        let url = listing.rows[target].url
+        if selection != [url] { applySelection([url]) }
+        return url
     }
 
     var copyReplacement: CopyReplacement? {
@@ -303,6 +346,7 @@ final class BrowserSession: Identifiable {
 
     func beginSearch() {
         guard directory != nil, search == nil else { return }
+        resetTypeSelect()
         clearRenameDraft()
         itemScope = UUID()
         search = Search()
@@ -330,6 +374,7 @@ final class BrowserSession: Identifiable {
     @discardableResult
     func endSearch(promoteFolderSort: Bool = true) -> Task<Void, Never>? {
         guard search != nil else { return nil }
+        resetTypeSelect()
         clearRenameDraft()
         itemScope = UUID()
         searchRequest?.task.cancel()
@@ -348,6 +393,7 @@ final class BrowserSession: Identifiable {
     }
 
     private func startSearch(_ query: String, restoring selectionToRestore: Set<URL>) -> Task<Void, Never>? {
+        resetTypeSelect()
         itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
@@ -455,6 +501,7 @@ final class BrowserSession: Identifiable {
     func close() {
         isClosed = true
         Self.openSessions.remove(self)
+        resetTypeSelect()
         folderWatcher?.cancel()
         folderWatcher = nil
         hasPendingFolderChange = false
@@ -472,6 +519,7 @@ final class BrowserSession: Identifiable {
 
     func beginRename() {
         guard renameDraft == nil, let entry = selectedEntry else { return }
+        resetTypeSelect()
         renameDraft = RenameDraft(entry: entry)
     }
 
@@ -746,6 +794,7 @@ final class BrowserSession: Identifiable {
     func applySort(_ sort: EntrySort) -> Task<Void, Never>? {
         let visible: ListingTarget = search == nil ? .folder : .search
         guard self.sort != sort else { return sorts[visible] }
+        resetTypeSelect()
         self.sort = sort
         if search != nil { scheduleSort(.search, priority: .userInitiated) }
         scheduleSort(.folder, priority: search == nil ? .userInitiated : .utility)
@@ -768,6 +817,7 @@ final class BrowserSession: Identifiable {
 
     private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
         guard !isClosed else { return Task {} }
+        resetTypeSelect()
         cancelNavigation()
         endSearch(promoteFolderSort: false)
         clearRenameDraft()
@@ -805,6 +855,7 @@ final class BrowserSession: Identifiable {
 
     private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry]) {
         let directoryChanged = snapshot?.directory != url
+        resetTypeSelect()
         itemScope = UUID()
         load = nil
         refresh?.task.cancel()
