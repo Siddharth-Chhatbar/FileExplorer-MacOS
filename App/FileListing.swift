@@ -1,5 +1,33 @@
 import Foundation
 
+struct TypeSelectBuffer: Equatable {
+    static let timeout: Duration = .seconds(1)
+
+    private(set) var text = ""
+    private var lastInput: ContinuousClock.Instant?
+
+    func isActive(at now: ContinuousClock.Instant = .now) -> Bool {
+        guard !text.isEmpty, let lastInput else { return false }
+        return now - lastInput < Self.timeout
+    }
+
+    @discardableResult
+    mutating func append(_ characters: String, at now: ContinuousClock.Instant = .now) -> String {
+        if isActive(at: now) {
+            text.append(contentsOf: characters)
+        } else {
+            text = characters
+        }
+        lastInput = now
+        return text
+    }
+
+    mutating func reset() {
+        text = ""
+        lastInput = nil
+    }
+}
+
 struct FileListing {
     private(set) var rows: [FileEntry]
     private(set) var selection: Set<URL>
@@ -59,6 +87,24 @@ struct FileListing {
         while bounds.contains(next) {
             if !rows[next].isFolder { return rows[next].url }
             next += offset
+        }
+        return nil
+    }
+
+    func typeSelectTarget(for prefix: String, after current: URL?) -> Int? {
+        guard !prefix.isEmpty, !rows.isEmpty else { return nil }
+        let first = String(prefix.prefix(1))
+        let isRepeated = prefix.count > 1 && prefix.dropFirst().allSatisfy {
+            String($0).compare(first, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+        let needle = isRepeated ? first : prefix
+        let currentIndex = current.flatMap(index(of:))
+        let start = currentIndex.map { isRepeated ? ($0 + 1) % rows.count : $0 } ?? 0
+        for offset in 0..<rows.count {
+            let rowIndex = (start + offset) % rows.count
+            if rows[rowIndex].name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil {
+                return rowIndex
+            }
         }
         return nil
     }
