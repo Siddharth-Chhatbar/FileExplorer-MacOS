@@ -241,6 +241,150 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func typeSelectMatchesPrefixesIgnoringCaseDiacriticsAndIncludingSpaces() {
+        let base = URL(filePath: "/tmp/type-select-fixture", directoryHint: .isDirectory)
+        let names = ["Alpha.txt", "Café menu.txt", "File alpha.txt", "File beta.txt", "Notes.txt"]
+        let entries = names.map { name in
+            FileEntry(url: base.appending(path: name), name: name, isFolder: false, isRegularFile: true, kind: "Plain Text", size: 1, modified: nil)
+        }
+        let listing = FileListing(rows: entries)
+
+        #expect(listing.typeSelectTarget(for: "alpha", after: entries[4].url) == 0)
+        #expect(listing.typeSelectTarget(for: "ALPHA", after: entries[4].url) == 0)
+        #expect(listing.typeSelectTarget(for: "cafe", after: entries[0].url) == 1)
+        #expect(listing.typeSelectTarget(for: "CAFÉ M", after: entries[0].url) == 1)
+        #expect(listing.typeSelectTarget(for: "file ", after: entries[0].url) == 2)
+        #expect(listing.typeSelectTarget(for: "file b", after: entries[2].url) == 3)
+        #expect(listing.typeSelectTarget(for: "file a", after: entries[3].url) == 2)
+        #expect(listing.typeSelectTarget(for: "file", after: entries[3].url) == 3)
+        #expect(listing.typeSelectTarget(for: "missing", after: entries[0].url) == nil)
+        #expect(listing.typeSelectTarget(for: "", after: entries[0].url) == nil)
+    }
+
+    @Test func typeSelectCyclesRepeatedCharactersAndWrapsAround() {
+        let base = URL(filePath: "/tmp/type-select-cycle", directoryHint: .isDirectory)
+        let names = ["Alpha.txt", "Apricot.txt", "Avocado.txt", "Beta.txt"]
+        let entries = names.map { name in
+            FileEntry(url: base.appending(path: name), name: name, isFolder: false, isRegularFile: true, kind: "Plain Text", size: 1, modified: nil)
+        }
+        let listing = FileListing(rows: entries)
+
+        #expect(listing.typeSelectTarget(for: "a", after: nil) == 0)
+        #expect(listing.typeSelectTarget(for: "a", after: entries[3].url) == 0)
+        #expect(listing.typeSelectTarget(for: "aa", after: entries[0].url) == 1)
+        #expect(listing.typeSelectTarget(for: "aA", after: entries[0].url) == 1)
+        #expect(listing.typeSelectTarget(for: "aaa", after: entries[1].url) == 2)
+        #expect(listing.typeSelectTarget(for: "aaaa", after: entries[2].url) == 0)
+        #expect(listing.typeSelectTarget(for: "bb", after: entries[3].url) == 3)
+        #expect(listing.typeSelectTarget(for: "zz", after: entries[0].url) == nil)
+    }
+
+    @Test func typeSelectBufferStartsFreshAfterTimeoutAndResets() {
+        var buffer = TypeSelectBuffer()
+        let start = ContinuousClock.now
+
+        #expect(!buffer.isActive(at: start))
+        #expect(buffer.append("f", at: start) == "f")
+        #expect(buffer.isActive(at: start))
+
+        let withinTimeout = start + .milliseconds(400)
+        #expect(buffer.append("i", at: withinTimeout) == "fi")
+        #expect(buffer.isActive(at: withinTimeout))
+
+        let afterTimeout = withinTimeout + TypeSelectBuffer.timeout
+        #expect(!buffer.isActive(at: afterTimeout))
+        #expect(buffer.append("b", at: afterTimeout) == "b")
+        #expect(buffer.isActive(at: afterTimeout))
+
+        buffer.reset()
+        #expect(buffer.text.isEmpty)
+        #expect(!buffer.isActive(at: afterTimeout))
+    }
+
+    @Test func sessionTypeSelectPreservesSelectionOnMissHandlesSpaceAndResetsAcrossTransitions() async throws {
+        try await withFixture { root in
+            let folder = root.appending(path: "C")
+            let files = ["Alpha.txt", "Apricot.txt", "Café.txt", "File alpha.txt", "File beta.txt"]
+            for name in files {
+                try Data().write(to: folder.appending(path: name))
+            }
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let session = tabs.active
+            await session.visit(folder).value
+
+            let alpha = try #require(session.rows.first { $0.name == "Alpha.txt" }?.url)
+            let apricot = try #require(session.rows.first { $0.name == "Apricot.txt" }?.url)
+            let cafe = try #require(session.rows.first { $0.name == "Café.txt" }?.url)
+            let fileAlpha = try #require(session.rows.first { $0.name == "File alpha.txt" }?.url)
+            let fileBeta = try #require(session.rows.first { $0.name == "File beta.txt" }?.url)
+            let t0 = ContinuousClock.now
+
+            #expect(session.typeSelect(" ", at: t0) == nil)
+            #expect(!session.isTypeSelectActive(at: t0))
+            #expect(session.selection == [alpha])
+
+            #expect(session.typeSelect("f", at: t0) == fileAlpha)
+            #expect(session.selection == [fileAlpha])
+            #expect(session.typeSelect("i", at: t0 + .milliseconds(100)) == fileAlpha)
+            #expect(session.typeSelect("l", at: t0 + .milliseconds(200)) == fileAlpha)
+            #expect(session.typeSelect("e", at: t0 + .milliseconds(300)) == fileAlpha)
+            #expect(session.typeSelect(" ", at: t0 + .milliseconds(400)) == fileAlpha)
+            #expect(session.typeSelect("b", at: t0 + .milliseconds(500)) == fileBeta)
+            #expect(session.selection == [fileBeta])
+
+            #expect(session.typeSelect("z", at: t0 + .milliseconds(600)) == nil)
+            #expect(session.selection == [fileBeta])
+            #expect(session.clearTypeSelect(at: t0 + .milliseconds(650)))
+            #expect(!session.clearTypeSelect(at: t0 + .milliseconds(650)))
+
+            let t1 = t0 + .seconds(2)
+            #expect(session.typeSelect("c", at: t1) == cafe)
+            #expect(session.typeSelect("a", at: t1 + .milliseconds(100)) == cafe)
+            #expect(session.typeSelect("f", at: t1 + .milliseconds(200)) == cafe)
+            #expect(session.typeSelect("e", at: t1 + .milliseconds(300)) == cafe)
+            #expect(session.selection == [cafe])
+
+            let t2 = t1 + .seconds(2)
+            #expect(session.typeSelect(" ", at: t2) == nil)
+            #expect(session.typeSelect("a", at: t2) == alpha)
+            #expect(session.typeSelect("a", at: t2 + .milliseconds(100)) == apricot)
+            #expect(session.typeSelect("a", at: t2 + .milliseconds(200)) == alpha)
+
+            session.selection = [alpha, apricot]
+            let t3 = t2 + .seconds(2)
+            #expect(session.typeSelect("a", preferredCurrent: apricot, at: t3) == apricot)
+            #expect(session.selection == [apricot])
+
+            session.selection = [cafe]
+            #expect(!session.isTypeSelectActive(at: t3 + .milliseconds(100)))
+
+            #expect(session.typeSelect("a", at: t3 + .milliseconds(200)) == alpha)
+            #expect(session.isTypeSelectActive(at: t3 + .milliseconds(200)))
+            session.browseLayout = .icons(.medium)
+            #expect(!session.isTypeSelectActive(at: t3 + .milliseconds(200)))
+
+            #expect(session.typeSelect("a", at: t3 + .milliseconds(300)) == alpha)
+            await tabs.open(at: folder).value
+            #expect(!session.isTypeSelectActive(at: t3 + .milliseconds(300)))
+            tabs.select(session)
+            #expect(!session.isTypeSelectActive(at: t3 + .milliseconds(300)))
+
+            session.beginSearch()
+            await session.updateSearch("file")?.value
+            let t4 = t3 + .seconds(2)
+            #expect(session.typeSelect("f", at: t4) == fileAlpha)
+            #expect(session.typeSelect("i", at: t4 + .milliseconds(50)) == fileAlpha)
+            #expect(session.typeSelect("l", at: t4 + .milliseconds(100)) == fileAlpha)
+            #expect(session.typeSelect("e", at: t4 + .milliseconds(150)) == fileAlpha)
+            #expect(session.typeSelect(" ", at: t4 + .milliseconds(200)) == fileAlpha)
+            #expect(session.typeSelect("b", at: t4 + .milliseconds(250)) == fileBeta)
+            #expect(session.selection == [fileBeta])
+            session.endSearch()
+            #expect(!session.isTypeSelectActive(at: t4 + .milliseconds(300)))
+        }
+    }
+
     @Test func lookupMatchesAnIndexRebuiltAfterSortingAndReplacingRows() async throws {
         try await withFixture { root in
             let session = BrowserSession()
@@ -1366,6 +1510,86 @@ struct BrowserInputTests {
         try sendMouseRelease(button: 3, to: otherWindow)
 
         #expect(actions == [.back, .forward])
+    }
+
+    @Test func typeSelectCharactersFiltersModifiersAndNonPrintableKeys() throws {
+        func keyEvent(_ characters: String, modifiers: NSEvent.ModifierFlags = [], keyCode: UInt16 = 0) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        #expect(try keyEvent("a").typeSelectCharacters() == "a")
+        #expect(try keyEvent("A", modifiers: .shift).typeSelectCharacters() == "A")
+        #expect(try keyEvent("é").typeSelectCharacters() == "é")
+        #expect(try keyEvent(" ").typeSelectCharacters(acceptingSpace: true) == " ")
+        #expect(try keyEvent(" ").typeSelectCharacters(acceptingSpace: false) == nil)
+        #expect(try keyEvent("a", modifiers: .command).typeSelectCharacters() == nil)
+        #expect(try keyEvent("a", modifiers: .control).typeSelectCharacters() == nil)
+        #expect(try keyEvent("a", modifiers: .option).typeSelectCharacters() == nil)
+        #expect(try keyEvent("\r").typeSelectCharacters() == nil)
+        #expect(try keyEvent("\u{1B}").typeSelectCharacters() == nil)
+        #expect(try keyEvent("\u{7F}").typeSelectCharacters() == nil)
+        #expect(try keyEvent("\t").typeSelectCharacters() == nil)
+        #expect(try keyEvent("").typeSelectCharacters() == nil)
+        let upArrow = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let f2 = String(UnicodeScalar(NSF2FunctionKey)!)
+        #expect(try keyEvent(upArrow, modifiers: .function).typeSelectCharacters() == nil)
+        #expect(try keyEvent(f2, modifiers: .function).typeSelectCharacters() == nil)
+    }
+
+    @Test func spaceJoinsActiveTypeSelectAndFallsBackToQuickLookWhenBufferIsEmpty() throws {
+        let frame = NSRect(x: 0, y: 0, width: 240, height: 180)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        var bufferActive = true
+        var spaceJoins = 0
+        var actions: [ExplorerAction] = []
+        window.contentView = NSHostingView(rootView: BrowserInputAliases(
+            handleSpace: {
+                guard bufferActive else { return false }
+                spaceJoins += 1
+                return true
+            },
+            handle: { action, _ in
+                actions.append(action)
+                return true
+            }
+        ))
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let space = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: " ",
+            charactersIgnoringModifiers: " ",
+            isARepeat: false,
+            keyCode: 49
+        ))
+
+        NSApp.sendEvent(space)
+        #expect(spaceJoins == 1)
+        #expect(actions.isEmpty)
+
+        bufferActive = false
+        NSApp.sendEvent(space)
+        #expect(spaceJoins == 1)
+        #expect(actions == [.quickLook])
     }
 
     private func sendMouseRelease(button: Int64, to window: NSWindow) throws {
