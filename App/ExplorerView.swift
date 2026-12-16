@@ -31,6 +31,17 @@ private struct WindowFrost: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
+private extension View {
+    @ViewBuilder
+    func clearWindowBackground() -> some View {
+        if #available(macOS 26, *) {
+            containerBackground(.clear, for: .window)
+        } else {
+            self
+        }
+    }
+}
+
 enum FolderSymbols {
     static let home = FileManager.default.homeDirectoryForCurrentUser.path
     static let icons = [
@@ -152,7 +163,7 @@ struct ExplorerView: View {
                 WindowFrost().allowsHitTesting(false)
             }
         }
-        .containerBackground(.clear, for: .window)
+        .clearWindowBackground()
         .onGeometryChange(for: Bool.self, of: { $0.size.width < 850 }) { usesCompactSidebar = $0 }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
@@ -465,7 +476,7 @@ struct ExplorerView: View {
                     setLayout(.icons(size ?? .medium))
                 }
             }
-            Picker("View", selection: Binding(get: { session.visibleLayout }, set: setLayout)) {
+            Picker("View", selection: Binding(get: { session.visibleLayout }, set: { setLayout($0) })) {
                 Text("Details")
                     .tag(BrowseLayout.details)
                     .accessibilityIdentifier("layout-details")
