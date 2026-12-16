@@ -102,6 +102,12 @@
 			path = "ExplorerApp.swift";
 			sourceTree = "<group>";
 		};
+		0000000000000000000000CC = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "SettingsView.swift";
+			sourceTree = "<group>";
+		};
 		000000000000000000000009 = {
 			isa = "PBXFileReference";
 			lastKnownFileType = "sourcecode.swift";
@@ -168,6 +174,12 @@
 			path = "DirectoryReader.swift";
 			sourceTree = "<group>";
 		};
+		0000000000000000000000CC = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "FolderWatcher.swift";
+			sourceTree = "<group>";
+		};
 		00000000000000000000000D = {
 			isa = "PBXFileReference";
 			lastKnownFileType = "sourcecode.swift";
@@ -190,6 +202,7 @@
 			isa = "PBXGroup";
 			children = (
 				"000000000000000000000008",
+				"0000000000000000000000CC",
 				"000000000000000000000009",
 				"0000000000000000000000C0",
 				"0000000000000000000000C2",
@@ -201,6 +214,7 @@
 				"0000000000000000000000CA",
 				"0000000000000000000000AA",
 				"00000000000000000000000C",
+				"0000000000000000000000CC",
 				"00000000000000000000000D",
 				"0000000000000000000000CC",
 				"0000000000000000000000F1",
@@ -221,6 +235,10 @@
 		00000000000000000000000F = {
 			isa = "PBXBuildFile";
 			fileRef = "000000000000000000000008";
+		};
+		0000000000000000000000CD = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000CC";
 		};
 		000000000000000000000010 = {
 			isa = "PBXBuildFile";
@@ -266,6 +284,10 @@
 			isa = "PBXBuildFile";
 			fileRef = "00000000000000000000000C";
 		};
+		0000000000000000000000CD = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000CC";
+		};
 		000000000000000000000014 = {
 			isa = "PBXBuildFile";
 			fileRef = "00000000000000000000000D";
@@ -283,6 +305,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				"00000000000000000000000F",
+				"0000000000000000000000CD",
 				"000000000000000000000010",
 				"0000000000000000000000C1",
 				"0000000000000000000000C3",
@@ -294,6 +317,7 @@
 				"0000000000000000000000CB",
 				"0000000000000000000000AB",
 				"000000000000000000000013",
+				"0000000000000000000000CD",
 				"000000000000000000000014",
 				"0000000000000000000000CD",
 				"0000000000000000000000F2",

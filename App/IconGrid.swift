@@ -94,8 +94,14 @@ struct IconGrid: View {
                     lead = url
                     scroll.scrollTo(url)
                 }
+                .onChange(of: session.selectedEntry?.url) { _, url in
+                    guard session.isTypeSelectActive(), let url else { return }
+                    anchor = url
+                    lead = url
+                    scroll.scrollTo(url)
+                }
                 .background {
-                    GridKeyboard(focus: focus, selectAll: {
+                    GridKeyboard(focus: focus, focusLost: session.resetTypeSelect, selectAll: {
                         session.selection = Set(session.rows.lazy.map(\.url))
                     }) { event in
                         let modifiers = event.modifierFlags.intersection([.shift, .command, .option, .control])
@@ -103,8 +109,11 @@ struct IconGrid: View {
                             focus.activate()
                             return true
                         }
-                        guard modifiers.isEmpty || modifiers == .shift else { return false }
-                        return moveSelection(key: event.keyCode, extending: modifiers == .shift, columns: columnCount, scroll: scroll)
+                        if modifiers.isEmpty || modifiers == .shift,
+                           moveSelection(key: event.keyCode, extending: modifiers == .shift, columns: columnCount, scroll: scroll) {
+                            return true
+                        }
+                        return typeSelect(event, scroll: scroll)
                     }
                     .frame(width: 0, height: 0)
                 }
@@ -210,6 +219,17 @@ struct IconGrid: View {
         scroll.scrollTo(url)
         return true
     }
+
+    private func typeSelect(_ event: NSEvent, scroll: ScrollViewProxy) -> Bool {
+        guard session.renameDraft == nil,
+              let characters = event.typeSelectCharacters(acceptingSpace: session.isTypeSelectActive()) else { return false }
+        if let url = session.typeSelect(characters, preferredCurrent: lead) {
+            anchor = url
+            lead = url
+            scroll.scrollTo(url)
+        }
+        return true
+    }
 }
 
 private struct IconTileHover: ViewModifier {
@@ -237,6 +257,7 @@ private struct IconTileHover: ViewModifier {
 
 private struct GridKeyboard: NSViewRepresentable {
     let focus: IconGrid.Focus
+    let focusLost: () -> Void
     let selectAll: () -> Void
     let handleKey: (NSEvent) -> Bool
 
@@ -246,6 +267,7 @@ private struct GridKeyboard: NSViewRepresentable {
         view.focusRequest = focus.request
         view.mayTakeFocus = focus.mayTakeFocus
         view.focusChanged = focus.changed
+        view.focusLost = focusLost
         view.selectAllItems = selectAll
         view.handleKey = handleKey
         view.applyFocusRequest()
@@ -255,6 +277,7 @@ private struct GridKeyboard: NSViewRepresentable {
         var focusRequest: UUID?
         var mayTakeFocus: (() -> Bool)?
         var focusChanged: ((Bool) -> Void)?
+        var focusLost: (() -> Void)?
         var selectAllItems: (() -> Void)?
         var handleKey: ((NSEvent) -> Bool)?
         private var appliedFocusRequest: UUID?
@@ -272,6 +295,7 @@ private struct GridKeyboard: NSViewRepresentable {
         }
 
         override func resignFirstResponder() -> Bool {
+            focusLost?()
             publishFocus()
             return super.resignFirstResponder()
         }

@@ -98,6 +98,7 @@ struct ExplorerView: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
     @State private var sidebarIsVisible = true
     @State private var sidebarWidth: CGFloat = 196
     @GestureState private var sidebarDrag: CGFloat = 0
@@ -173,7 +174,16 @@ struct ExplorerView: View {
         .clipped()
         .ignoresSafeArea(.container, edges: .top)
         .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
-        .background(BrowserInputAliases(quickLook: quickLook, windowChanged: { windowReference.window = $0 }) { action, eventType in
+        .background(BrowserInputAliases(
+            quickLook: quickLook,
+            windowChanged: { windowReference.window = $0 },
+            handleSpace: {
+                guard commandWindow != nil, browserIsFocused, !isEditingText,
+                      session.renameDraft == nil, session.isTypeSelectActive() else { return false }
+                _ = session.typeSelect(" ")
+                return true
+            }
+        ) { action, eventType in
             if ExplorerAction.tabActions.contains(action) || action == .editPath {
                 performMenuAction(action)
                 return true
@@ -186,6 +196,8 @@ struct ExplorerView: View {
             if action == .clearSearch {
                 guard !isEditingText || focus == searchFocus,
                       session.renameDraft == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+                let clearedTypeSelect = session.clearTypeSelect()
+                if !available(.clearSearch) { return clearedTypeSelect }
             } else if eventType == .keyDown {
                 guard !isEditingText, action != .back || browserIsFocused else { return false }
                 if ExplorerAction.detailsSizeActions.contains(action) {
@@ -204,8 +216,15 @@ struct ExplorerView: View {
             follow(session.visit(initialDirectory))
         }
         .onChange(of: focus) { _, focus in
+            if focus != detailsFocus { session.resetTypeSelect() }
             if focus == searchFocus { session.cancelRename() }
             if focus == detailsFocus || focus == searchFocus { pathDraft = nil }
+        }
+        .onChange(of: gridIsFocused) { _, focused in
+            if !focused { session.resetTypeSelect() }
+        }
+        .onChange(of: controlActiveState) { _, state in
+            if state != .key { session.resetTypeSelect() }
         }
         .onChange(of: session.renameDraft?.source) { previous, current in
             if session === self.session, previous != nil, current == nil, !isEditingText { focusBrowser() }
@@ -865,6 +884,7 @@ struct ExplorerView: View {
             if let entry = targets.single { activate(entry) }
         case .quickLook:
             guard let url = targets.single?.url, window.isKeyWindow else { return }
+            session.resetTypeSelect()
             if inContext { focusBrowser() }
             showQuickLook(url, in: window)
         case .rename:

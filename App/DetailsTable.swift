@@ -61,6 +61,11 @@ struct DetailsTable: View {
     var body: some View {
         ScrollViewReader { scroll in
             table
+                .background {
+                    DetailsKeyboard(session: session, isVisible: isVisible) { url in
+                        scroll.scrollTo(url)
+                    }
+                }
                 .id(session.search != nil)
                 .transition(.identity)
                 .onChange(of: session.renameDraft?.source) { _, source in
@@ -68,6 +73,9 @@ struct DetailsTable: View {
                 }
                 .onChange(of: previewedSelection) { _, url in
                     if isVisible, let url, session.selection.contains(url) { scroll.scrollTo(url) }
+                }
+                .onChange(of: session.selectedEntry?.url) { _, url in
+                    if isVisible, session.isTypeSelectActive(), let url { scroll.scrollTo(url) }
                 }
         }
         .onGeometryChange(for: Bool.self, of: { $0.size.width < Self.compactColumnThreshold }) { usesCompactColumns = $0 }
@@ -317,6 +325,92 @@ struct RenameField: NSViewRepresentable {
             default:
                 return false
             }
+        }
+    }
+}
+
+private struct DetailsKeyboard: NSViewRepresentable {
+    let session: BrowserSession
+    let isVisible: Bool
+    let reveal: (URL) -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.session = session
+        view.isVisible = isVisible
+        view.reveal = reveal
+        view.disableTableTypeSelect()
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.stopMonitoring()
+    }
+
+    final class MonitorView: NSView {
+        weak var session: BrowserSession?
+        var isVisible = false
+        var reveal: ((URL) -> Void)?
+        private weak var table: NSTableView?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            disableTableTypeSelect()
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.handleKey(event) == true ? nil : event
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            disableTableTypeSelect()
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        func disableTableTypeSelect() {
+            if let table = detailsTable, table.allowsTypeSelect {
+                table.allowsTypeSelect = false
+            }
+        }
+
+        private func handleKey(_ event: NSEvent) -> Bool {
+            guard isVisible, !isHiddenOrHasHiddenAncestor,
+                  let window, event.window === window, window.isKeyWindow,
+                  window.attachedSheet == nil,
+                  !(window.firstResponder is NSTextView),
+                  let table = detailsTable, window.firstResponder === table,
+                  let session, session.renameDraft == nil,
+                  let characters = event.typeSelectCharacters(acceptingSpace: session.isTypeSelectActive()) else { return false }
+            if let url = session.typeSelect(characters) { reveal?(url) }
+            return true
+        }
+
+        private var detailsTable: NSTableView? {
+            if let table, table.window === window {
+                if table.allowsTypeSelect { table.allowsTypeSelect = false }
+                return table
+            }
+            guard !bounds.isEmpty else { return nil }
+            func locate(in view: NSView) -> NSTableView? {
+                if let table = view as? NSTableView,
+                   let clip = table.enclosingScrollView?.contentView {
+                    let rect = convert(clip.bounds, from: clip)
+                    if bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) { return table }
+                }
+                return view.subviews.lazy.compactMap(locate).first
+            }
+            table = window?.contentView.flatMap(locate)
+            if let table, table.allowsTypeSelect { table.allowsTypeSelect = false }
+            return table
         }
     }
 }
