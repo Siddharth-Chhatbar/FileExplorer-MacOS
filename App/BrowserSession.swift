@@ -157,10 +157,13 @@ final class BrowserSession: Identifiable {
         case history(Int)
     }
 
-    private struct NavigationLoad {
+    private struct DirectoryLoad {
         let directory: URL
         let task: Task<Void, Never>
         var needsReload = false
+        var pendingRename: RenameDraft?
+        var reportsErrors = false
+        var allowsDuringRename = true
     }
 
     private struct SearchRequest {
@@ -199,8 +202,10 @@ final class BrowserSession: Identifiable {
     private let recentHistory: RecentHistory?
     private var history: [URL] = []
     private var cursor = 0
-    @ObservationIgnored private var load: NavigationLoad?
-    @ObservationIgnored private var refresh: Task<Void, Never>?
+    @ObservationIgnored private var load: DirectoryLoad?
+    @ObservationIgnored private var refresh: DirectoryLoad?
+    @ObservationIgnored private var folderWatcher: FolderWatcher?
+    @ObservationIgnored private var hasPendingFolderChange = false
     @ObservationIgnored private var searchRequest: SearchRequest?
     @ObservationIgnored private var activeTransfer: ActiveTransfer?
     @ObservationIgnored private var transferReveal = DelayedReveal()
@@ -298,7 +303,7 @@ final class BrowserSession: Identifiable {
 
     func beginSearch() {
         guard directory != nil, search == nil else { return }
-        cancelRename()
+        clearRenameDraft()
         itemScope = UUID()
         search = Search()
     }
@@ -306,13 +311,13 @@ final class BrowserSession: Identifiable {
     @discardableResult
     func updateSearch(_ query: String) -> Task<Void, Never>? {
         guard let search, search.query != query else { return nil }
-        cancelRename()
+        clearRenameDraft()
         return startSearch(query, restoring: [])
     }
 
     func submitSearch(repeating query: String? = nil) {
         if let query, search != nil {
-            cancelRename()
+            clearRenameDraft()
             _ = startSearch(query, restoring: [])
         }
         guard let search else { return }
@@ -325,14 +330,19 @@ final class BrowserSession: Identifiable {
     @discardableResult
     func endSearch(promoteFolderSort: Bool = true) -> Task<Void, Never>? {
         guard search != nil else { return nil }
-        cancelRename()
+        clearRenameDraft()
         itemScope = UUID()
         searchRequest?.task.cancel()
         searchRequest = nil
         sorts.removeValue(forKey: .search)?.cancel()
         search = nil
-        if promoteFolderSort, let folderSort = sorts[.folder] {
-            Task.detached(priority: .userInitiated) { await folderSort.value }
+        if promoteFolderSort {
+            if let refreshTask = flushPendingFolderChange() {
+                return refreshTask
+            }
+            if let folderSort = sorts[.folder] {
+                Task.detached(priority: .userInitiated) { await folderSort.value }
+            }
         }
         return sorts[.folder]
     }
@@ -445,13 +455,16 @@ final class BrowserSession: Identifiable {
     func close() {
         isClosed = true
         Self.openSessions.remove(self)
+        folderWatcher?.cancel()
+        folderWatcher = nil
+        hasPendingFolderChange = false
         for task in sorts.values { task.cancel() }
         sorts.removeAll()
         cancelNavigation()
         endSearch(promoteFolderSort: false)
-        refresh?.cancel()
+        refresh?.task.cancel()
         refresh = nil
-        cancelRename()
+        clearRenameDraft()
         clearTransferPresentation()
         clearTrashPresentation()
         pendingCopyReplacements.removeAll()
@@ -463,6 +476,12 @@ final class BrowserSession: Identifiable {
     }
 
     func cancelRename() {
+        guard renameDraft != nil else { return }
+        clearRenameDraft()
+        flushPendingFolderChange()
+    }
+
+    private func clearRenameDraft() {
         renameDraft = nil
     }
 
@@ -751,7 +770,7 @@ final class BrowserSession: Identifiable {
         guard !isClosed else { return Task {} }
         cancelNavigation()
         endSearch(promoteFolderSort: false)
-        cancelRename()
+        clearRenameDraft()
         let url: URL
         switch destination {
         case let .visit(directory): url = directory
@@ -775,20 +794,24 @@ final class BrowserSession: Identifiable {
                     guard !Task.isCancelled else { return }
                     load = nil
                     self.error = NavigationError(readError: error, directory: url)
+                    flushPendingFolderChange()
                 }
                 return
             }
         }
-        load = NavigationLoad(directory: url, task: request)
+        load = DirectoryLoad(directory: url, task: request)
         return request
     }
 
     private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry]) {
+        let directoryChanged = snapshot?.directory != url
         itemScope = UUID()
         load = nil
-        refresh?.cancel()
+        refresh?.task.cancel()
+        refresh = nil
+        hasPendingFolderChange = false
         endSearch(promoteFolderSort: false)
-        cancelRename()
+        clearRenameDraft()
         switch destination {
         case .visit where directory != url:
             if !history.isEmpty { history.removeSubrange((cursor + 1)...) }
@@ -802,6 +825,34 @@ final class BrowserSession: Identifiable {
 
         sorts.removeValue(forKey: .folder)?.cancel()
         snapshot = Snapshot(directory: url, listing: FileListing(rows: rows))
+        if directoryChanged || folderWatcher == nil {
+            watchFolder(url)
+        }
+    }
+
+    private func watchFolder(_ directory: URL) {
+        folderWatcher?.cancel()
+        folderWatcher = FolderWatcher(directory: directory) { [weak self] in
+            self?.handleExternalChange(in: directory)
+        }
+    }
+
+    private func handleExternalChange(in watchedDirectory: URL) {
+        guard !isClosed, directory == watchedDirectory else { return }
+        if renameDraft != nil || search != nil {
+            hasPendingFolderChange = true
+            return
+        }
+        _ = refreshListing(in: watchedDirectory, pendingRename: nil, reportsErrors: false, allowsDuringRename: false)
+    }
+
+    @discardableResult
+    private func flushPendingFolderChange() -> Task<Void, Never>? {
+        guard hasPendingFolderChange, !isClosed, search == nil, renameDraft == nil, load == nil, let directory else {
+            return nil
+        }
+        hasPendingFolderChange = false
+        return refreshListing(in: directory, pendingRename: nil, reportsErrors: false, allowsDuringRename: false)
     }
 
     private func refresh(afterChanging affectedPaths: Set<String>, searchRoots: Set<URL>) -> [Task<Void, Never>] {
@@ -819,7 +870,7 @@ final class BrowserSession: Identifiable {
             var restore = search.listing.selection.union(searchRequest?.selectionToRestore ?? [])
             if let draft = renameDraft, case let .renamed(renamedURL) = draft.state {
                 if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
-                cancelRename()
+                clearRenameDraft()
             }
             if let request = startSearch(search.query, restoring: restore) {
                 requests.append(request)
@@ -828,32 +879,72 @@ final class BrowserSession: Identifiable {
         return requests
     }
 
-    private func refreshListing(in destination: URL, pendingRename: RenameDraft?) -> Task<Void, Never> {
-        refresh?.cancel()
+    private func refreshListing(
+        in destination: URL,
+        pendingRename: RenameDraft?,
+        reportsErrors: Bool = true,
+        allowsDuringRename: Bool = true
+    ) -> Task<Void, Never> {
+        if var active = refresh, active.directory == destination {
+            active.needsReload = true
+            if let pendingRename { active.pendingRename = pendingRename }
+            if reportsErrors { active.reportsErrors = true }
+            if allowsDuringRename { active.allowsDuringRename = true }
+            refresh = active
+            return active.task
+        }
+        refresh?.task.cancel()
         let request = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let rows = try await readSortedRows(in: destination)
-                guard directory == destination else { return }
-                sorts.removeValue(forKey: .folder)?.cancel()
-                var restore = snapshot?.listing.selection ?? []
-                if let draft = pendingRename, case let .renamed(renamedURL) = draft.state {
-                    if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
-                    if renameDraft === draft { cancelRename() }
+            while !Task.isCancelled {
+                guard let self, !isClosed, directory == destination else { return }
+                let activeRename = refresh?.pendingRename
+                let shouldReportErrors = refresh?.reportsErrors ?? false
+                let shouldApplyDuringRename = refresh?.allowsDuringRename ?? true
+                refresh?.needsReload = false
+                refresh?.pendingRename = nil
+                refresh?.reportsErrors = false
+                refresh?.allowsDuringRename = false
+                hasPendingFolderChange = false
+                do {
+                    let rows = try await readSortedRows(in: destination)
+                    guard !Task.isCancelled, !isClosed, directory == destination else { return }
+                    if !shouldApplyDuringRename, renameDraft != nil {
+                        if refresh?.needsReload == true { continue }
+                        hasPendingFolderChange = true
+                        if refresh?.directory == destination { refresh = nil }
+                        return
+                    }
+                    sorts.removeValue(forKey: .folder)?.cancel()
+                    var restore = snapshot?.listing.selection ?? []
+                    if let draft = activeRename, case let .renamed(renamedURL) = draft.state {
+                        if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
+                        if renameDraft === draft { clearRenameDraft() }
+                    }
+                    snapshot?.listing.replaceRows(rows, restoring: restore)
+                } catch {
+                    guard !Task.isCancelled, !isClosed, directory == destination else { return }
+                    let reason = error.localizedDescription
+                    if let draft = activeRename, renameDraft === draft, case let .renamed(renamedURL) = draft.state {
+                        operationFailures.append(OperationFailure(source: draft.source, kind: .renameRefresh(destination: renamedURL, reason: reason)))
+                        clearRenameDraft()
+                    } else if shouldReportErrors {
+                        operationFailures.append(OperationFailure(source: destination, kind: .refresh(reason: reason)))
+                    }
                 }
-                snapshot?.listing.replaceRows(rows, restoring: restore)
-            } catch {
-                guard !Task.isCancelled, directory == destination else { return }
-                let reason = error.localizedDescription
-                if let draft = pendingRename, renameDraft === draft, case let .renamed(renamedURL) = draft.state {
-                    operationFailures.append(OperationFailure(source: draft.source, kind: .renameRefresh(destination: renamedURL, reason: reason)))
-                    cancelRename()
-                } else {
-                    operationFailures.append(OperationFailure(source: destination, kind: .refresh(reason: reason)))
+                if refresh?.needsReload == true || (hasPendingFolderChange && renameDraft == nil && search == nil) {
+                    continue
                 }
+                if refresh?.directory == destination { refresh = nil }
+                return
             }
         }
-        refresh = request
+        refresh = DirectoryLoad(
+            directory: destination,
+            task: request,
+            pendingRename: pendingRename,
+            reportsErrors: reportsErrors,
+            allowsDuringRename: allowsDuringRename
+        )
         return request
     }
 
