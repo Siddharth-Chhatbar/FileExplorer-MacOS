@@ -30,11 +30,11 @@ enum BrowserArrow {
 enum ExplorerAction: CaseIterable {
     case back, forward, parent, editPath, find, clearSearch, open, quickLook, rename, trash, copyFiles, cutFiles, pasteFiles, newTab, closeTab
     case increaseDetailsSize, decreaseDetailsSize
-    case addToFavorites, toggleSidebar
+    case addToFavorites, toggleSidebar, toggleDetailsPane
     case copyPath, copyCurrentFolderPath
-    case refresh, newFolder, openInTerminal, openInCodeEditor
+    case refresh, newFolder, openInTerminal, openInCodeEditor, properties
 
-    static let navigationActions: [Self] = [.back, .forward, .parent, .refresh, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites]
+    static let navigationActions: [Self] = [.back, .forward, .parent, .refresh, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites, .properties]
     static let clipboardActions: [Self] = [.copyFiles, .copyPath, .cutFiles, .pasteFiles]
     static let tabActions: Set<Self> = [.newTab, .closeTab]
     static let detailsSizeActions: [Self] = [.increaseDetailsSize, .decreaseDetailsSize]
@@ -76,7 +76,9 @@ enum ExplorerAction: CaseIterable {
         case .increaseDetailsSize: ("Increase Details Size", "plus.magnifyingglass", KeyboardShortcut("+", modifiers: .command))
         case .decreaseDetailsSize: ("Decrease Details Size", "minus.magnifyingglass", KeyboardShortcut("-", modifiers: .command))
         case .toggleSidebar: ("Toggle Sidebar", "sidebar.left", KeyboardShortcut("b", modifiers: .command))
+        case .toggleDetailsPane: ("Toggle Details Pane", "sidebar.right", KeyboardShortcut("i", modifiers: [.command, .option]))
         case .addToFavorites: ("Add to Favorites", "star", nil)
+        case .properties: ("Properties", "info.circle", KeyboardShortcut("i", modifiers: .command))
         }
     }
 
@@ -195,6 +197,10 @@ struct FileContextActions {
                 entries.append(.submenu("Open With", choices))
             }
             entries.append(.button(.share))
+        }
+        if available(.properties, context.forAction(.properties)) {
+            entries.append(.separator)
+            entries.append(.button(.explorer(.properties)))
         }
         self.entries = entries
         self.perform = perform
@@ -318,7 +324,7 @@ struct ExplorerCommands: Commands {
             actionItems(ExplorerAction.clipboardActions)
         }
         CommandGroup(after: .toolbar) {
-            actionItems([.toggleSidebar])
+            actionItems([.toggleSidebar, .toggleDetailsPane])
             Divider()
             actionItems(ExplorerAction.detailsSizeActions)
         }

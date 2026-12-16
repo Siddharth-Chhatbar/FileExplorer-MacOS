@@ -256,7 +256,7 @@ final class BrowserSession: Identifiable {
         case .back: canGoBack
         case .forward: canGoForward
         case .parent: parent != nil
-        case .editPath, .newTab, .closeTab, .toggleSidebar: true
+        case .editPath, .newTab, .closeTab, .toggleSidebar, .toggleDetailsPane: true
         case .find, .pasteFiles, .copyCurrentFolderPath, .refresh: directory != nil
         case .clearSearch: search != nil
         case .open, .rename: renameDraft == nil && targets.single != nil
@@ -264,7 +264,7 @@ final class BrowserSession: Identifiable {
         case .trash: canMoveToTrash && targets.count > 0
         case .copyFiles, .cutFiles: targets.count > 0
         case .copyPath: targets.count > 0 || directory != nil
-        case .newFolder: directory != nil && renameDraft == nil
+        case .newFolder, .properties: directory != nil && renameDraft == nil
         case .openInTerminal, .openInCodeEditor: directory != nil && targets.count <= 1
         case .addToFavorites: targets.single?.isFolder == true
         case .increaseDetailsSize, .decreaseDetailsSize: visibleLayout == .details && renameDraft == nil

@@ -72,6 +72,7 @@ struct ExplorerView: View {
         static let browseLayout = "browseLayout"
         static let detailsSize = "detailsSize"
         static let iconGridSize = "iconGridSize"
+        static let showsDetailsPane = "showsDetailsPane"
     }
 
     private final class WindowReference {
@@ -90,6 +91,14 @@ struct ExplorerView: View {
         let command: CommandSnapshot
     }
 
+    private struct PresentedProperties: Identifiable {
+        let id = UUID()
+        let subject: DetailsPaneSubject
+        let request: DetailsPaneRequest
+        let initialProperties: ItemProperties?
+        let command: CommandSnapshot
+    }
+
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let closeWindow: () -> Void
@@ -100,6 +109,8 @@ struct ExplorerView: View {
     @State private var sidebarIsVisible = true
     @State private var sidebarWidth: CGFloat = 196
     @GestureState private var sidebarDrag: CGFloat = 0
+    @State private var showsDetailsPane: Bool
+    @State private var detailPaneContainerWidth: CGFloat = 0
     @State private var tabs: BrowserTabs
     @State private var pathDraft: String?
     @State private var pathFocusRequest = UUID()
@@ -114,6 +125,8 @@ struct ExplorerView: View {
     @State private var pathCopyConfirmation: PathCopyConfirmation?
     @State private var transferCardFrame = CGRect.null
     @State private var pendingPrompt: PendingPrompt?
+    @State private var presentedProperties: PresentedProperties?
+    @State private var lastPropertiesCommand: CommandSnapshot?
     @FocusState private var focus: Control?
 
     private let clipboard = FileClipboard.shared
@@ -143,6 +156,7 @@ struct ExplorerView: View {
         _tabs = State(initialValue: tabs)
         let savedSize = (preferences.object(forKey: DefaultsKey.detailsSize) as? Int).flatMap(DetailsSize.init(rawValue:))
         _detailsSize = State(initialValue: savedSize ?? .standard)
+        _showsDetailsPane = State(initialValue: preferences.bool(forKey: DefaultsKey.showsDetailsPane))
     }
 
     var body: some View {
@@ -213,12 +227,18 @@ struct ExplorerView: View {
         }
         .onChange(of: session.id) { quickLook.dismiss() }
         .onChange(of: session.itemScope) { quickLook.dismiss() }
-        .onChange(of: tabs.commandScope) { pendingPrompt = nil }
+        .onChange(of: tabs.commandScope) {
+            pendingPrompt = nil
+            lastPropertiesCommand = nil
+            presentedProperties = nil
+        }
         .onChange(of: session.visibleLayout) {
             if pendingPrompt?.command.layout != nil { pendingPrompt = nil }
         }
         .onDisappear {
             pendingPrompt = nil
+            lastPropertiesCommand = nil
+            presentedProperties = nil
             quickLook.dismiss()
             tabs.closeAll()
         }
@@ -326,6 +346,11 @@ struct ExplorerView: View {
         min(max(width, 136), usesCompactSidebar ? 176 : 232)
     }
 
+    private var detailsPaneWidth: CGFloat {
+        guard detailPaneContainerWidth > 0 else { return 256 }
+        return min(288, max(210, (detailPaneContainerWidth * 0.32).rounded()))
+    }
+
     private var browserDetail: some View {
         let session = self.session
         let emptyState = EmptyFolderView(session: session) { perform(.newFolder) }
@@ -340,21 +365,51 @@ struct ExplorerView: View {
                 searchFeedback(search)
                 Divider()
             }
-            folderContents(for: session)
-                .environment(\.filePaneExclusion, transferCardFrame)
-                .overlay { emptyState?.disabled(!available(.newFolder)) }
-                .overlay(alignment: .bottomTrailing) {
-                    OperationOverlay(session: session, pathCopyConfirmation: $pathCopyConfirmation) {
-                        restoreFocus(afterPromptFor: session)
+            HStack(spacing: 0) {
+                folderContents(for: session)
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .environment(\.filePaneExclusion, transferCardFrame)
+                    .overlay { emptyState?.disabled(!available(.newFolder)) }
+                    .overlay(alignment: .bottomTrailing) {
+                        OperationOverlay(session: session, pathCopyConfirmation: $pathCopyConfirmation) {
+                            restoreFocus(afterPromptFor: session)
+                        }
                     }
+                    .coordinateSpace(name: "filePane")
+                    .onPreferenceChange(TransferCardFrame.self) { transferCardFrame = $0 }
+                if showsDetailsPane {
+                    Divider()
+                    DetailsPane(
+                        session: session,
+                        width: detailsPaneWidth,
+                        onShare: { url in
+                            guard let window = commandWindow, session === self.session else { return }
+                            share(url, in: window)
+                        },
+                        onProperties: { subject, properties in
+                            guard let window = commandWindow, session === self.session else { return }
+                            presentProperties(for: subject, initialProperties: properties, in: window)
+                        }
+                    )
+                    .frame(width: detailsPaneWidth)
+                    .transition(reduceMotion ? .identity : .move(edge: .trailing))
                 }
-                .coordinateSpace(name: "filePane")
-                .onPreferenceChange(TransferCardFrame.self) { transferCardFrame = $0 }
+            }
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { detailPaneContainerWidth = $0 }
             Divider()
             fileActionBar
         }
         .background {
             OperationSheet(session: session, windowPrompt: validWindowPrompt) { restoreFocus(afterPromptFor: session) }
+        }
+        .sheet(item: $presentedProperties, onDismiss: handlePropertiesDismiss) { presented in
+            PropertiesSheet(
+                subject: presented.subject,
+                request: presented.request,
+                initialProperties: presented.initialProperties
+            ) {
+                presentedProperties = nil
+            }
         }
     }
 
@@ -460,12 +515,34 @@ struct ExplorerView: View {
                 }
             }
             layoutMenu
+            Divider().frame(height: 14).padding(.horizontal, 3)
+            detailsPaneToggle
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.bar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-actions")
+    }
+
+    private var detailsPaneToggle: some View {
+        let label = showsDetailsPane ? "Hide Details Pane" : "Show Details Pane"
+        return Button { perform(.toggleDetailsPane) } label: {
+            Label("Details", systemImage: ExplorerAction.toggleDetailsPane.icon)
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 6)
+                .frame(height: 24)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(showsDetailsPane ? Color.accentColor : Color.primary)
+        .background(showsDetailsPane ? Color.accentColor.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 6))
+        .modifier(HoverHighlight())
+        .help("\(label) (⌥⌘I)")
+        .accessibilityLabel(label)
+        .accessibilityValue(showsDetailsPane ? "Shown" : "Hidden")
+        .accessibilityIdentifier("details-pane-toggle")
+        .disabled(!available(.toggleDetailsPane))
     }
 
     private var layoutMenu: some View {
@@ -649,7 +726,7 @@ struct ExplorerView: View {
         .disabled(!available(action))
     }
 
-    private static let textEditorMenuActions = ExplorerAction.tabActions.union([.editPath, .find, .toggleSidebar])
+    private static let textEditorMenuActions = ExplorerAction.tabActions.union([.editPath, .find, .toggleSidebar, .toggleDetailsPane])
 
     private var menuActions: Set<ExplorerAction> {
         if isEditingText || session.renameDraft != nil {
@@ -671,7 +748,7 @@ struct ExplorerView: View {
     }
 
     private var commandWindow: NSWindow? {
-        guard validWindowPrompt == nil, let window = windowReference.window,
+        guard validWindowPrompt == nil, presentedProperties == nil, let window = windowReference.window,
               window.attachedSheet == nil, window.sheetParent == nil else { return nil }
         return window
     }
@@ -729,12 +806,17 @@ struct ExplorerView: View {
                 }
                 pendingPrompt = PendingPrompt(prompt: prompt, command: command)
             case .share:
-                guard let file, entries.first?.isFolder == false, let view = command.window.contentView else { return }
-                let point = view.convert(menuLocation, from: nil)
-                let anchor = view.bounds.contains(point) ? NSRect(origin: point, size: .zero) : view.bounds
-                NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
+                guard let file, entries.first?.isFolder == false else { return }
+                share(file, in: command.window, at: menuLocation)
             }
         }
+    }
+
+    private func share(_ file: URL, in window: NSWindow, at windowPoint: NSPoint? = nil) {
+        guard let view = window.contentView else { return }
+        let point = view.convert(windowPoint ?? window.mouseLocationOutsideOfEventStream, from: nil)
+        let anchor = view.bounds.contains(point) ? NSRect(origin: point, size: .zero) : view.bounds
+        NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
     }
 
     private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: BrowserTabs.CommandScope) {
@@ -754,7 +836,7 @@ struct ExplorerView: View {
         guard session.canPerform(action, on: targets) else { return false }
         switch action {
         case .quickLook: return !isEditingText && (inContext || browserIsFocused)
-        case .newFolder: return !isEditingText
+        case .newFolder, .properties: return !isEditingText
         case .addToFavorites: return targets.single.map { sidebarFavorites.canAdd($0.url) } == true
         case .increaseDetailsSize, .decreaseDetailsSize:
             return !isEditingText && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
@@ -838,6 +920,15 @@ struct ExplorerView: View {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 sidebarIsVisible.toggle()
             }
+        case .toggleDetailsPane:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                showsDetailsPane.toggle()
+            }
+            preferences.set(showsDetailsPane, forKey: DefaultsKey.showsDetailsPane)
+        case .properties:
+            if let subject = DetailsPaneSubject(directory: session.directory, targets: targets) {
+                presentProperties(for: subject, initialProperties: nil, in: window)
+            }
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)
@@ -858,6 +949,45 @@ struct ExplorerView: View {
         guard isValid(command, in: windowReference.window) else { return false }
         restoreFocus(afterPromptFor: command.session)
         return true
+    }
+
+    private func presentProperties(for subject: DetailsPaneSubject, initialProperties: ItemProperties?, in window: NSWindow) {
+        let command = commandSnapshot(in: window)
+        let request = DetailsPaneRequest(
+            tabID: command.session.id,
+            itemScope: command.session.itemScope,
+            directory: command.session.directory,
+            subject: subject
+        )
+        lastPropertiesCommand = command
+        presentedProperties = PresentedProperties(
+            subject: subject,
+            request: request,
+            initialProperties: initialProperties,
+            command: command
+        )
+    }
+
+    private func handlePropertiesDismiss() {
+        guard let command = lastPropertiesCommand else { return }
+        lastPropertiesCommand = nil
+        restoreFocusAfterSheet(for: command)
+    }
+
+    private func restoreFocusAfterSheet(for command: CommandSnapshot) {
+        guard isValid(command, in: windowReference.window) else { return }
+        restoreFocus(afterPromptFor: command.session)
+        guard command.window.attachedSheet != nil else { return }
+        Task { @MainActor in
+            for _ in 0..<20 {
+                guard isValid(command, in: windowReference.window) else { return }
+                if command.window.attachedSheet == nil {
+                    restoreFocus(afterPromptFor: command.session)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
     }
 
     private func requestNewFolder(in window: NSWindow) {
