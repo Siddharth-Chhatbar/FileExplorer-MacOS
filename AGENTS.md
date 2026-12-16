@@ -23,6 +23,7 @@ When available, the local `PLAN.md` defines milestone scope, architecture, keybo
 - Route browser alerts through `OperationSheet` in `App/OperationPresentation.swift`. Keep the command's window, tab and item scope in `ExplorerView` until the prompt completes.
 - Keep grid clicks, context menus and drags on the shared surface in `App/FilePaneDrag.swift`. Keep keyboard focus and accessible tile actions in `App/IconGrid.swift`.
 - Compose the window in `ExplorerView`. Keep title bar, sidebar, address bar, and operation presentation interactions with their controls. Keep shared focus and command routing in the window.
+- Keep the tabbed Settings window sections and controls in `App/SettingsView.swift`, backed by `FILE_EXPLORER_PREFERENCES_SUITE` when set.
 - Keep the transfer card's bounds out of file selection gestures in `FilePaneDrag`. Verify that Cancel stops a pending folder copy without changing the selection or publishing a partial folder.
 - Reuse existing code and keep changes scoped to the behavior requested. Name tests for observable behavior, including focus, selection, and filesystem effects.
 
