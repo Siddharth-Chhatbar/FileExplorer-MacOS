@@ -104,13 +104,14 @@ struct BrowserSessionTests {
 
             let tools = ["Open in Terminal", "Open in Code Editor", "|"]
             let transfers = ["Cut Files", "Copy Files", "Copy Path", "Move to Trash"]
+            let properties = ["|", "Properties"]
             let fileCommands = ["Open", "Quick Look", "Rename", "|"] + tools + transfers
-            #expect(try titles(menu([])) == ["New Folder", "|"] + tools + ["Copy Current Folder Path"])
-            #expect(try titles(menu([folder])) == ["Open", "Rename", "Add to Favorites", "|"] + tools + transfers)
-            #expect(try titles(menu([file, folder])) == tools + transfers)
-            #expect(try titles(menu([file])) == fileCommands + ["|", "Share"])
+            #expect(try titles(menu([])) == ["New Folder", "|"] + tools + ["Copy Current Folder Path"] + properties)
+            #expect(try titles(menu([folder])) == ["Open", "Rename", "Add to Favorites", "|"] + tools + transfers + properties)
+            #expect(try titles(menu([file, folder])) == tools + transfers + properties)
+            #expect(try titles(menu([file])) == fileCommands + ["|", "Share"] + properties)
             let compatible = try menu([file], applications: [app])
-            #expect(titles(compatible) == fileCommands + ["|", "Open With", "Share"])
+            #expect(titles(compatible) == fileCommands + ["|", "Open With", "Share"] + properties)
             let submenu = try #require(compatible.item(withTitle: "Open With")?.submenu)
             #expect(titles(submenu) == ["Reader", "|", "Select Default App…"])
             #expect(submenu.items.first?.image != nil)

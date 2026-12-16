@@ -1,7 +1,7 @@
 import Foundation
 import UniformTypeIdentifiers
 
-struct FileEntry: Identifiable, Sendable {
+struct FileEntry: Identifiable, Hashable, Sendable {
     let url: URL
     let name: String
     let isFolder: Bool
