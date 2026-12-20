@@ -86,6 +86,7 @@ final class DetailsPaneUITests: XCTestCase {
 
             nameCell("photo.png", in: app).click()
             waitForText("photo.png", in: pane.descendants(matching: .any)["details-pane-title"].firstMatch)
+            pane.scroll(byDeltaX: 0, deltaY: -240)
             pane.buttons["details-pane-properties"].click()
 
             let sheet = app.descendants(matching: .any)["properties-sheet"].firstMatch

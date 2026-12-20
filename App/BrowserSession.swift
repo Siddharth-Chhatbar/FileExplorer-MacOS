@@ -10,9 +10,16 @@ final class BrowserSession: Identifiable {
     typealias RunTransfer = @Sendable (TransferJob) -> AsyncStream<TransferEvent>
     typealias RunTrash = @Sendable ([URL]) async -> [TrashResult]
 
+    struct FolderMetadata: Equatable, Sendable {
+        let modified: Date?
+        let created: Date?
+        let permissions: Int?
+    }
+
     struct Snapshot {
         let directory: URL
         var listing: FileListing
+        var folderMetadata: FolderMetadata?
     }
 
     struct Search {
@@ -160,10 +167,13 @@ final class BrowserSession: Identifiable {
     private struct DirectoryLoad {
         let directory: URL
         let task: Task<Void, Never>
+        var watcher: FolderWatcher?
         var needsReload = false
+        var hasExternalChange = false
         var pendingRename: RenameDraft?
         var reportsErrors = false
         var allowsDuringRename = true
+        var isManualRefresh = false
     }
 
     private struct SearchRequest {
@@ -227,6 +237,8 @@ final class BrowserSession: Identifiable {
     private(set) var isTrashing = false
     private(set) var showsTrashProgress = false
     private(set) var itemScope = UUID()
+    private(set) var metadataGeneration = 0
+    private(set) var folderMetadataGeneration = 0
     private var runningTransfers = 0
     private var pendingCopyReplacements: [PendingCopyReplacement] = []
 
@@ -313,6 +325,7 @@ final class BrowserSession: Identifiable {
         case .copyFiles, .cutFiles: targets.count > 0
         case .copyPath: targets.count > 0 || directory != nil
         case .newFolder, .properties: directory != nil && renameDraft == nil
+        case .share: directory != nil && renameDraft == nil && targets.single?.isFolder == false
         case .openInTerminal, .openInCodeEditor: directory != nil && targets.count <= 1
         case .addToFavorites: targets.single?.isFolder == true
         case .increaseDetailsSize, .decreaseDetailsSize: visibleLayout == .details && renameDraft == nil
@@ -382,11 +395,11 @@ final class BrowserSession: Identifiable {
         sorts.removeValue(forKey: .search)?.cancel()
         search = nil
         if promoteFolderSort {
-            if let refreshTask = flushPendingFolderChange() {
-                return refreshTask
-            }
             if let folderSort = sorts[.folder] {
                 Task.detached(priority: .userInitiated) { await folderSort.value }
+            }
+            if let refreshTask = flushPendingFolderChange() {
+                return refreshTask
             }
         }
         return sorts[.folder]
@@ -473,7 +486,19 @@ final class BrowserSession: Identifiable {
 
     func refreshCurrentFolder() {
         guard let directory else { return }
-        _ = refresh(afterChanging: [directory.path], searchRoots: [directory])
+        _ = refresh(afterChanging: [directory.path], searchRoots: [directory], isManualRefresh: true)
+    }
+
+    func metadataGeneration(for subject: DetailsPaneSubject) -> Int {
+        switch subject {
+        case .folder: folderMetadataGeneration
+        case .single, .multiple: metadataGeneration
+        }
+    }
+
+    func invalidateSelectionMetadata() {
+        guard !isClosed else { return }
+        metadataGeneration += 1
     }
 
     @discardableResult
@@ -492,7 +517,13 @@ final class BrowserSession: Identifiable {
     }
 
     func cancelNavigation() {
+        cancelPendingLoad()
+        flushPendingFolderChange()
+    }
+
+    private func cancelPendingLoad() {
         itemScope = UUID()
+        load?.watcher?.cancel()
         load?.task.cancel()
         load = nil
         error = nil
@@ -507,7 +538,7 @@ final class BrowserSession: Identifiable {
         hasPendingFolderChange = false
         for task in sorts.values { task.cancel() }
         sorts.removeAll()
-        cancelNavigation()
+        cancelPendingLoad()
         endSearch(promoteFolderSort: false)
         refresh?.task.cancel()
         refresh = nil
@@ -818,7 +849,7 @@ final class BrowserSession: Identifiable {
     private func navigate(to destination: Destination, historyGeneration: Int? = nil) -> Task<Void, Never> {
         guard !isClosed else { return Task {} }
         resetTypeSelect()
-        cancelNavigation()
+        cancelPendingLoad()
         endSearch(promoteFolderSort: false)
         clearRenameDraft()
         let url: URL
@@ -828,19 +859,38 @@ final class BrowserSession: Identifiable {
         }
 
         let request = Task { [weak self] in
+            let watcher = await FolderWatcher.start(directory: url) { [weak self] in
+                self?.handleExternalChange(in: url)
+            }
+            guard let self, !Task.isCancelled, !isClosed else {
+                watcher.cancel()
+                return
+            }
+            load?.watcher = watcher
             while !Task.isCancelled {
-                guard let self else { return }
+                load?.needsReload = false
+                load?.hasExternalChange = false
                 do {
+                    async let folderMetadata = Self.readFolderMetadata(at: url)
                     let sorted = try await readSortedRows(in: url)
+                    let metadata = await folderMetadata
+                    guard !Task.isCancelled, !isClosed else {
+                        watcher.cancel()
+                        return
+                    }
                     if load?.needsReload == true {
-                        load?.needsReload = false
                         continue
                     }
-                    completeNavigation(to: destination, url: url, rows: sorted)
+                    let needsFollowupRefresh = load?.hasExternalChange == true
+                    completeNavigation(to: destination, url: url, rows: sorted, folderMetadata: metadata, watcher: watcher)
                     if let historyGeneration {
                         recentHistory?.recordLocation(url, after: historyGeneration)
                     }
+                    if needsFollowupRefresh {
+                        _ = refreshListing(in: url, pendingRename: nil, reportsErrors: false, allowsDuringRename: false)
+                    }
                 } catch {
+                    watcher.cancel()
                     guard !Task.isCancelled else { return }
                     load = nil
                     self.error = NavigationError(readError: error, directory: url)
@@ -848,13 +898,19 @@ final class BrowserSession: Identifiable {
                 }
                 return
             }
+            watcher.cancel()
         }
         load = DirectoryLoad(directory: url, task: request)
         return request
     }
 
-    private func completeNavigation(to destination: Destination, url: URL, rows: [FileEntry]) {
-        let directoryChanged = snapshot?.directory != url
+    private func completeNavigation(
+        to destination: Destination,
+        url: URL,
+        rows: [FileEntry],
+        folderMetadata: FolderMetadata?,
+        watcher: FolderWatcher
+    ) {
         resetTypeSelect()
         itemScope = UUID()
         load = nil
@@ -875,21 +931,18 @@ final class BrowserSession: Identifiable {
         }
 
         sorts.removeValue(forKey: .folder)?.cancel()
-        snapshot = Snapshot(directory: url, listing: FileListing(rows: rows))
-        if directoryChanged || folderWatcher == nil {
-            watchFolder(url)
-        }
-    }
-
-    private func watchFolder(_ directory: URL) {
+        snapshot = Snapshot(directory: url, listing: FileListing(rows: rows), folderMetadata: folderMetadata)
         folderWatcher?.cancel()
-        folderWatcher = FolderWatcher(directory: directory) { [weak self] in
-            self?.handleExternalChange(in: directory)
-        }
+        folderWatcher = watcher
     }
 
     private func handleExternalChange(in watchedDirectory: URL) {
-        guard !isClosed, directory == watchedDirectory else { return }
+        guard !isClosed else { return }
+        if load?.directory == watchedDirectory {
+            load?.hasExternalChange = true
+            return
+        }
+        guard directory == watchedDirectory else { return }
         if renameDraft != nil || search != nil {
             hasPendingFolderChange = true
             return
@@ -906,7 +959,11 @@ final class BrowserSession: Identifiable {
         return refreshListing(in: directory, pendingRename: nil, reportsErrors: false, allowsDuringRename: false)
     }
 
-    private func refresh(afterChanging affectedPaths: Set<String>, searchRoots: Set<URL>) -> [Task<Void, Never>] {
+    private func refresh(
+        afterChanging affectedPaths: Set<String>,
+        searchRoots: Set<URL>,
+        isManualRefresh: Bool = false
+    ) -> [Task<Void, Never>] {
         guard !isClosed else { return [] }
         if let pendingDirectory = load?.directory, affectedPaths.contains(pendingDirectory.path) {
             load?.needsReload = true
@@ -915,7 +972,7 @@ final class BrowserSession: Identifiable {
 
         var requests: [Task<Void, Never>] = []
         if affectedPaths.contains(destination.path) {
-            requests.append(refreshListing(in: destination, pendingRename: renameDraft))
+            requests.append(refreshListing(in: destination, pendingRename: renameDraft, isManualRefresh: isManualRefresh))
         }
         if searchRoots.contains(destination), let search, !search.query.isEmpty {
             var restore = search.listing.selection.union(searchRequest?.selectionToRestore ?? [])
@@ -934,13 +991,15 @@ final class BrowserSession: Identifiable {
         in destination: URL,
         pendingRename: RenameDraft?,
         reportsErrors: Bool = true,
-        allowsDuringRename: Bool = true
+        allowsDuringRename: Bool = true,
+        isManualRefresh: Bool = false
     ) -> Task<Void, Never> {
         if var active = refresh, active.directory == destination {
             active.needsReload = true
             if let pendingRename { active.pendingRename = pendingRename }
             if reportsErrors { active.reportsErrors = true }
             if allowsDuringRename { active.allowsDuringRename = true }
+            if isManualRefresh { active.isManualRefresh = true }
             refresh = active
             return active.task
         }
@@ -951,13 +1010,17 @@ final class BrowserSession: Identifiable {
                 let activeRename = refresh?.pendingRename
                 let shouldReportErrors = refresh?.reportsErrors ?? false
                 let shouldApplyDuringRename = refresh?.allowsDuringRename ?? true
+                let shouldInvalidateAllMetadata = refresh?.isManualRefresh ?? false
                 refresh?.needsReload = false
                 refresh?.pendingRename = nil
                 refresh?.reportsErrors = false
                 refresh?.allowsDuringRename = false
+                refresh?.isManualRefresh = false
                 hasPendingFolderChange = false
                 do {
-                    let rows = try await readSortedRows(in: destination)
+                    async let freshFolderMetadata = Self.readFolderMetadata(at: destination)
+                    let entries = try await readDirectory(destination)
+                    let folderMetadata = await freshFolderMetadata
                     guard !Task.isCancelled, !isClosed, directory == destination else { return }
                     if !shouldApplyDuringRename, renameDraft != nil {
                         if refresh?.needsReload == true { continue }
@@ -965,13 +1028,55 @@ final class BrowserSession: Identifiable {
                         if refresh?.directory == destination { refresh = nil }
                         return
                     }
-                    sorts.removeValue(forKey: .folder)?.cancel()
-                    var restore = snapshot?.listing.selection ?? []
-                    if let draft = activeRename, case let .renamed(renamedURL) = draft.state {
-                        if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
-                        if renameDraft === draft { clearRenameDraft() }
+                    let existing = snapshot?.listing.rows
+                    let unchanged: Bool
+                    if activeRename == nil, let existing {
+                        unchanged = await Self.sameEntries(entries, existing)
+                    } else {
+                        unchanged = false
                     }
-                    snapshot?.listing.replaceRows(rows, restoring: restore)
+                    guard !Task.isCancelled, !isClosed, directory == destination else { return }
+                    let folderMetadataChanged = folderMetadata != snapshot?.folderMetadata
+                    if unchanged {
+                        snapshot?.folderMetadata = folderMetadata
+                        if shouldInvalidateAllMetadata {
+                            metadataGeneration += 1
+                            folderMetadataGeneration += 1
+                        } else if folderMetadataChanged {
+                            folderMetadataGeneration += 1
+                        }
+                        if refresh?.needsReload != true, let folderSort = sorts[.folder] {
+                            await folderSort.value
+                        }
+                    } else {
+                        let membershipChanged = if let existing {
+                            !(await Self.sameURLs(entries, existing))
+                        } else {
+                            true
+                        }
+                        let rows = try await sortedRows(entries)
+                        guard !Task.isCancelled, !isClosed, directory == destination else { return }
+                        if !shouldApplyDuringRename, renameDraft != nil {
+                            if refresh?.needsReload == true { continue }
+                            hasPendingFolderChange = true
+                            if refresh?.directory == destination { refresh = nil }
+                            return
+                        }
+                        sorts.removeValue(forKey: .folder)?.cancel()
+                        var restore = snapshot?.listing.selection ?? []
+                        if let draft = activeRename, case let .renamed(renamedURL) = draft.state {
+                            if restore.remove(draft.source) != nil { restore.insert(renamedURL) }
+                            if renameDraft === draft { clearRenameDraft() }
+                        }
+                        snapshot?.listing.replaceRows(rows, restoring: restore)
+                        snapshot?.folderMetadata = folderMetadata
+                        if shouldInvalidateAllMetadata {
+                            metadataGeneration += 1
+                            folderMetadataGeneration += 1
+                        } else if folderMetadataChanged || membershipChanged {
+                            folderMetadataGeneration += 1
+                        }
+                    }
                 } catch {
                     guard !Task.isCancelled, !isClosed, directory == destination else { return }
                     let reason = error.localizedDescription
@@ -994,7 +1099,8 @@ final class BrowserSession: Identifiable {
             task: request,
             pendingRename: pendingRename,
             reportsErrors: reportsErrors,
-            allowsDuringRename: allowsDuringRename
+            allowsDuringRename: allowsDuringRename,
+            isManualRefresh: isManualRefresh
         )
         return request
     }
@@ -1005,6 +1111,40 @@ final class BrowserSession: Identifiable {
         let rows = await sortRows(entries, EntrySort())
         try Task.checkCancellation()
         return rows
+    }
+
+    private static func readFolderMetadata(at directory: URL) async -> FolderMetadata? {
+        await Task.detached(priority: Task.currentPriority) {
+            var freshURL = directory
+            freshURL.removeAllCachedResourceValues()
+            let values = try? freshURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+            let attributes = try? FileManager.default.attributesOfItem(atPath: directory.path)
+            let modified = values?.contentModificationDate ?? (attributes?[.modificationDate] as? Date)
+            let created = values?.creationDate ?? (attributes?[.creationDate] as? Date)
+            let permissions = (attributes?[.posixPermissions] as? NSNumber)?.intValue
+            guard modified != nil || created != nil || permissions != nil else { return nil }
+            return FolderMetadata(modified: modified, created: created, permissions: permissions)
+        }.value
+    }
+
+    private static func sameEntries(_ lhs: [FileEntry], _ rhs: [FileEntry]) async -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs.count <= 64 {
+            return Set(lhs) == Set(rhs)
+        }
+        return await Task.detached(priority: Task.currentPriority) {
+            Set(lhs) == Set(rhs)
+        }.value
+    }
+
+    private static func sameURLs(_ lhs: [FileEntry], _ rhs: [FileEntry]) async -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs.count <= 64 {
+            return Set(lhs.lazy.map(\.url)) == Set(rhs.lazy.map(\.url))
+        }
+        return await Task.detached(priority: Task.currentPriority) {
+            Set(lhs.lazy.map(\.url)) == Set(rhs.lazy.map(\.url))
+        }.value
     }
 
     private func readSortedRows(in directory: URL) async throws -> [FileEntry] {

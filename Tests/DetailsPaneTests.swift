@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import os
+import SwiftUI
 import Testing
 @testable import FileExplorer
 
@@ -124,6 +126,651 @@ struct DetailsPaneTests {
         }
     }
 
+    @Test func itemPropertiesMultipleSelectionIncludesFolderFilesSkipsSymlinksAndAvoidsPartialTotals() async throws {
+        try await withTempFolder { root in
+            let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
+            let workspace = root.appending(path: "Workspace", directoryHint: .isDirectory)
+            let folder = workspace.appending(path: "Folder", directoryHint: .isDirectory)
+            let nested = folder.appending(path: "Nested", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+
+            let outsideFile = outside.appending(path: "huge.bin")
+            try Data(count: 4_096).write(to: outsideFile)
+            try Data(count: 120).write(to: workspace.appending(path: "top.txt"))
+            try Data(count: 300).write(to: folder.appending(path: "direct.txt"))
+            try Data(count: 80).write(to: nested.appending(path: "deep.txt"))
+            try Data(count: 50).write(to: folder.appending(path: ".hidden"))
+            try FileManager.default.createSymbolicLink(
+                at: folder.appending(path: "link-file"),
+                withDestinationURL: outsideFile
+            )
+            try FileManager.default.createSymbolicLink(
+                at: folder.appending(path: "link-parent"),
+                withDestinationURL: workspace
+            )
+            try FileManager.default.createSymbolicLink(
+                at: workspace.appending(path: "link-outside"),
+                withDestinationURL: outside
+            )
+
+            let workspaceRows = try await DirectoryReader.read(workspace)
+            let topEntry = try #require(workspaceRows.first { $0.name == "top.txt" })
+            let folderEntry = try #require(workspaceRows.first { $0.name == "Folder" })
+            let symlinkEntry = try #require(workspaceRows.first { $0.name == "link-outside" })
+
+            let mixed = await ItemProperties.load(for: .multiple([topEntry, folderEntry]))
+            #expect(mixed.selectionCount == 2)
+            #expect(mixed.size == 550)
+
+            let fileAndSymlink = await ItemProperties.load(for: .multiple([topEntry, symlinkEntry]))
+            #expect(fileAndSymlink.selectionCount == 2)
+            #expect(fileAndSymlink.size == 120)
+
+            let protectedFolder = workspace.appending(path: "Protected", directoryHint: .isDirectory)
+            let deniedSubfolder = protectedFolder.appending(path: "Denied", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: deniedSubfolder, withIntermediateDirectories: true)
+            try Data(count: 64).write(to: deniedSubfolder.appending(path: "secret.txt"))
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: deniedSubfolder.path)
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: deniedSubfolder.path)
+            }
+
+            let updatedRows = try await DirectoryReader.read(workspace)
+            let protectedEntry = try #require(updatedRows.first { $0.name == "Protected" })
+            let unreadable = await ItemProperties.load(for: .multiple([topEntry, protectedEntry]))
+            #expect(unreadable.selectionCount == 2)
+            #expect(unreadable.size == nil)
+
+            let cancelledTask = Task {
+                await ItemProperties.load(for: .multiple([topEntry, folderEntry]))
+            }
+            cancelledTask.cancel()
+            let cancelled = await cancelledTask.value
+            #expect(cancelled.size == nil)
+        }
+    }
+
+    @Test func propertiesSheetReloadsFolderTotalsAndRevalidatesRegularFileDefaultApp() async throws {
+        try await withTempFolder { root in
+            let folder = root.appending(path: "Folder", directoryHint: .isDirectory)
+            let nested = folder.appending(path: "Nested", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try Data(count: 120).write(to: root.appending(path: "top.txt"))
+            try Data(count: 80).write(to: nested.appending(path: "deep.txt"))
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let topEntry = try #require(session.rows.first { $0.name == "top.txt" })
+            let folderEntry = try #require(session.rows.first { $0.name == "Folder" })
+
+            session.selection = [topEntry.url, folderEntry.url]
+            let multipleSubject = try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            let multipleRequest = DetailsPaneRequest(session: session, subject: multipleSubject)
+            let paneLoader = ItemPropertiesLoader()
+            await paneLoader.update(for: multipleRequest)?.value
+            let cachedMultiple = try #require(paneLoader.properties)
+            #expect(cachedMultiple.size == 200)
+            #expect(multipleSubject.reusableSheetProperties(from: cachedMultiple) == nil)
+
+            try Data(count: 300).write(to: nested.appending(path: "added.txt"))
+            let multipleSheetLoader = ItemPropertiesLoader.forPropertiesSheet(
+                request: multipleRequest,
+                cachedProperties: cachedMultiple
+            )
+            #expect(multipleSheetLoader.properties == nil)
+            await multipleSheetLoader.update(for: multipleRequest)?.value
+            #expect(multipleSheetLoader.properties?.size == 500)
+
+            let singleFolderSubject = DetailsPaneSubject.single(folderEntry)
+            let singleFolderRequest = DetailsPaneRequest(session: session, subject: singleFolderSubject)
+            let cachedFolder = await ItemProperties.load(for: singleFolderSubject)
+            #expect(cachedFolder.folderItemCount == 1)
+            #expect(singleFolderSubject.reusableSheetProperties(from: cachedFolder) == nil)
+
+            try Data(count: 10).write(to: folder.appending(path: "direct.txt"))
+            let folderSheetLoader = ItemPropertiesLoader.forPropertiesSheet(
+                request: singleFolderRequest,
+                cachedProperties: cachedFolder
+            )
+            #expect(folderSheetLoader.properties == nil)
+            await folderSheetLoader.update(for: singleFolderRequest)?.value
+            #expect(folderSheetLoader.properties?.folderItemCount == 2)
+
+            let currentFolderSubject = DetailsPaneSubject.folder(root)
+            let cachedCurrentFolder = await ItemProperties.load(for: currentFolderSubject)
+            #expect(currentFolderSubject.reusableSheetProperties(from: cachedCurrentFolder) == nil)
+
+            let singleFileSubject = DetailsPaneSubject.single(topEntry)
+            let singleFileRequest = DetailsPaneRequest(session: session, subject: singleFileSubject)
+            let cachedFile = stubProperties(name: "top.txt", size: 120, defaultApplication: "InitialApp")
+            let refreshedFile = stubProperties(name: "top.txt", size: 120, defaultApplication: "UpdatedApp")
+            #expect(singleFileSubject.reusableSheetProperties(from: cachedFile) == cachedFile)
+            let loadCalls = OSAllocatedUnfairLock(initialState: 0)
+            let gate = PropertiesLoadGate()
+            let fileSheetLoader = ItemPropertiesLoader.forPropertiesSheet(
+                request: singleFileRequest,
+                cachedProperties: cachedFile
+            ) { _ in
+                loadCalls.withLock { $0 += 1 }
+                return await gate.hold(refreshedFile)
+            }
+            #expect(fileSheetLoader.properties == cachedFile)
+            let revalidation = fileSheetLoader.update(for: singleFileRequest)
+            await gate.waitUntilStarted()
+            #expect(fileSheetLoader.isLoading)
+            #expect(fileSheetLoader.properties == cachedFile)
+            await gate.release()
+            await revalidation?.value
+            #expect(loadCalls.withLock { $0 } == 1)
+            #expect(fileSheetLoader.properties?.defaultApplication == "UpdatedApp")
+            #expect(!fileSheetLoader.isLoading)
+
+            let generationBefore = session.metadataGeneration
+            let folderGenerationBefore = session.folderMetadataGeneration
+            let scopeBefore = session.itemScope
+            session.invalidateSelectionMetadata()
+            #expect(session.metadataGeneration == generationBefore + 1)
+            #expect(session.folderMetadataGeneration == folderGenerationBefore)
+            #expect(session.itemScope == scopeBefore)
+            #expect(DetailsPaneRequest(session: session, subject: singleFileSubject) != singleFileRequest)
+
+            let sheetLoadCalls = OSAllocatedUnfairLock(initialState: 0)
+            let prompt = BrowserSheetPrompt.properties(
+                id: UUID(),
+                request: singleFileRequest,
+                initialProperties: cachedFile,
+                loadProperties: { _ in
+                    sheetLoadCalls.withLock { $0 += 1 }
+                    return refreshedFile
+                }
+            ) {}
+            let hostView = OperationSheet(session: session, windowPrompt: prompt) {}
+                .frame(width: 720, height: 480)
+            let parentWindow = NSWindow(
+                contentRect: NSRect(x: 120, y: 120, width: 720, height: 480),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            parentWindow.isReleasedWhenClosed = false
+            parentWindow.contentViewController = NSHostingController(rootView: hostView)
+            parentWindow.orderFront(nil)
+            defer {
+                if let sheet = parentWindow.attachedSheet {
+                    parentWindow.endSheet(sheet)
+                }
+                parentWindow.orderOut(nil)
+                parentWindow.contentViewController = nil
+            }
+            try await waitUntil { parentWindow.attachedSheet != nil }
+            let sheetWindow = try #require(parentWindow.attachedSheet)
+            try await waitUntil {
+                guard let contentView = sheetWindow.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                guard let element = accessibilityElement(identifier: "properties-default-app", in: contentView) else {
+                    return false
+                }
+                return accessibilityText(of: element) == "UpdatedApp"
+            }
+            #expect(sheetLoadCalls.withLock { $0 } == 1)
+        }
+    }
+
+    @Test func unrelatedRefreshDoesNotRestartSelectedTotalsOrClearMetadataWhileRelevantChangesReload() async throws {
+        try await withTempFolder { root in
+            let subfolder = root.appending(path: "Subfolder", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: false)
+            let alphaURL = root.appending(path: "alpha.txt")
+            let deepURL = subfolder.appending(path: "deep.txt")
+            let unrelatedURL = root.appending(path: "unrelated.txt")
+            try Data(count: 100).write(to: alphaURL)
+            try Data(count: 200).write(to: deepURL)
+            try Data(count: 50).write(to: unrelatedURL)
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let alphaEntry = try #require(session.rows.first { $0.name == "alpha.txt" })
+            let subfolderEntry = try #require(session.rows.first { $0.name == "Subfolder" })
+            session.selection = [alphaEntry.url, subfolderEntry.url]
+
+            let initialSubject = try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            let initialRequest = DetailsPaneRequest(session: session, subject: initialSubject)
+
+            let loadCount = OSAllocatedUnfairLock(initialState: 0)
+            let firstGate = PropertiesLoadGate()
+            let secondGate = PropertiesLoadGate()
+            let thirdGate = PropertiesLoadGate()
+            let loader = ItemPropertiesLoader { subject in
+                let call = loadCount.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                let result = await ItemProperties.load(for: subject)
+                switch call {
+                case 1: return await firstGate.hold(result)
+                case 2: return await secondGate.hold(result)
+                case 3: return await thirdGate.hold(result)
+                default: return result
+                }
+            }
+
+            let firstTask = loader.update(for: initialRequest)
+            await firstGate.waitUntilStarted()
+            #expect(loadCount.withLock { $0 } == 1)
+
+            try Data("sibling".utf8).write(to: root.appending(path: "other.txt"))
+            try await waitUntil { session.rows.contains { $0.name == "other.txt" } }
+            let afterExternalUnrelated = DetailsPaneRequest(
+                session: session,
+                subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            )
+            #expect(afterExternalUnrelated == initialRequest)
+            loader.update(for: afterExternalUnrelated)
+            #expect(loadCount.withLock { $0 } == 1)
+
+            await session.createFolder(named: "UnrelatedFolder")?.value
+            let afterInternalUnrelated = DetailsPaneRequest(
+                session: session,
+                subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            )
+            #expect(afterInternalUnrelated == initialRequest)
+            loader.update(for: afterInternalUnrelated)
+            #expect(loadCount.withLock { $0 } == 1)
+
+            await firstGate.release()
+            await firstTask?.value
+            #expect(loader.properties?.size == 300)
+            #expect(!loader.isLoading)
+
+            try Data("more".utf8).write(to: root.appending(path: "other-two.txt"))
+            try await waitUntil { session.rows.contains { $0.name == "other-two.txt" } }
+            let afterLoadedUnrelated = DetailsPaneRequest(
+                session: session,
+                subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            )
+            #expect(afterLoadedUnrelated == initialRequest)
+            loader.update(for: afterLoadedUnrelated)
+            #expect(loadCount.withLock { $0 } == 1)
+            #expect(loader.properties?.size == 300)
+            #expect(!loader.isLoading)
+
+            try Data(count: 150).write(to: alphaURL)
+            try await waitUntil { session.rows.first { $0.name == "alpha.txt" }?.size == 150 }
+            let afterSelectedEdit = DetailsPaneRequest(
+                session: session,
+                subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            )
+            #expect(afterSelectedEdit != initialRequest)
+            let secondTask = loader.update(for: afterSelectedEdit)
+            await secondGate.waitUntilStarted()
+            #expect(loader.isLoading)
+            #expect(loader.properties?.size == 300)
+            await secondGate.release()
+            await secondTask?.value
+            #expect(loadCount.withLock { $0 } == 2)
+            #expect(loader.properties?.size == 350)
+            #expect(!loader.isLoading)
+
+            try Data(count: 250).write(to: deepURL)
+            let manualBefore = session.metadataGeneration
+            session.refreshCurrentFolder()
+            try await waitUntil { session.metadataGeneration > manualBefore }
+            let afterManualRefresh = DetailsPaneRequest(
+                session: session,
+                subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            )
+            #expect(afterManualRefresh != afterSelectedEdit)
+            let thirdTask = loader.update(for: afterManualRefresh)
+            await thirdGate.waitUntilStarted()
+            #expect(loader.isLoading)
+            #expect(loader.properties?.size == 350)
+            await thirdGate.release()
+            await thirdTask?.value
+            #expect(loadCount.withLock { $0 } == 3)
+            #expect(loader.properties?.size == 400)
+            #expect(!loader.isLoading)
+
+            let unrelatedEntry = try #require(session.rows.first { $0.name == "unrelated.txt" })
+            session.selection = [unrelatedEntry.url]
+            let differentSubjectRequest = DetailsPaneRequest(
+                session: session,
+                subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            )
+            let switchGate = PropertiesLoadGate()
+            let switchLoader = ItemPropertiesLoader(
+                initialRequest: afterManualRefresh,
+                initialProperties: loader.properties
+            ) { subject in
+                await switchGate.hold(await ItemProperties.load(for: subject))
+            }
+            let switchTask = switchLoader.update(for: differentSubjectRequest)
+            await switchGate.waitUntilStarted()
+            #expect(switchLoader.properties == nil)
+            await switchGate.release()
+            await switchTask?.value
+            #expect(switchLoader.properties?.name == "unrelated.txt")
+        }
+    }
+
+    @Test func externalCurrentFolderChangeRefreshesFolderModifiedDateWhileKeepingPreviousMetadataVisible() async throws {
+        try await withTempFolder { root in
+            let initialDate = Date(timeIntervalSince1970: 1_700_000_000)
+            let updatedDate = Date(timeIntervalSince1970: 1_700_007_200)
+            try FileManager.default.setAttributes([.modificationDate: initialDate], ofItemAtPath: root.path)
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            session.selection = []
+
+            let initialRequest = DetailsPaneRequest(session: session, subject: .folder(root))
+            let refreshGate = PropertiesLoadGate()
+            let callCount = OSAllocatedUnfairLock(initialState: 0)
+            let loader = ItemPropertiesLoader { subject in
+                let call = callCount.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                let loaded = await ItemProperties.load(for: subject)
+                if call == 2 { return await refreshGate.hold(loaded) }
+                return loaded
+            }
+
+            await loader.update(for: initialRequest)?.value
+            #expect(loader.properties?.modified == initialDate)
+
+            let folderGenerationBefore = session.folderMetadataGeneration
+            let selectionGenerationBefore = session.metadataGeneration
+            try Data("hello".utf8).write(to: root.appending(path: "external.txt"))
+            try FileManager.default.setAttributes([.modificationDate: updatedDate], ofItemAtPath: root.path)
+            try await waitUntil {
+                session.rows.map(\.name) == ["external.txt"] && session.folderMetadataGeneration > folderGenerationBefore
+            }
+            #expect(session.metadataGeneration == selectionGenerationBefore)
+
+            session.selection = []
+            let refreshedRequest = DetailsPaneRequest(session: session, subject: .folder(root))
+            #expect(refreshedRequest != initialRequest)
+            let reloadTask = loader.update(for: refreshedRequest)
+            await refreshGate.waitUntilStarted()
+            #expect(loader.isLoading)
+            #expect(loader.properties?.modified == initialDate)
+            await refreshGate.release()
+            await reloadTask?.value
+            #expect(loader.properties?.modified == updatedDate)
+            #expect(!loader.isLoading)
+        }
+    }
+
+    @Test func detailsPaneDisablesAndGuardsPropertiesAndShareDuringRenameAndTextEditing() async throws {
+        try await withTempFolder { root in
+            let folder = root.appending(path: "Subfolder", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let fileURL = root.appending(path: "note.txt")
+            try Data("hello".utf8).write(to: fileURL)
+
+            let session = BrowserSession()
+            defer { session.close() }
+            #expect(!ExplorerView.isActionAvailable(.properties, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: true))
+            #expect(!ExplorerView.isActionAvailable(.share, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: true))
+
+            await session.visit(root).value
+            let fileEntry = try #require(session.rows.first { $0.name == "note.txt" })
+            let folderEntry = try #require(session.rows.first { $0.name == "Subfolder" })
+
+            session.selection = [folderEntry.url]
+            #expect(ExplorerView.isActionAvailable(.properties, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: true))
+            #expect(!ExplorerView.isActionAvailable(.share, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: true))
+
+            session.selection = [fileEntry.url]
+            #expect(ExplorerView.isActionAvailable(.properties, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: true))
+            #expect(ExplorerView.isActionAvailable(.share, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: true))
+
+            #expect(!ExplorerView.isActionAvailable(.properties, session: session, targets: session.commandTargets, isEditingText: true, browserIsFocused: false))
+            #expect(!ExplorerView.isActionAvailable(.share, session: session, targets: session.commandTargets, isEditingText: true, browserIsFocused: false))
+
+            session.beginRename()
+            #expect(!ExplorerView.isActionAvailable(.properties, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: false))
+            #expect(!ExplorerView.isActionAvailable(.share, session: session, targets: session.commandTargets, isEditingText: false, browserIsFocused: false))
+            session.cancelRename()
+
+            var isEditingText = false
+            var sharedURLs: [URL] = []
+            var propertiesCalls: [(DetailsPaneSubject, ItemProperties?)] = []
+
+            let window = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 280, height: 500),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer {
+                window.orderOut(nil)
+                window.contentViewController = nil
+            }
+
+            @MainActor func makePane() -> DetailsPane {
+                DetailsPane(
+                    session: session,
+                    width: 260,
+                    canPerform: { action in
+                        ExplorerView.isActionAvailable(
+                            action,
+                            session: session,
+                            targets: session.commandTargets,
+                            isEditingText: isEditingText,
+                            browserIsFocused: !isEditingText
+                        )
+                    },
+                    onShare: { sharedURLs.append($0) },
+                    onProperties: { propertiesCalls.append(($0, $1)) }
+                )
+            }
+
+            let hosting = NSHostingController(rootView: makePane())
+            window.contentViewController = hosting
+            window.orderFront(nil)
+
+            try await waitUntil {
+                guard let contentView = window.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                return accessibilityElement(identifier: "details-pane-share", in: contentView) != nil
+                    && accessibilityElement(identifier: "details-pane-properties", in: contentView) != nil
+                    && accessibilityElement(identifier: "details-pane-created", in: contentView) != nil
+            }
+            let contentView = try #require(window.contentView)
+            let shareButton = try #require(accessibilityElement(identifier: "details-pane-share", in: contentView))
+            let propertiesButton = try #require(accessibilityElement(identifier: "details-pane-properties", in: contentView))
+            #expect(isAccessibilityEnabled(shareButton))
+            #expect(isAccessibilityEnabled(propertiesButton))
+
+            performAccessibilityPress(on: shareButton)
+            performAccessibilityPress(on: propertiesButton)
+            #expect(sharedURLs == [fileEntry.url])
+            #expect(propertiesCalls.count == 1)
+            #expect(propertiesCalls.first?.0 == .single(fileEntry))
+            #expect(propertiesCalls.first?.1?.name == "note.txt")
+
+            session.beginRename()
+            hosting.rootView = makePane()
+            try await waitUntil {
+                contentView.layoutSubtreeIfNeeded()
+                guard let share = accessibilityElement(identifier: "details-pane-share", in: contentView),
+                      let properties = accessibilityElement(identifier: "details-pane-properties", in: contentView) else {
+                    return false
+                }
+                return !isAccessibilityEnabled(share) && !isAccessibilityEnabled(properties)
+            }
+            performAccessibilityPress(on: try #require(accessibilityElement(identifier: "details-pane-share", in: contentView)))
+            performAccessibilityPress(on: try #require(accessibilityElement(identifier: "details-pane-properties", in: contentView)))
+            #expect(sharedURLs.count == 1)
+            #expect(propertiesCalls.count == 1)
+
+            session.cancelRename()
+            isEditingText = true
+            hosting.rootView = makePane()
+            try await waitUntil {
+                contentView.layoutSubtreeIfNeeded()
+                guard let share = accessibilityElement(identifier: "details-pane-share", in: contentView),
+                      let properties = accessibilityElement(identifier: "details-pane-properties", in: contentView) else {
+                    return false
+                }
+                return !isAccessibilityEnabled(share) && !isAccessibilityEnabled(properties)
+            }
+            performAccessibilityPress(on: try #require(accessibilityElement(identifier: "details-pane-share", in: contentView)))
+            performAccessibilityPress(on: try #require(accessibilityElement(identifier: "details-pane-properties", in: contentView)))
+            #expect(sharedURLs.count == 1)
+            #expect(propertiesCalls.count == 1)
+        }
+    }
+
+    @Test func hiddenOnlyFolderDisplaysNoVisibleItemsInDetailsPaneAndProperties() async throws {
+        try await withTempFolder { root in
+            let hiddenOnly = root.appending(path: "HiddenOnly", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: hiddenOnly, withIntermediateDirectories: false)
+            try Data("secret".utf8).write(to: hiddenOnly.appending(path: ".hidden"))
+
+            #expect(ItemProperties.itemCountLabel(0) == "No visible items")
+            #expect(ItemProperties.itemCountLabel(1) == "1 item")
+            #expect(ItemProperties.itemCountLabel(2) == "2 items")
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let hiddenFolderEntry = try #require(session.rows.first { $0.name == "HiddenOnly" })
+            let entryProperties = await ItemProperties.load(for: .single(hiddenFolderEntry))
+            #expect(entryProperties.folderItemCount == 0)
+
+            await session.visit(hiddenOnly).value
+            session.selection = []
+            let folderProperties = await ItemProperties.load(for: .folder(hiddenOnly))
+            #expect(folderProperties.folderItemCount == 0)
+
+            let paneWindow = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 280, height: 500),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            paneWindow.isReleasedWhenClosed = false
+            paneWindow.contentViewController = NSHostingController(rootView: DetailsPane(
+                session: session,
+                width: 260,
+                canPerform: { _ in true },
+                onShare: { _ in },
+                onProperties: { _, _ in }
+            ))
+            paneWindow.orderFront(nil)
+            defer {
+                paneWindow.orderOut(nil)
+                paneWindow.contentViewController = nil
+            }
+            try await waitUntil {
+                guard let contentView = paneWindow.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                guard let element = accessibilityElement(identifier: "details-pane-items", in: contentView) else {
+                    return false
+                }
+                return accessibilityText(of: element) == "No visible items"
+            }
+
+            let request = DetailsPaneRequest(session: session, subject: .folder(hiddenOnly))
+            let prompt = BrowserSheetPrompt.properties(id: UUID(), request: request, initialProperties: nil) {}
+            let sheetParent = NSWindow(
+                contentRect: NSRect(x: 140, y: 140, width: 720, height: 480),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            sheetParent.isReleasedWhenClosed = false
+            sheetParent.contentViewController = NSHostingController(
+                rootView: OperationSheet(session: session, windowPrompt: prompt) {}.frame(width: 720, height: 480)
+            )
+            sheetParent.orderFront(nil)
+            defer {
+                if let sheet = sheetParent.attachedSheet {
+                    sheetParent.endSheet(sheet)
+                }
+                sheetParent.orderOut(nil)
+                sheetParent.contentViewController = nil
+            }
+            try await waitUntil { sheetParent.attachedSheet != nil }
+            let sheetWindow = try #require(sheetParent.attachedSheet)
+            try await waitUntil {
+                guard let contentView = sheetWindow.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                guard let element = accessibilityElement(identifier: "properties-items", in: contentView) else {
+                    return false
+                }
+                return accessibilityText(of: element) == "No visible items"
+            }
+        }
+    }
+
+    @Test func currentFolderRefreshInvalidatesDetailsPaneMetadataWithoutChangingItemScope() async throws {
+        try await withTempFolder { root in
+            let initialDate = Date(timeIntervalSince1970: 1_700_000_000)
+            let updatedDate = Date(timeIntervalSince1970: 1_700_003_600)
+            try FileManager.default.setAttributes([.modificationDate: initialDate], ofItemAtPath: root.path)
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            session.selection = []
+
+            let scopeBefore = session.itemScope
+            let generationBefore = session.metadataGeneration
+            let subjectBefore = try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            #expect(subjectBefore == .folder(root))
+            let requestBefore = DetailsPaneRequest(session: session, subject: subjectBefore)
+
+            let loader = ItemPropertiesLoader()
+            await loader.update(for: requestBefore)?.value
+            #expect(loader.properties?.modified == initialDate)
+
+            try Data("hello".utf8).write(to: root.appending(path: "added.txt"))
+            try FileManager.default.setAttributes([.modificationDate: updatedDate], ofItemAtPath: root.path)
+            session.refreshCurrentFolder()
+
+            try await waitUntil {
+                session.rows.map(\.name) == ["added.txt"] && session.metadataGeneration > generationBefore
+            }
+            #expect(session.itemScope == scopeBefore)
+
+            session.selection = []
+            let subjectAfter = try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
+            let requestAfter = DetailsPaneRequest(session: session, subject: subjectAfter)
+            #expect(requestAfter != requestBefore)
+
+            await loader.update(for: requestAfter)?.value
+            #expect(loader.properties?.modified == updatedDate)
+
+            let readCount = OSAllocatedUnfairLock(initialState: 0)
+            let failingSession = BrowserSession { url in
+                let count = readCount.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count > 1 {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return try await DirectoryReader.read(url)
+            }
+            defer { failingSession.close() }
+            await failingSession.visit(root).value
+            let failingScope = failingSession.itemScope
+            let failingGeneration = failingSession.metadataGeneration
+            failingSession.refreshCurrentFolder()
+            try await waitUntil { !failingSession.operationFailures.isEmpty }
+            #expect(failingSession.itemScope == failingScope)
+            #expect(failingSession.metadataGeneration == failingGeneration)
+        }
+    }
+
     @Test func itemPropertiesLoaderDropsStaleResultsOnSelectionNavigationTabSwitchAndCancel() async {
         let firstGate = PropertiesLoadGate()
         let secondGate = PropertiesLoadGate()
@@ -190,7 +837,335 @@ struct DetailsPaneTests {
         #expect(!loader.isLoading)
     }
 
-    nonisolated private func stubProperties(name: String, size: Int64?) -> ItemProperties {
+    @Test func propertiesSheetBoundsLongPathsPreservesHeaderAndDoneAndResizesForAsyncMetadata() async throws {
+        try await withTempFolder { root in
+            let shortImageURL = root.appending(path: "short.png")
+            try writePNG(width: 120, height: 80, to: shortImageURL)
+            let shortRows = try await DirectoryReader.read(root)
+            let shortEntry = try #require(shortRows.first { $0.name == "short.png" })
+            let shortProperties = await ItemProperties.load(for: .single(shortEntry))
+
+            var mediumDirectory = root
+            for _ in 0..<6 {
+                mediumDirectory = mediumDirectory.appending(path: "Design assets and project references 2026", directoryHint: .isDirectory)
+            }
+            try FileManager.default.createDirectory(at: mediumDirectory, withIntermediateDirectories: true)
+            let mediumImageURL = mediumDirectory.appending(path: "Product photography final.png")
+            try writePNG(width: 200, height: 100, to: mediumImageURL)
+            let mediumRows = try await DirectoryReader.read(mediumDirectory)
+            let mediumEntry = try #require(mediumRows.first { $0.name == "Product photography final.png" })
+            let mediumProperties = await ItemProperties.load(for: .single(mediumEntry))
+
+            var deepDirectory = mediumDirectory
+            for _ in 0..<10 {
+                deepDirectory = deepDirectory.appending(path: "Design assets and project references 2026", directoryHint: .isDirectory)
+            }
+            try FileManager.default.createDirectory(at: deepDirectory, withIntermediateDirectories: true)
+            let longImageURL = deepDirectory.appending(path: "Product photography final.png")
+            try writePNG(width: 200, height: 100, to: longImageURL)
+            let deepRows = try await DirectoryReader.read(deepDirectory)
+            let longEntry = try #require(deepRows.first { $0.name == "Product photography final.png" })
+            let longProperties = await ItemProperties.load(for: .single(longEntry))
+
+            let session = BrowserSession()
+            defer { session.close() }
+
+            let shortRequest = DetailsPaneRequest(tabID: session.id, itemScope: session.itemScope, directory: root, subject: .single(shortEntry))
+            let shortMetrics = try await measurePresentedPropertiesSheet(
+                session: session,
+                request: shortRequest,
+                initialProperties: shortProperties,
+                parentWindowSize: NSSize(width: 960, height: 580)
+            )
+            #expect(shortMetrics.sheetContentRect.height < PropertiesSheet.defaultMaxHeight - 40)
+            #expect(shortMetrics.topMargin >= 16)
+            #expect(shortMetrics.bottomMargin >= 16)
+            #expect(shortMetrics.nameInsideSheet)
+            #expect(shortMetrics.doneInsideSheet)
+            #expect(!shortMetrics.scrollViewIsScrollable)
+
+            let mediumRequest = DetailsPaneRequest(tabID: session.id, itemScope: session.itemScope, directory: mediumDirectory, subject: .single(mediumEntry))
+            let mediumMetrics = try await measurePresentedPropertiesSheet(
+                session: session,
+                request: mediumRequest,
+                initialProperties: mediumProperties,
+                parentWindowSize: NSSize(width: 960, height: 580)
+            )
+            #expect(mediumMetrics.sheetContentRect.height <= PropertiesSheet.defaultMaxHeight + 1)
+            #expect(mediumMetrics.topMargin >= 16)
+            #expect(mediumMetrics.bottomMargin >= 16)
+            #expect(mediumMetrics.nameInsideSheet)
+            #expect(mediumMetrics.doneInsideSheet)
+            #expect(mediumMetrics.pathFrame.width >= 260)
+
+            let longRequest = DetailsPaneRequest(tabID: session.id, itemScope: session.itemScope, directory: deepDirectory, subject: .single(longEntry))
+            let longMetrics = try await measurePresentedPropertiesSheet(
+                session: session,
+                request: longRequest,
+                initialProperties: longProperties,
+                parentWindowSize: NSSize(width: 960, height: 580)
+            )
+            #expect(longMetrics.sheetContentRect.height <= PropertiesSheet.defaultMaxHeight + 1)
+            #expect(longMetrics.sheetContentRect.height > shortMetrics.sheetContentRect.height)
+            #expect(longMetrics.topMargin >= 16)
+            #expect(longMetrics.bottomMargin >= 16)
+            #expect(longMetrics.nameInsideSheet)
+            #expect(longMetrics.doneInsideSheet)
+            #expect(longMetrics.pathFrame.width >= 260)
+            #expect(longMetrics.scrollViewIsScrollable)
+            #expect(!longMetrics.nameInsideScrollView)
+            #expect(!longMetrics.doneInsideScrollView)
+
+            let gate = PropertiesLoadGate()
+            let asyncMetrics = try await measurePresentedPropertiesSheet(
+                session: session,
+                request: longRequest,
+                initialProperties: nil,
+                parentWindowSize: NSSize(width: 960, height: 580),
+                loadProperties: { _ in await gate.hold(longProperties) },
+                beforeLoaded: { loadingHeight in
+                    await gate.waitUntilStarted()
+                    #expect(loadingHeight < shortMetrics.sheetContentRect.height)
+                    await gate.release()
+                }
+            )
+            #expect(asyncMetrics.sheetContentRect.height <= PropertiesSheet.defaultMaxHeight + 1)
+            #expect(asyncMetrics.sheetContentRect.height >= PropertiesSheet.defaultMaxHeight - 2)
+            #expect(asyncMetrics.topMargin >= 16)
+            #expect(asyncMetrics.bottomMargin >= 16)
+            #expect(asyncMetrics.nameInsideSheet)
+            #expect(asyncMetrics.doneInsideSheet)
+            #expect(asyncMetrics.pathFrame.width >= 260)
+            #expect(asyncMetrics.scrollViewIsScrollable)
+
+            let compactParentMetrics = try await measurePresentedPropertiesSheet(
+                session: session,
+                request: longRequest,
+                initialProperties: longProperties,
+                parentWindowSize: NSSize(width: 720, height: 360)
+            )
+            #expect(compactParentMetrics.sheetContentRect.height <= 360)
+            #expect(compactParentMetrics.topMargin >= 16)
+            #expect(compactParentMetrics.bottomMargin >= 16)
+            #expect(compactParentMetrics.nameInsideSheet)
+            #expect(compactParentMetrics.doneInsideSheet)
+            #expect(compactParentMetrics.scrollViewIsScrollable)
+        }
+    }
+
+    private struct PresentedPropertiesSheetMetrics {
+        let sheetContentRect: CGRect
+        let nameFrame: CGRect
+        let pathFrame: CGRect
+        let doneFrame: CGRect
+        let scrollViewIsScrollable: Bool
+        let nameInsideScrollView: Bool
+        let doneInsideScrollView: Bool
+
+        var topMargin: CGFloat { sheetContentRect.maxY - nameFrame.maxY }
+        var bottomMargin: CGFloat { doneFrame.minY - sheetContentRect.minY }
+        var nameInsideSheet: Bool { sheetContentRect.insetBy(dx: -1, dy: -1).contains(nameFrame) }
+        var doneInsideSheet: Bool { sheetContentRect.insetBy(dx: -1, dy: -1).contains(doneFrame) }
+    }
+
+    private func measurePresentedPropertiesSheet(
+        session: BrowserSession,
+        request: DetailsPaneRequest,
+        initialProperties: ItemProperties?,
+        parentWindowSize: NSSize,
+        loadProperties: @escaping ItemPropertiesLoader.LoadProperties = ItemProperties.load,
+        beforeLoaded: (@MainActor (CGFloat) async throws -> Void)? = nil
+    ) async throws -> PresentedPropertiesSheetMetrics {
+        let prompt = BrowserSheetPrompt.properties(
+            id: UUID(),
+            request: request,
+            initialProperties: initialProperties,
+            loadProperties: loadProperties
+        ) {}
+        let hostView = OperationSheet(session: session, windowPrompt: prompt) {}
+            .frame(width: parentWindowSize.width, height: parentWindowSize.height)
+        let hostController = NSHostingController(rootView: hostView)
+        let parentWindow = NSWindow(
+            contentRect: NSRect(origin: NSPoint(x: 120, y: 120), size: parentWindowSize),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        parentWindow.isReleasedWhenClosed = false
+        parentWindow.contentViewController = hostController
+        parentWindow.setContentSize(parentWindowSize)
+        parentWindow.orderFront(nil)
+        defer {
+            if let sheet = parentWindow.attachedSheet {
+                parentWindow.endSheet(sheet)
+            }
+            parentWindow.orderOut(nil)
+            parentWindow.contentViewController = nil
+        }
+
+        try await waitUntil { parentWindow.attachedSheet != nil }
+        let sheetWindow = try #require(parentWindow.attachedSheet)
+
+        if let beforeLoaded {
+            try await waitUntil {
+                guard let contentView = sheetWindow.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                return accessibilityElement(identifier: "properties-name", in: contentView) != nil
+                    && accessibilityElement(identifier: "properties-done", in: contentView) != nil
+            }
+            let loadingHeight = sheetWindow.contentView?.bounds.height ?? 0
+            try await beforeLoaded(loadingHeight)
+        }
+
+        try await waitUntil {
+            guard let contentView = sheetWindow.contentView else { return false }
+            contentView.layoutSubtreeIfNeeded()
+            return accessibilityElement(identifier: "properties-path", in: contentView) != nil
+                && accessibilityElement(identifier: "properties-name", in: contentView) != nil
+                && accessibilityElement(identifier: "properties-done", in: contentView) != nil
+        }
+
+        try await Task.sleep(for: .milliseconds(100))
+        let contentView = try #require(sheetWindow.contentView)
+        contentView.layoutSubtreeIfNeeded()
+
+        let sheetContentRect = sheetWindow.convertToScreen(contentView.convert(contentView.bounds, to: nil))
+        let nameElement = try #require(accessibilityElement(identifier: "properties-name", in: contentView))
+        let pathElement = try #require(accessibilityElement(identifier: "properties-path", in: contentView))
+        let doneElement = try #require(accessibilityElement(identifier: "properties-done", in: contentView))
+        let nameFrame = accessibilityFrame(of: nameElement)
+        let pathFrame = accessibilityFrame(of: pathElement)
+        let doneFrame = accessibilityFrame(of: doneElement)
+
+        let scrollView = firstScrollView(in: contentView)
+        let scrollViewIsScrollable: Bool
+        let scrollScreenRect: CGRect?
+        if let scrollView {
+            let documentHeight = scrollView.documentView?.bounds.height ?? 0
+            scrollViewIsScrollable = documentHeight > scrollView.contentView.bounds.height + 1
+            scrollScreenRect = sheetWindow.convertToScreen(scrollView.convert(scrollView.bounds, to: nil))
+        } else {
+            scrollViewIsScrollable = false
+            scrollScreenRect = nil
+        }
+        let nameInsideScrollView = scrollScreenRect?.intersects(nameFrame) ?? false
+        let doneInsideScrollView = scrollScreenRect?.intersects(doneFrame) ?? false
+
+        return PresentedPropertiesSheetMetrics(
+            sheetContentRect: sheetContentRect,
+            nameFrame: nameFrame,
+            pathFrame: pathFrame,
+            doneFrame: doneFrame,
+            scrollViewIsScrollable: scrollViewIsScrollable,
+            nameInsideScrollView: nameInsideScrollView,
+            doneInsideScrollView: doneInsideScrollView
+        )
+    }
+
+    private func accessibilityElement(
+        identifier: String,
+        in root: NSObject
+    ) -> NSObject? {
+        var visited: Set<ObjectIdentifier> = []
+        return findAccessibilityElement(identifier: identifier, in: root, visited: &visited)
+    }
+
+    private func findAccessibilityElement(
+        identifier: String,
+        in root: NSObject,
+        visited: inout Set<ObjectIdentifier>
+    ) -> NSObject? {
+        let key = ObjectIdentifier(root)
+        guard visited.insert(key).inserted else { return nil }
+        if accessibilityIdentifier(of: root) == identifier {
+            return root
+        }
+        var children: [NSObject] = []
+        if root.responds(to: Selector(("accessibilityChildren"))),
+           let direct = root.value(forKey: "accessibilityChildren") as? [NSObject] {
+            children.append(contentsOf: direct)
+        }
+        if let view = root as? NSView {
+            children.append(contentsOf: view.subviews)
+        }
+        for child in children {
+            if let match = findAccessibilityElement(identifier: identifier, in: child, visited: &visited) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func accessibilityIdentifier(of object: NSObject) -> String? {
+        guard object.responds(to: Selector(("accessibilityIdentifier"))) else { return nil }
+        return object.value(forKey: "accessibilityIdentifier") as? String
+    }
+
+    private func accessibilityFrame(of object: NSObject) -> CGRect {
+        guard object.responds(to: Selector(("accessibilityFrame"))),
+              let value = object.value(forKey: "accessibilityFrame") as? NSValue else {
+            return .zero
+        }
+        return value.rectValue
+    }
+
+    private func accessibilityText(of object: NSObject) -> String? {
+        if object.responds(to: Selector(("accessibilityValue"))),
+           let value = object.value(forKey: "accessibilityValue") as? String,
+           !value.isEmpty {
+            return value
+        }
+        if object.responds(to: Selector(("accessibilityTitle"))),
+           let title = object.value(forKey: "accessibilityTitle") as? String,
+           !title.isEmpty {
+            return title
+        }
+        if object.responds(to: Selector(("accessibilityLabel"))),
+           let label = object.value(forKey: "accessibilityLabel") as? String,
+           !label.isEmpty {
+            return label
+        }
+        return nil
+    }
+
+    private func isAccessibilityEnabled(_ object: NSObject) -> Bool {
+        if let control = object as? NSControl {
+            return control.isEnabled
+        }
+        if object.responds(to: Selector(("isAccessibilityEnabled"))),
+           let enabled = object.value(forKey: "accessibilityEnabled") as? Bool {
+            return enabled
+        }
+        return false
+    }
+
+    private func performAccessibilityPress(on object: NSObject) {
+        if let button = object as? NSButton {
+            button.performClick(nil)
+            return
+        }
+        if object.responds(to: Selector(("accessibilityPerformPress"))) {
+            _ = object.perform(Selector(("accessibilityPerformPress")))
+        }
+    }
+
+    private func firstScrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView {
+            return scrollView
+        }
+        for subview in view.subviews {
+            if let match = firstScrollView(in: subview) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    nonisolated private func stubProperties(
+        name: String,
+        size: Int64?,
+        defaultApplication: String? = nil
+    ) -> ItemProperties {
         ItemProperties(
             name: name,
             kind: "Plain Text",
@@ -202,7 +1177,7 @@ struct DetailsPaneTests {
             created: nil,
             modified: nil,
             permissions: nil,
-            defaultApplication: nil,
+            defaultApplication: defaultApplication,
             imageDimensions: nil
         )
     }
@@ -223,6 +1198,20 @@ struct DetailsPaneTests {
         let representation = NSBitmapImageRep(cgImage: image)
         let data = try #require(representation.representation(using: .png, properties: [:]))
         try data.write(to: url)
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(5),
+        condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                Issue.record("Timed out waiting for condition")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func withTempFolder(_ body: (URL) async throws -> Void) async throws {

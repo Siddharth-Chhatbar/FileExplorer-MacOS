@@ -264,7 +264,7 @@ struct BrowserSheetPrompt {
 
     enum Content {
         case alert(Alert)
-        case sheet(makeView: (@escaping () -> Void) -> AnyView, dismiss: () -> Void)
+        case sheet(makeView: (_ maxHeight: CGFloat, _ close: @escaping () -> Void) -> AnyView, dismiss: () -> Void)
     }
 
     let id: UUID
@@ -295,10 +295,17 @@ struct BrowserSheetPrompt {
         id: UUID,
         request: DetailsPaneRequest,
         initialProperties: ItemProperties?,
+        loadProperties: @escaping ItemPropertiesLoader.LoadProperties = ItemProperties.load,
         dismiss: @escaping () -> Void
     ) -> Self {
-        Self(id: id, content: .sheet(makeView: { close in
-            AnyView(PropertiesSheet(request: request, initialProperties: initialProperties, dismiss: close))
+        Self(id: id, content: .sheet(makeView: { maxHeight, close in
+            AnyView(PropertiesSheet(
+                request: request,
+                initialProperties: initialProperties,
+                maxHeight: maxHeight,
+                loadProperties: loadProperties,
+                dismiss: close
+            ))
         }, dismiss: dismiss))
     }
 
@@ -400,11 +407,15 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
         }
 
         private func presentSheet(
-            makeView: (@escaping () -> Void) -> AnyView,
+            makeView: (_ maxHeight: CGFloat, _ close: @escaping () -> Void) -> AnyView,
             id: UUID,
             in window: NSWindow,
             dismiss: @escaping () -> Void
         ) {
+            let availableHeight = window.contentLayoutRect.height > 0
+                ? window.contentLayoutRect.height - 48
+                : PropertiesSheet.defaultMaxHeight
+            let maxHeight = PropertiesSheet.clampedMaxHeight(for: availableHeight)
             let sheetWindow = SheetWindow(
                 contentRect: .zero,
                 styleMask: [.titled],
@@ -417,9 +428,13 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
                 window.endSheet(sheetWindow)
             }
             sheetWindow.cancel = close
-            let hosting = NSHostingController(rootView: makeView(close))
+            let hosting = SheetHostingController(rootView: makeView(maxHeight, close))
             hosting.sizingOptions = .preferredContentSize
             sheetWindow.contentViewController = hosting
+            let initialSize = hosting.sizeThatFits(in: NSSize(width: CGFloat.greatestFiniteMagnitude, height: maxHeight))
+            if initialSize.width > 0, initialSize.height > 0 {
+                sheetWindow.setContentSize(initialSize)
+            }
             presentedSheet = sheetWindow
             window.beginSheet(sheetWindow) { [weak self] _ in
                 sheetWindow.cancel = nil
@@ -447,6 +462,38 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
             scroll.setAccessibilityLabel("File operation errors")
             return scroll
         }
+    }
+}
+
+private final class SheetHostingController<Content: View>: NSHostingController<Content> {
+    override var preferredContentSize: NSSize {
+        didSet {
+            syncWindowSize()
+        }
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        syncWindowSize()
+    }
+
+    private func syncWindowSize() {
+        let target = preferredContentSize
+        guard target.width > 0, target.height > 0, let window = view.window else { return }
+        let current = window.contentRect(forFrameRect: window.frame).size
+        guard abs(current.width - target.width) > 0.5 || abs(current.height - target.height) > 0.5 else { return }
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: target))
+        if let parent = window.sheetParent {
+            let parentContent = parent.contentLayoutRect.isEmpty
+                ? parent.frame
+                : parent.convertToScreen(parent.contentLayoutRect)
+            frame.origin.x = parentContent.midX - frame.width / 2
+            frame.origin.y = parentContent.midY - frame.height / 2
+        } else {
+            frame.origin.x = window.frame.midX - frame.width / 2
+            frame.origin.y = window.frame.midY - frame.height / 2
+        }
+        window.setFrame(frame, display: true)
     }
 }
 

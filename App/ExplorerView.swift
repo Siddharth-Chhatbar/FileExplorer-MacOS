@@ -383,20 +383,29 @@ struct ExplorerView: View {
                     .coordinateSpace(name: "filePane")
                     .onPreferenceChange(TransferCardFrame.self) { transferCardFrame = $0 }
                 if showsDetailsPane {
-                    Divider()
+                    let scope = tabs.commandScope
                     DetailsPane(
                         session: session,
                         width: detailsPaneWidth,
+                        canPerform: { available($0) },
                         onShare: { url in
-                            guard let window = commandWindow, session === self.session else { return }
-                            share(url, in: window)
+                            guard tabs.commandScope == scope,
+                                  session === self.session,
+                                  session.commandTargets.single?.url == url else { return }
+                            perform(.share)
                         },
                         onProperties: { subject, properties in
-                            guard let window = commandWindow, session === self.session else { return }
+                            guard tabs.commandScope == scope,
+                                  session === self.session,
+                                  available(.properties),
+                                  let window = commandWindow,
+                                  DetailsPaneSubject(directory: session.directory, targets: session.commandTargets) == subject else { return }
                             presentProperties(for: subject, initialProperties: properties, in: window)
                         }
                     )
                     .frame(width: detailsPaneWidth)
+                    .overlay(alignment: .leading) { Divider() }
+                    .geometryGroup()
                     .transition(reduceMotion ? .identity : .move(edge: .trailing))
                 }
             }
@@ -820,6 +829,9 @@ struct ExplorerView: View {
             guard let session, tabs.commandScope == scope, tabs.active === session else { return }
             do {
                 try await action.perform(on: file)
+                if case .setDefault = action {
+                    session.invalidateSelectionMetadata()
+                }
             } catch {
                 guard tabs.commandScope == scope else { return }
                 session.reportApplicationFailure(action, file: file, scope: scope.items, error: error)
@@ -827,17 +839,38 @@ struct ExplorerView: View {
         }
     }
 
-    private func available(_ action: ExplorerAction, targets: CommandTargets? = nil, inContext: Bool = false) -> Bool {
-        let targets = targets ?? session.commandTargets
+    static func isActionAvailable(
+        _ action: ExplorerAction,
+        session: BrowserSession,
+        targets: CommandTargets,
+        isEditingText: Bool,
+        browserIsFocused: Bool,
+        inContext: Bool = false,
+        detailsSize: DetailsSize = .standard,
+        canAddFavorite: (URL) -> Bool = { _ in false }
+    ) -> Bool {
         guard session.canPerform(action, on: targets) else { return false }
         switch action {
         case .quickLook: return !isEditingText && (inContext || browserIsFocused)
-        case .newFolder, .properties: return !isEditingText
-        case .addToFavorites: return targets.single.map { sidebarFavorites.canAdd($0.url) } == true
+        case .newFolder, .properties, .share: return !isEditingText
+        case .addToFavorites: return targets.single.map { canAddFavorite($0.url) } == true
         case .increaseDetailsSize, .decreaseDetailsSize:
             return !isEditingText && detailsSize.adjusted(by: action == .increaseDetailsSize ? 1 : -1) != nil
         default: return true
         }
+    }
+
+    private func available(_ action: ExplorerAction, targets: CommandTargets? = nil, inContext: Bool = false) -> Bool {
+        Self.isActionAvailable(
+            action,
+            session: session,
+            targets: targets ?? session.commandTargets,
+            isEditingText: isEditingText,
+            browserIsFocused: browserIsFocused,
+            inContext: inContext,
+            detailsSize: detailsSize,
+            canAddFavorite: { sidebarFavorites.canAdd($0) }
+        )
     }
 
     private func performMenuAction(_ action: ExplorerAction) {
@@ -926,6 +959,10 @@ struct ExplorerView: View {
             if let subject = DetailsPaneSubject(directory: session.directory, targets: targets) {
                 presentProperties(for: subject, initialProperties: nil, in: window)
             }
+        case .share:
+            if let file = targets.single, !file.isFolder {
+                share(file.url, in: window)
+            }
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)
@@ -951,12 +988,7 @@ struct ExplorerView: View {
     private func presentProperties(for subject: DetailsPaneSubject, initialProperties: ItemProperties?, in window: NSWindow) {
         let command = commandSnapshot(in: window)
         let id = UUID()
-        let request = DetailsPaneRequest(
-            tabID: command.session.id,
-            itemScope: command.session.itemScope,
-            directory: command.session.directory,
-            subject: subject
-        )
+        let request = DetailsPaneRequest(session: command.session, subject: subject)
         let prompt = BrowserSheetPrompt.properties(id: id, request: request, initialProperties: initialProperties) {
             _ = finishPrompt(id, for: command)
         }

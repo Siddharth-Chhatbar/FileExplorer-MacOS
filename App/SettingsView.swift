@@ -76,6 +76,7 @@ struct SettingsView: View {
     @AppStorage private var terminalPath: String
     @AppStorage private var codeEditorPath: String
     @State private var selection: SettingsSection = .general
+    @State private var hoveredSection: SettingsSection?
 
     init(
         recentHistory: RecentHistory,
@@ -91,20 +92,55 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
-            ForEach(SettingsSection.allCases) { section in
-                Tab(section.title, systemImage: section.symbol, value: section) {
-                    section.content(
-                        recentHistory: recentHistory,
-                        sidebarFavorites: sidebarFavorites,
-                        softwareUpdates: softwareUpdates,
-                        terminalPath: $terminalPath,
-                        codeEditorPath: $codeEditorPath
-                    )
-                }
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                ForEach(SettingsSection.allCases) { sectionButton($0) }
             }
+            .padding(.vertical, 8)
+            Divider()
+            selection.content(
+                recentHistory: recentHistory,
+                sidebarFavorites: sidebarFavorites,
+                softwareUpdates: softwareUpdates,
+                terminalPath: $terminalPath,
+                codeEditorPath: $codeEditorPath
+            )
+            .id(selection)
+            .frame(height: 300)
         }
-        .frame(width: 500, height: 300)
+        .frame(width: 500)
+        .navigationTitle(selection.title)
+    }
+
+    private func sectionButton(_ section: SettingsSection) -> some View {
+        let selected = selection == section
+        let hovered = hoveredSection == section
+        let background = selected
+            ? Color.accentColor.opacity(hovered ? 0.2 : 0.13)
+            : Color.primary.opacity(hovered ? 0.08 : 0)
+        return Button {
+            selection = section
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: section.symbol)
+                    .font(.system(size: 19))
+                    .frame(height: 22)
+                Text(section.title).font(.caption)
+            }
+            .frame(width: 76, height: 54)
+            .foregroundStyle(selected ? Color.accentColor : hovered ? Color.primary : Color.secondary)
+            .background(background, in: .rect(cornerRadius: 9))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .onHover { inside in
+            if inside { hoveredSection = section }
+            else if hoveredSection == section { hoveredSection = nil }
+        }
+        .accessibilityLabel(section.title)
+        .accessibilityIdentifier("settings-section-\(section.title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

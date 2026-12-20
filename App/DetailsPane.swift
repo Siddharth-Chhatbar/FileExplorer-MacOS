@@ -67,6 +67,28 @@ enum DetailsPaneSubject: Equatable, Hashable, Sendable {
             entries.allSatisfy(\.isFolder)
         }
     }
+
+    func hasSameIdentity(as other: DetailsPaneSubject) -> Bool {
+        switch (self, other) {
+        case let (.folder(lhs), .folder(rhs)):
+            lhs == rhs
+        case let (.single(lhs), .single(rhs)):
+            lhs.url == rhs.url && lhs.isFolder == rhs.isFolder
+        case let (.multiple(lhs), .multiple(rhs)):
+            lhs.count == rhs.count && Set(lhs.lazy.map(\.url)) == Set(rhs.lazy.map(\.url))
+        default:
+            false
+        }
+    }
+
+    func reusableSheetProperties(from cached: ItemProperties?) -> ItemProperties? {
+        switch self {
+        case .folder, .multiple:
+            nil
+        case let .single(entry):
+            entry.isFolder ? nil : cached
+        }
+    }
 }
 
 struct ItemProperties: Equatable, Sendable {
@@ -91,8 +113,9 @@ struct ItemProperties: Equatable, Sendable {
     let imageDimensions: PixelDimensions?
 
     static func load(for subject: DetailsPaneSubject) async -> ItemProperties {
+        let initiallyCancelled = Task.isCancelled
         let worker = Task.detached(priority: .userInitiated) {
-            read(for: subject)
+            read(for: subject, initiallyCancelled: initiallyCancelled)
         }
         return await withTaskCancellationHandler {
             await worker.value
@@ -108,7 +131,7 @@ struct ItemProperties: Equatable, Sendable {
     }
 
     static func itemCountLabel(_ count: Int) -> String {
-        if count == 0 { return "Empty" }
+        if count == 0 { return "No visible items" }
         return count == 1 ? "1 item" : "\(count.formatted()) items"
     }
 
@@ -128,15 +151,35 @@ struct ItemProperties: Equatable, Sendable {
         .fileSizeKey, .creationDateKey, .contentModificationDateKey
     ]
 
-    private static func read(for subject: DetailsPaneSubject) -> ItemProperties {
+    private static func read(for subject: DetailsPaneSubject, initiallyCancelled: Bool = false) -> ItemProperties {
         switch subject {
         case let .folder(url):
-            readSingle(url: url, name: folderDisplayName(for: url), kind: "Folder", isFolder: true, fallbackSize: nil, fallbackModified: nil)
+            readSingle(
+                url: url,
+                name: folderDisplayName(for: url),
+                kind: "Folder",
+                isFolder: true,
+                fallbackSize: nil,
+                fallbackModified: nil,
+                initiallyCancelled: initiallyCancelled
+            )
         case let .single(entry):
-            readSingle(url: entry.url, name: entry.name, kind: entry.kind, isFolder: entry.isFolder, fallbackSize: entry.size, fallbackModified: entry.modified)
+            readSingle(
+                url: entry.url,
+                name: entry.name,
+                kind: entry.kind,
+                isFolder: entry.isFolder,
+                fallbackSize: entry.size,
+                fallbackModified: entry.modified,
+                initiallyCancelled: initiallyCancelled
+            )
         case let .multiple(entries):
-            readMultiple(entries)
+            readMultiple(entries, initiallyCancelled: initiallyCancelled)
         }
+    }
+
+    private static func isCancelled(_ initiallyCancelled: Bool) -> Bool {
+        initiallyCancelled || Task.isCancelled
     }
 
     private static func readSingle(
@@ -145,15 +188,18 @@ struct ItemProperties: Equatable, Sendable {
         kind: String,
         isFolder: Bool,
         fallbackSize: Int?,
-        fallbackModified: Date?
+        fallbackModified: Date?,
+        initiallyCancelled: Bool
     ) -> ItemProperties {
-        let values = try? url.resourceValues(forKeys: metadataKeys)
+        var freshURL = url
+        freshURL.removeAllCachedResourceValues()
+        let values = try? freshURL.resourceValues(forKeys: metadataKeys)
         let isDirectory = isFolder || (values?.isDirectory == true && values?.isSymbolicLink != true && values?.isPackage != true)
         let isRegularFile = values?.isRegularFile == true && values?.isSymbolicLink != true
         let location = url.path == "/" ? "/" : url.deletingLastPathComponent().path
         let size: Int64? = isDirectory ? nil : (values?.fileSize ?? fallbackSize).map(Int64.init)
         let folderItemCount: Int?
-        if isDirectory, !Task.isCancelled {
+        if isDirectory, !isCancelled(initiallyCancelled) {
             folderItemCount = try? FileManager.default.contentsOfDirectory(
                 at: url,
                 includingPropertiesForKeys: nil,
@@ -165,7 +211,7 @@ struct ItemProperties: Equatable, Sendable {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let permissions = (attributes?[.posixPermissions] as? NSNumber).map { formatPermissions($0.intValue) }
         let defaultApplication: String?
-        if !isDirectory, !Task.isCancelled {
+        if !isDirectory, !isCancelled(initiallyCancelled) {
             defaultApplication = NSWorkspace.shared.urlForApplication(toOpen: url)?
                 .deletingPathExtension()
                 .lastPathComponent
@@ -173,7 +219,7 @@ struct ItemProperties: Equatable, Sendable {
             defaultApplication = nil
         }
         let imageDimensions: PixelDimensions?
-        if isRegularFile, !Task.isCancelled, isImageFile(url) {
+        if isRegularFile, !isCancelled(initiallyCancelled), isImageFile(url) {
             imageDimensions = readImageDimensions(at: url)
         } else {
             imageDimensions = nil
@@ -194,18 +240,12 @@ struct ItemProperties: Equatable, Sendable {
         )
     }
 
-    private static func readMultiple(_ entries: [FileEntry]) -> ItemProperties {
-        var totalSize: Int64 = 0
-        var hasFileSize = false
-        for entry in entries where !entry.isFolder {
-            if let size = entry.size {
-                totalSize += Int64(size)
-                hasFileSize = true
-            } else if let size = try? entry.url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                totalSize += Int64(size)
-                hasFileSize = true
-            }
-        }
+    private static let sizeKeys: Set<URLResourceKey> = [
+        .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey
+    ]
+
+    private static func readMultiple(_ entries: [FileEntry], initiallyCancelled: Bool) -> ItemProperties {
+        let totalSize = combinedSize(for: entries, initiallyCancelled: initiallyCancelled)
         let parents = Set(entries.map(\.containingFolder))
         let commonParent = parents.count == 1 ? parents.first?.path : nil
         let kinds = Set(entries.map(\.kind))
@@ -215,7 +255,7 @@ struct ItemProperties: Equatable, Sendable {
             kind: kind,
             fullPath: commonParent,
             location: commonParent ?? "Multiple Locations",
-            size: hasFileSize ? totalSize : nil,
+            size: totalSize,
             folderItemCount: nil,
             selectionCount: entries.count,
             created: nil,
@@ -224,6 +264,86 @@ struct ItemProperties: Equatable, Sendable {
             defaultApplication: nil,
             imageDimensions: nil
         )
+    }
+
+    private static func combinedSize(for entries: [FileEntry], initiallyCancelled: Bool) -> Int64? {
+        guard !entries.isEmpty, !isCancelled(initiallyCancelled) else { return nil }
+        var inspected: [(url: URL, path: String, isDirectory: Bool, isRegularFile: Bool, isSymbolicLink: Bool, fileSize: Int?)] = []
+        inspected.reserveCapacity(entries.count)
+        var directoryPrefixes: [String] = []
+
+        for entry in entries {
+            guard !isCancelled(initiallyCancelled) else { return nil }
+            var freshURL = entry.url
+            freshURL.removeAllCachedResourceValues()
+            guard let values = try? freshURL.resourceValues(forKeys: sizeKeys) else { return nil }
+            let isSymbolicLink = values.isSymbolicLink == true
+            let isDirectory = !isSymbolicLink && values.isDirectory == true
+            let isRegularFile = !isSymbolicLink && values.isRegularFile == true
+            let path = entry.url.standardizedFileURL.path
+            inspected.append((entry.url, path, isDirectory, isRegularFile, isSymbolicLink, values.fileSize))
+            if isDirectory {
+                directoryPrefixes.append(path == "/" ? "/" : path + "/")
+            }
+        }
+
+        var total: Int64 = 0
+        var hasCountedItem = false
+        for item in inspected {
+            guard !isCancelled(initiallyCancelled) else { return nil }
+            if directoryPrefixes.contains(where: { item.path != $0 && item.path.hasPrefix($0) }) {
+                continue
+            }
+            if item.isSymbolicLink {
+                continue
+            }
+            if item.isDirectory {
+                guard let folderSize = directoryRegularFileSize(at: item.url, initiallyCancelled: initiallyCancelled) else {
+                    return nil
+                }
+                let (sum, overflow) = total.addingReportingOverflow(folderSize)
+                if overflow { return nil }
+                total = sum
+                hasCountedItem = true
+            } else if item.isRegularFile {
+                guard let fileSize = item.fileSize else { return nil }
+                let (sum, overflow) = total.addingReportingOverflow(Int64(fileSize))
+                if overflow { return nil }
+                total = sum
+                hasCountedItem = true
+            } else {
+                return nil
+            }
+        }
+        return hasCountedItem && !isCancelled(initiallyCancelled) ? total : nil
+    }
+
+    private static func directoryRegularFileSize(at directory: URL, initiallyCancelled: Bool) -> Int64? {
+        var complete = true
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: Array(sizeKeys),
+            options: [],
+            errorHandler: { _, _ in
+                complete = false
+                return false
+            }
+        ) else { return nil }
+
+        var total: Int64 = 0
+        while let item = enumerator.nextObject() as? URL {
+            guard !isCancelled(initiallyCancelled) else { return nil }
+            guard let values = try? item.resourceValues(forKeys: sizeKeys) else { return nil }
+            if values.isSymbolicLink == true || values.isDirectory == true {
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
+            guard let size = values.fileSize else { return nil }
+            let (sum, overflow) = total.addingReportingOverflow(Int64(size))
+            if overflow { return nil }
+            total = sum
+        }
+        return complete && !isCancelled(initiallyCancelled) ? total : nil
     }
 
     private static func isImageFile(_ url: URL) -> Bool {
@@ -250,8 +370,41 @@ struct ItemProperties: Equatable, Sendable {
 struct DetailsPaneRequest: Equatable, Hashable, Sendable {
     let tabID: BrowserSession.ID
     let itemScope: UUID
+    let metadataGeneration: Int
     let directory: URL?
     let subject: DetailsPaneSubject
+
+    init(
+        tabID: BrowserSession.ID,
+        itemScope: UUID,
+        metadataGeneration: Int = 0,
+        directory: URL?,
+        subject: DetailsPaneSubject
+    ) {
+        self.tabID = tabID
+        self.itemScope = itemScope
+        self.metadataGeneration = metadataGeneration
+        self.directory = directory
+        self.subject = subject
+    }
+
+    @MainActor
+    init(session: BrowserSession, subject: DetailsPaneSubject) {
+        self.init(
+            tabID: session.id,
+            itemScope: session.itemScope,
+            metadataGeneration: session.metadataGeneration(for: subject),
+            directory: session.directory,
+            subject: subject
+        )
+    }
+
+    func hasSameSubject(as other: DetailsPaneRequest) -> Bool {
+        tabID == other.tabID
+            && itemScope == other.itemScope
+            && directory == other.directory
+            && subject.hasSameIdentity(as: other.subject)
+    }
 }
 
 @MainActor
@@ -261,6 +414,7 @@ final class ItemPropertiesLoader {
 
     private let loadProperties: LoadProperties
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var propertiesRequest: DetailsPaneRequest?
     private(set) var currentRequest: DetailsPaneRequest?
     private(set) var properties: ItemProperties?
     private(set) var isLoading = false
@@ -268,13 +422,30 @@ final class ItemPropertiesLoader {
     init(
         initialRequest: DetailsPaneRequest? = nil,
         initialProperties: ItemProperties? = nil,
+        revalidateOnUpdate: Bool = false,
         loadProperties: @escaping LoadProperties = ItemProperties.load
     ) {
         self.loadProperties = loadProperties
         if let initialRequest, let initialProperties {
-            currentRequest = initialRequest
+            propertiesRequest = initialRequest
             properties = initialProperties
+            if !revalidateOnUpdate {
+                currentRequest = initialRequest
+            }
         }
+    }
+
+    static func forPropertiesSheet(
+        request: DetailsPaneRequest,
+        cachedProperties: ItemProperties?,
+        loadProperties: @escaping LoadProperties = ItemProperties.load
+    ) -> ItemPropertiesLoader {
+        ItemPropertiesLoader(
+            initialRequest: request,
+            initialProperties: request.subject.reusableSheetProperties(from: cachedProperties),
+            revalidateOnUpdate: true,
+            loadProperties: loadProperties
+        )
     }
 
     @discardableResult
@@ -284,16 +455,21 @@ final class ItemPropertiesLoader {
         task = nil
         currentRequest = request
         guard let request else {
+            propertiesRequest = nil
             properties = nil
             isLoading = false
             return nil
         }
-        properties = nil
+        if propertiesRequest?.hasSameSubject(as: request) != true {
+            propertiesRequest = nil
+            properties = nil
+        }
         isLoading = true
         let load = loadProperties
         let pending = Task { [weak self] in
             let loaded = await load(request.subject)
             guard let self, !Task.isCancelled, self.currentRequest == request else { return }
+            self.propertiesRequest = request
             self.properties = loaded
             self.isLoading = false
             self.task = nil
@@ -306,6 +482,7 @@ final class ItemPropertiesLoader {
         task?.cancel()
         task = nil
         currentRequest = nil
+        propertiesRequest = nil
         properties = nil
         isLoading = false
     }
@@ -314,6 +491,7 @@ final class ItemPropertiesLoader {
 struct DetailsPane: View {
     let session: BrowserSession
     let width: CGFloat
+    let canPerform: (ExplorerAction) -> Bool
     let onShare: (URL) -> Void
     let onProperties: (DetailsPaneSubject, ItemProperties?) -> Void
 
@@ -324,13 +502,7 @@ struct DetailsPane: View {
     }
 
     private var request: DetailsPaneRequest? {
-        guard let subject else { return nil }
-        return DetailsPaneRequest(
-            tabID: session.id,
-            itemScope: session.itemScope,
-            directory: session.directory,
-            subject: subject
-        )
+        subject.map { DetailsPaneRequest(session: session, subject: $0) }
     }
 
     private var previewSize: CGFloat {
@@ -415,14 +587,17 @@ struct DetailsPane: View {
     @ViewBuilder
     private func quickActions(for subject: DetailsPaneSubject) -> some View {
         if let url = subject.shareableURL {
+            let enabled = canPerform(.share)
             HStack(spacing: 8) {
                 Button {
+                    guard canPerform(.share) else { return }
                     onShare(url)
                 } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(!enabled)
                 .accessibilityIdentifier("details-pane-share")
             }
         }
@@ -489,19 +664,17 @@ struct DetailsPane: View {
     }
 
     private func propertiesButton(for subject: DetailsPaneSubject) -> some View {
-        Button {
-            let initialProperties: ItemProperties?
-            if case .folder = subject {
-                initialProperties = nil
-            } else {
-                initialProperties = loader.properties
-            }
-            onProperties(subject, initialProperties)
+        let enabled = canPerform(.properties)
+        return Button {
+            guard canPerform(.properties) else { return }
+            let cached = !loader.isLoading && loader.currentRequest?.subject == subject ? loader.properties : nil
+            onProperties(subject, subject.reusableSheetProperties(from: cached))
         } label: {
             Label("Properties", systemImage: "info.circle")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .disabled(!enabled)
         .accessibilityIdentifier("details-pane-properties")
     }
 
@@ -527,7 +700,12 @@ struct DetailsPane: View {
 }
 
 struct PropertiesSheet: View {
+    static let sheetWidth: CGFloat = 440
+    static let defaultMaxHeight: CGFloat = 480
+    static let minimumMaxHeight: CGFloat = 260
+
     let request: DetailsPaneRequest
+    let maxHeight: CGFloat
     let dismiss: () -> Void
 
     @State private var loader: ItemPropertiesLoader
@@ -537,92 +715,53 @@ struct PropertiesSheet: View {
     init(
         request: DetailsPaneRequest,
         initialProperties: ItemProperties?,
+        maxHeight: CGFloat = PropertiesSheet.defaultMaxHeight,
+        loadProperties: @escaping ItemPropertiesLoader.LoadProperties = ItemProperties.load,
         dismiss: @escaping () -> Void
     ) {
         self.request = request
+        self.maxHeight = maxHeight
         self.dismiss = dismiss
-        _loader = State(initialValue: ItemPropertiesLoader(initialRequest: request, initialProperties: initialProperties))
+        _loader = State(initialValue: ItemPropertiesLoader.forPropertiesSheet(
+            request: request,
+            cachedProperties: initialProperties,
+            loadProperties: loadProperties
+        ))
+    }
+
+    static func clampedMaxHeight(for availableHeight: CGFloat) -> CGFloat {
+        guard availableHeight > 0 else { return defaultMaxHeight }
+        return min(defaultMaxHeight, max(minimumMaxHeight, availableHeight))
     }
 
     var body: some View {
         let properties = loader.properties
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                headerIcon
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(properties?.name ?? subject.fallbackTitle)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .accessibilityIdentifier("properties-name")
-                    if let kind = properties?.kind {
-                        Text(kind)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("properties-kind")
-                    }
-                }
-                Spacer(minLength: 0)
-                if loader.isLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
+        BoundedHeightLayout(maxHeight: maxHeight) {
+            VStack(alignment: .leading, spacing: 0) {
+                header(properties: properties)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 14)
 
-            Divider()
+                Divider()
+                    .padding(.horizontal, 20)
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 8) {
-                if let properties {
-                    if let count = properties.selectionCount {
-                        propertyRow("Selected", value: "\(count.formatted()) items", identifier: "properties-selected")
-                    }
-                    propertyRow("Kind", value: properties.kind, identifier: "properties-kind-row")
-                    if let fullPath = properties.fullPath {
-                        propertyRow(properties.selectionCount == nil ? "Full Path" : "Location", value: fullPath, selectable: true, identifier: "properties-path")
-                    } else {
-                        propertyRow("Location", value: properties.location, identifier: "properties-path")
-                    }
-                    if let size = properties.size {
-                        propertyRow("Size", value: Self.detailedSize(size), identifier: "properties-size")
-                    }
-                    if let count = properties.folderItemCount {
-                        propertyRow("Items", value: ItemProperties.itemCountLabel(count), identifier: "properties-items")
-                    }
-                    if let dimensions = properties.imageDimensions {
-                        propertyRow("Dimensions", value: "\(dimensions.label) pixels", identifier: "properties-dimensions")
-                    }
-                    if let created = properties.created {
-                        propertyRow("Created", value: Self.fullDate(created), identifier: "properties-created")
-                    }
-                    if let modified = properties.modified {
-                        propertyRow("Modified", value: Self.fullDate(modified), identifier: "properties-modified")
-                    }
-                    if let permissions = properties.permissions {
-                        propertyRow("Permissions", value: permissions, identifier: "properties-permissions")
-                    }
-                    if let defaultApplication = properties.defaultApplication {
-                        propertyRow("Default App", value: defaultApplication, identifier: "properties-default-app")
-                    }
-                }
-            }
-            .font(.callout)
+                metadataArea(properties: properties)
 
-            Divider()
+                Divider()
+                    .padding(.horizontal, 20)
 
-            HStack {
-                Spacer()
-                Button("Done", action: dismiss)
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("properties-done")
+                footer
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 20)
             }
         }
-        .padding(20)
-        .frame(width: 440)
+        .frame(width: Self.sheetWidth)
         .onAppear {
-            if loader.properties == nil {
-                loader.update(for: request)
-            }
+            loader.update(for: request)
         }
         .onDisappear {
             loader.cancel()
@@ -630,6 +769,92 @@ struct PropertiesSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Properties")
         .accessibilityIdentifier("properties-sheet")
+    }
+
+    private func header(properties: ItemProperties?) -> some View {
+        HStack(spacing: 12) {
+            headerIcon
+            VStack(alignment: .leading, spacing: 2) {
+                Text(properties?.name ?? subject.fallbackTitle)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("properties-name")
+                if let kind = properties?.kind {
+                    Text(kind)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("properties-kind")
+                }
+            }
+            Spacer(minLength: 0)
+            if loader.isLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private func metadataArea(properties: ItemProperties?) -> some View {
+        ViewThatFits(in: .vertical) {
+            metadataGrid(properties: properties)
+            ScrollView(.vertical) {
+                metadataGrid(properties: properties)
+            }
+        }
+    }
+
+    private func metadataGrid(properties: ItemProperties?) -> some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 8) {
+            if let properties {
+                if let count = properties.selectionCount {
+                    propertyRow("Selected", value: "\(count.formatted()) items", identifier: "properties-selected")
+                }
+                propertyRow("Kind", value: properties.kind, identifier: "properties-kind-row")
+                if let fullPath = properties.fullPath {
+                    propertyRow(properties.selectionCount == nil ? "Full Path" : "Location", value: fullPath, selectable: true, identifier: "properties-path")
+                } else {
+                    propertyRow("Location", value: properties.location, identifier: "properties-path")
+                }
+                if let size = properties.size {
+                    propertyRow("Size", value: Self.detailedSize(size), identifier: "properties-size")
+                }
+                if let count = properties.folderItemCount {
+                    propertyRow("Items", value: ItemProperties.itemCountLabel(count), identifier: "properties-items")
+                }
+                if let dimensions = properties.imageDimensions {
+                    propertyRow("Dimensions", value: "\(dimensions.label) pixels", identifier: "properties-dimensions")
+                }
+                if let created = properties.created {
+                    propertyRow("Created", value: Self.fullDate(created), identifier: "properties-created")
+                }
+                if let modified = properties.modified {
+                    propertyRow("Modified", value: Self.fullDate(modified), identifier: "properties-modified")
+                }
+                if let permissions = properties.permissions {
+                    propertyRow("Permissions", value: permissions, identifier: "properties-permissions")
+                }
+                if let defaultApplication = properties.defaultApplication {
+                    propertyRow("Default App", value: defaultApplication, identifier: "properties-default-app")
+                }
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    private var footer: some View {
+        HStack {
+            Spacer()
+            Button("Done", action: dismiss)
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("properties-done")
+        }
     }
 
     @ViewBuilder
@@ -650,15 +875,18 @@ struct PropertiesSheet: View {
         GridRow {
             Text(label)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
                 .gridColumnAlignment(.trailing)
             if selectable {
                 Text(value)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier(identifier)
             } else {
                 Text(value)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier(identifier)
             }
         }
@@ -673,5 +901,29 @@ struct PropertiesSheet: View {
 
     private static func fullDate(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .long, time: .shortened))
+    }
+}
+
+private struct BoundedHeightLayout: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let heightCap = proposal.height.map { min($0, maxHeight) } ?? maxHeight
+        let ideal = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        if ideal.height <= heightCap {
+            return ideal
+        }
+        let bounded = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: heightCap))
+        return CGSize(width: bounded.width, height: min(bounded.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }

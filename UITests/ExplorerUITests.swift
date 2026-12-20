@@ -2552,8 +2552,9 @@ final class ExplorerUITests: XCTestCase {
     }
 
     private func selectSettingsSection(_ title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let tab = app.toolbars.buttons[title].firstMatch
+        let tab = app.buttons["settings-section-\(title)"].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
+        tab.hover()
         tab.click()
     }
 

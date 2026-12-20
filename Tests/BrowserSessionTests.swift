@@ -1740,6 +1740,282 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func externalWritesBetweenEnumerationAndNavigationCompletionTriggerReloadAndRespectCancellation() async throws {
+        try await withFixture { root in
+            let (a, b, c) = fixtureDirectories(in: root)
+            try Data("initial".utf8).write(to: b.appending(path: "initial.txt"))
+            try Data("stay".utf8).write(to: c.appending(path: "stay.txt"))
+
+            let firstReadGate = DirectoryReadGate()
+            let bReads = OSAllocatedUnfairLock(initialState: 0)
+            let session = BrowserSession { url in
+                let isB = url.standardizedFileURL == b.standardizedFileURL
+                let count = isB ? bReads.withLock { value -> Int in
+                    value += 1
+                    return value
+                } : 0
+                let entries = try await DirectoryReader.read(url)
+                if isB && count == 1 { return await firstReadGate.hold(entries) }
+                return entries
+            }
+            defer { session.close() }
+
+            let navigation = session.visit(b)
+            await firstReadGate.waitForRead()
+            try Data("late".utf8).write(to: b.appending(path: "during-load.txt"))
+            await firstReadGate.release()
+            await navigation.value
+
+            try await waitUntil {
+                session.rows.map(\.name) == ["during-load.txt", "initial.txt"]
+            }
+            #expect(bReads.withLock { $0 } >= 2)
+
+            let cancelledReadGate = DirectoryReadGate()
+            let aReads = OSAllocatedUnfairLock(initialState: 0)
+            let cancelledSession = BrowserSession { url in
+                let isA = url.standardizedFileURL == a.standardizedFileURL
+                let count = isA ? aReads.withLock { value -> Int in
+                    value += 1
+                    return value
+                } : 0
+                let entries = try await DirectoryReader.read(url)
+                if isA && count == 1 { return await cancelledReadGate.hold(entries) }
+                return entries
+            }
+            let witness = BrowserSession()
+            defer {
+                cancelledSession.close()
+                witness.close()
+            }
+
+            await witness.visit(a).value
+            let staleNavigation = cancelledSession.visit(a)
+            await cancelledReadGate.waitForRead()
+            try Data("ignored".utf8).write(to: a.appending(path: "during-cancelled-load.txt"))
+
+            await cancelledSession.visit(c).value
+            await cancelledReadGate.release()
+            await staleNavigation.value
+            #expect(cancelledSession.directory == c.standardizedFileURL)
+            #expect(cancelledSession.rows.map(\.name) == ["stay.txt"])
+
+            try Data("after".utf8).write(to: a.appending(path: "after-cancelled-load.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "after-cancelled-load.txt" } }
+            #expect(aReads.withLock { $0 } == 1)
+            #expect(cancelledSession.directory == c.standardizedFileURL)
+            #expect(cancelledSession.rows.map(\.name) == ["stay.txt"])
+        }
+    }
+
+    @Test func folderWatcherSetsUpOffMainWithoutMissingWritesOrLeakingCancelledWatchers() async throws {
+        try await withFixture { root in
+            let (_, b, c) = fixtureDirectories(in: root)
+            let resolveStarted = OSAllocatedUnfairLock(initialState: false)
+            let allowResolve = DispatchSemaphore(value: 0)
+            let resolvedOnMainThread = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+            let observedChanges = OSAllocatedUnfairLock(initialState: 0)
+
+            let watcher = FolderWatcher(
+                directory: b,
+                latency: 0.05,
+                resolvePath: { url in
+                    resolvedOnMainThread.withLock { $0 = Thread.isMainThread }
+                    resolveStarted.withLock { $0 = true }
+                    allowResolve.wait()
+                    return FolderWatcher.canonicalPath(for: url)
+                }
+            ) {
+                observedChanges.withLock { $0 += 1 }
+            }
+            defer { watcher.cancel() }
+
+            try await waitUntil { resolveStarted.withLock { $0 } }
+            #expect(resolvedOnMainThread.withLock { $0 } == false)
+
+            try Data("early".utf8).write(to: b.appending(path: "written-during-setup.txt"))
+            allowResolve.signal()
+
+            try await waitUntil { observedChanges.withLock { $0 } >= 1 }
+
+            let cancelledResolveStarted = OSAllocatedUnfairLock(initialState: false)
+            let allowCancelledResolve = DispatchSemaphore(value: 0)
+            let cancelledChanges = OSAllocatedUnfairLock(initialState: 0)
+
+            let cancelledWatcher = FolderWatcher(
+                directory: c,
+                latency: 0.05,
+                resolvePath: { url in
+                    cancelledResolveStarted.withLock { $0 = true }
+                    allowCancelledResolve.wait()
+                    return FolderWatcher.canonicalPath(for: url)
+                }
+            ) {
+                cancelledChanges.withLock { $0 += 1 }
+            }
+
+            try await waitUntil { cancelledResolveStarted.withLock { $0 } }
+            cancelledWatcher.cancel()
+            allowCancelledResolve.signal()
+
+            let witness = BrowserSession()
+            defer { witness.close() }
+            await witness.visit(c).value
+            try Data("after".utf8).write(to: c.appending(path: "after-cancel.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "after-cancel.txt" } }
+            #expect(cancelledChanges.withLock { $0 } == 0)
+        }
+    }
+
+    @Test func sustainedExternalWritesDoNotStarveNavigationAndPreserveInternalOperationReloads() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            try Data("initial".utf8).write(to: b.appending(path: "initial.txt"))
+
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            let session = BrowserSession { url in
+                let rows = try await DirectoryReader.read(url)
+                reads.withLock { $0 += 1 }
+                try await Task.sleep(for: .milliseconds(250))
+                return rows
+            }
+            defer { session.close() }
+
+            let navigation = session.visit(b)
+            try await waitUntil { reads.withLock { $0 } > 0 }
+            var publishedDuringWrites = false
+            for index in 1...25 {
+                try Data([UInt8(index)]).write(to: b.appending(path: "download.tmp"))
+                if session.directory == b.standardizedFileURL {
+                    publishedDuringWrites = true
+                }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            try Data("done".utf8).write(to: b.appending(path: "final.txt"))
+
+            #expect(publishedDuringWrites)
+            await navigation.value
+            #expect(session.directory == b.standardizedFileURL)
+            try await waitUntil {
+                session.rows.map(\.name) == ["download.tmp", "final.txt", "initial.txt"]
+            }
+            #expect(reads.withLock { $0 } < 15)
+
+            let internalGate = DirectoryReadGate()
+            let aReads = OSAllocatedUnfairLock(initialState: 0)
+            let navigatingSession = BrowserSession { url in
+                let isA = url.standardizedFileURL == a.standardizedFileURL
+                let count = isA ? aReads.withLock { value -> Int in
+                    value += 1
+                    return value
+                } : 0
+                let rows = try await DirectoryReader.read(url)
+                if isA && count == 1 { return await internalGate.hold(rows) }
+                return rows
+            }
+            let editorSession = BrowserSession()
+            defer {
+                navigatingSession.close()
+                editorSession.close()
+            }
+            await editorSession.visit(a).value
+            let gatedNavigation = navigatingSession.visit(a)
+            await internalGate.waitForRead()
+            await editorSession.createFolder(named: "Internal")?.value
+            await internalGate.release()
+            await gatedNavigation.value
+            #expect(navigatingSession.directory == a.standardizedFileURL)
+            #expect(navigatingSession.rows.contains { $0.name == "Internal" })
+            #expect(aReads.withLock { $0 } >= 2)
+        }
+    }
+
+    @Test func cancellingSlowNavigationAfterDeferredSearchWriteFlushesRefreshWithoutExtraReadsOnReplaceOrClose() async throws {
+        try await withFixture { root in
+            let (_, b, c) = fixtureDirectories(in: root)
+            let witness = BrowserSession()
+            defer { witness.close() }
+            await witness.visit(root).value
+
+            let cancelGate = DirectoryReadGate()
+            let cancelSession = BrowserSession { url in
+                let rows = try await DirectoryReader.read(url)
+                if url.standardizedFileURL == b.standardizedFileURL { return await cancelGate.hold(rows) }
+                return rows
+            }
+            defer { cancelSession.close() }
+            await cancelSession.visit(root).value
+            cancelSession.beginSearch()
+            await cancelSession.updateSearch("Nested")?.value
+            try Data("added".utf8).write(to: root.appending(path: "added.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "added.txt" } }
+            try await Task.sleep(for: .milliseconds(300))
+
+            let slowRequest = cancelSession.visit(path: b.path)
+            await cancelGate.waitForRead()
+            cancelSession.cancelNavigation()
+            await cancelGate.release()
+            await slowRequest?.value
+            #expect(cancelSession.search == nil)
+            #expect(cancelSession.directory == root.standardizedFileURL)
+            try await waitUntil { cancelSession.rows.contains { $0.name == "added.txt" } }
+
+            let replaceGate = DirectoryReadGate()
+            let replaceRootReads = OSAllocatedUnfairLock(initialState: 0)
+            let replaceSession = BrowserSession { url in
+                if url.standardizedFileURL == root.standardizedFileURL {
+                    replaceRootReads.withLock { $0 += 1 }
+                }
+                let rows = try await DirectoryReader.read(url)
+                if url.standardizedFileURL == b.standardizedFileURL { return await replaceGate.hold(rows) }
+                return rows
+            }
+            defer { replaceSession.close() }
+            await replaceSession.visit(root).value
+            replaceSession.beginSearch()
+            await replaceSession.updateSearch("Nested")?.value
+            try Data("replace".utf8).write(to: root.appending(path: "added-replace.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "added-replace.txt" } }
+            try await Task.sleep(for: .milliseconds(300))
+            let readsBeforeReplace = replaceRootReads.withLock { $0 }
+
+            let replacedRequest = replaceSession.visit(path: b.path)
+            await replaceGate.waitForRead()
+            await replaceSession.visit(c).value
+            await replaceGate.release()
+            await replacedRequest?.value
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(replaceSession.directory == c.standardizedFileURL)
+            #expect(replaceRootReads.withLock { $0 } == readsBeforeReplace)
+
+            let closeGate = DirectoryReadGate()
+            let closeRootReads = OSAllocatedUnfairLock(initialState: 0)
+            let closeSession = BrowserSession { url in
+                if url.standardizedFileURL == root.standardizedFileURL {
+                    closeRootReads.withLock { $0 += 1 }
+                }
+                let rows = try await DirectoryReader.read(url)
+                if url.standardizedFileURL == b.standardizedFileURL { return await closeGate.hold(rows) }
+                return rows
+            }
+            await closeSession.visit(root).value
+            closeSession.beginSearch()
+            await closeSession.updateSearch("Nested")?.value
+            try Data("close".utf8).write(to: root.appending(path: "added-close.txt"))
+            try await waitUntil { witness.rows.contains { $0.name == "added-close.txt" } }
+            try await Task.sleep(for: .milliseconds(300))
+            let readsBeforeClose = closeRootReads.withLock { $0 }
+
+            let closingRequest = closeSession.visit(path: b.path)
+            await closeGate.waitForRead()
+            closeSession.close()
+            await closeGate.release()
+            await closingRequest?.value
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(closeRootReads.withLock { $0 } == readsBeforeClose)
+        }
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         condition: @MainActor () -> Bool

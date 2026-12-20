@@ -32,7 +32,7 @@ enum ExplorerAction: CaseIterable {
     case increaseDetailsSize, decreaseDetailsSize
     case addToFavorites, toggleSidebar, toggleDetailsPane
     case copyPath, copyCurrentFolderPath
-    case refresh, newFolder, openInTerminal, openInCodeEditor, properties
+    case refresh, newFolder, openInTerminal, openInCodeEditor, properties, share
 
     static let navigationActions: [Self] = [.back, .forward, .parent, .refresh, .editPath, .find, .open, .quickLook, .rename, .trash, .addToFavorites, .properties]
     static let clipboardActions: [Self] = [.copyFiles, .copyPath, .cutFiles, .pasteFiles]
@@ -79,6 +79,7 @@ enum ExplorerAction: CaseIterable {
         case .toggleDetailsPane: ("Toggle Details Pane", "sidebar.right", KeyboardShortcut("i", modifiers: [.command, .option]))
         case .addToFavorites: ("Add to Favorites", "star", nil)
         case .properties: ("Properties", "info.circle", KeyboardShortcut("i", modifiers: .command))
+        case .share: ("Share", "square.and.arrow.up", nil)
         }
     }
 
@@ -196,7 +197,9 @@ struct FileContextActions {
                 choices.append(.button(.selectDefaultApplication))
                 entries.append(.submenu("Open With", choices))
             }
-            entries.append(.button(.share))
+            if available(.share, context.forAction(.share)) {
+                entries.append(.button(.share))
+            }
         }
         if available(.properties, context.forAction(.properties)) {
             entries.append(.separator)
