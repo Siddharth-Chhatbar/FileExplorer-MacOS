@@ -103,6 +103,7 @@ struct ExplorerView: View {
     @State private var sidebarWidth: CGFloat = 196
     @GestureState private var sidebarDrag: CGFloat = 0
     @State private var showsDetailsPane: Bool
+    @State private var detailsPaneRevealed: Bool
     @State private var detailPaneContainerWidth: CGFloat = 0
     @State private var tabs: BrowserTabs
     @State private var pathDraft: String?
@@ -147,7 +148,9 @@ struct ExplorerView: View {
         _tabs = State(initialValue: tabs)
         let savedSize = (preferences.object(forKey: DefaultsKey.detailsSize) as? Int).flatMap(DetailsSize.init(rawValue:))
         _detailsSize = State(initialValue: savedSize ?? .standard)
-        _showsDetailsPane = State(initialValue: preferences.bool(forKey: DefaultsKey.showsDetailsPane))
+        let showDetails = preferences.bool(forKey: DefaultsKey.showsDetailsPane)
+        _showsDetailsPane = State(initialValue: showDetails)
+        _detailsPaneRevealed = State(initialValue: showDetails)
     }
 
     var body: some View {
@@ -406,6 +409,13 @@ struct ExplorerView: View {
                     .frame(width: detailsPaneWidth)
                     .overlay(alignment: .leading) { Divider() }
                     .geometryGroup()
+                    .frame(width: detailsPaneRevealed ? detailsPaneWidth : 0, alignment: .leading)
+                    .clipped()
+                    .onAppear {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            detailsPaneRevealed = true
+                        }
+                    }
                     .transition(reduceMotion ? .identity : .move(edge: .trailing))
                 }
             }
@@ -951,8 +961,13 @@ struct ExplorerView: View {
                 sidebarIsVisible.toggle()
             }
         case .toggleDetailsPane:
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                showsDetailsPane.toggle()
+            if showsDetailsPane {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    showsDetailsPane = false
+                }
+                detailsPaneRevealed = false
+            } else {
+                showsDetailsPane = true
             }
             preferences.set(showsDetailsPane, forKey: DefaultsKey.showsDetailsPane)
         case .properties:

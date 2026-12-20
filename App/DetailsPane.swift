@@ -497,20 +497,14 @@ struct DetailsPane: View {
 
     @State private var loader = ItemPropertiesLoader()
 
-    private var subject: DetailsPaneSubject? {
-        DetailsPaneSubject(directory: session.directory, targets: session.commandTargets)
-    }
-
-    private var request: DetailsPaneRequest? {
-        subject.map { DetailsPaneRequest(session: session, subject: $0) }
-    }
-
     private var previewSize: CGFloat {
         width < 235 ? 96 : 128
     }
 
     var body: some View {
-        ScrollView {
+        let subject = DetailsPaneSubject(directory: session.directory, targets: session.commandTargets)
+        let request = subject.map { DetailsPaneRequest(session: session, subject: $0) }
+        return ScrollView {
             if let subject {
                 VStack(alignment: .leading, spacing: 14) {
                     previewHeader(for: subject)
