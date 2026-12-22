@@ -409,6 +409,7 @@
 				"000000000000000000000036",
 				"0000000000000000000000A8",
 				"0000000000000000000000CE",
+				"0000000000000000000000D6",
 			);
 			path = "Tests";
 			sourceTree = "<group>";
@@ -426,6 +427,7 @@
 				"000000000000000000000037",
 				"0000000000000000000000A9",
 				"0000000000000000000000CF",
+				"0000000000000000000000D7",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -498,11 +500,18 @@
 			path = "DetailsPaneUITests.swift";
 			sourceTree = "<group>";
 		};
+		0000000000000000000000D8 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "UITestHelpers.swift";
+			sourceTree = "<group>";
+		};
 		000000000000000000000025 = {
 			isa = "PBXGroup";
 			children = (
 				"000000000000000000000024",
 				"0000000000000000000000D0",
+				"0000000000000000000000D8",
 			);
 			path = "UITests";
 			sourceTree = "<group>";
@@ -515,12 +524,17 @@
 			isa = "PBXBuildFile";
 			fileRef = "0000000000000000000000D0";
 		};
+		0000000000000000000000D9 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000D8";
+		};
 		000000000000000000000027 = {
 			isa = "PBXSourcesBuildPhase";
 			buildActionMask = 2147483647;
 			files = (
 				"000000000000000000000026",
 				"0000000000000000000000D1",
+				"0000000000000000000000D9",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -743,6 +757,16 @@
 		0000000000000000000000CF = {
 			isa = "PBXBuildFile";
 			fileRef = "0000000000000000000000CE";
+		};
+		0000000000000000000000D6 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "TestHelpers.swift";
+			sourceTree = "<group>";
+		};
+		0000000000000000000000D7 = {
+			isa = "PBXBuildFile";
+			fileRef = "0000000000000000000000D6";
 		};
 	};
 	rootObject = "000000000000000000000004";

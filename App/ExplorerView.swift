@@ -68,7 +68,7 @@ struct ExplorerView: View {
         case details(BrowserSession.ID)
     }
 
-    private enum DefaultsKey {
+    fileprivate enum DefaultsKey {
         static let browseLayout = "browseLayout"
         static let detailsSize = "detailsSize"
         static let iconGridSize = "iconGridSize"
@@ -176,7 +176,17 @@ struct ExplorerView: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .ignoresSafeArea(.container, edges: .top)
-        .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: performMenuAction, enabled: menuActions))
+        .background {
+            ExplorerFocusedActions(
+                session: session,
+                isEditingText: isEditingText,
+                browserIsFocused: browserIsFocused,
+                detailsSize: detailsSize,
+                sidebarFavorites: sidebarFavorites,
+                perform: performMenuAction
+            )
+            RenameSelectionObserver(session: session)
+        }
         .background(BrowserInputAliases(
             quickLook: quickLook,
             windowChanged: { windowReference.window = $0 },
@@ -187,32 +197,7 @@ struct ExplorerView: View {
                 return true
             }
         ) { action, eventType in
-            if ExplorerAction.tabActions.contains(action) || action == .editPath {
-                performMenuAction(action)
-                return true
-            }
-            if action == .find {
-                guard available(action) else { return false }
-                performMenuAction(action)
-                return true
-            }
-            if action == .clearSearch {
-                guard !isEditingText || focus == searchFocus,
-                      session.renameDraft == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
-                let clearedTypeSelect = session.clearTypeSelect()
-                if !available(.clearSearch) { return clearedTypeSelect }
-            } else if eventType == .keyDown {
-                guard !isEditingText, action != .back || browserIsFocused else { return false }
-                if ExplorerAction.detailsSizeActions.contains(action) {
-                    guard session.visibleLayout == .details else { return false }
-                    perform(action)
-                    return true
-                }
-            }
-            let targets = session.commandTargets
-            guard available(action, targets: targets) else { return eventType == .keyDown && action == .back }
-            execute(action, targets: targets, inContext: false)
-            return true
+            handleInputAlias(action, eventType: eventType)
         })
         .task {
             guard !Task.isCancelled, session.directory == nil else { return }
@@ -231,11 +216,6 @@ struct ExplorerView: View {
         }
         .onChange(of: session.renameDraft?.source) { previous, current in
             if session === self.session, previous != nil, current == nil, !isEditingText { focusBrowser() }
-        }
-        .onChange(of: session.selection) { _, selection in
-            if session === self.session, let draft = session.renameDraft, selection != [draft.source] {
-                session.cancelRename()
-            }
         }
         .onChange(of: session.id) { quickLook.dismiss() }
         .onChange(of: session.itemScope) { quickLook.dismiss() }
@@ -421,7 +401,15 @@ struct ExplorerView: View {
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { detailPaneContainerWidth = $0 }
             Divider()
-            fileActionBar
+            FileActionBar(
+                session: session,
+                showsDetailsPane: showsDetailsPane,
+                preferences: preferences,
+                canPerform: { available($0) },
+                perform: { perform($0) },
+                setLayout: setLayout,
+                detailsSizeMenuItems: detailsSizeMenuItems
+            )
         }
         .background {
             OperationSheet(session: session, windowPrompt: validWindowPrompt) { restoreFocus(afterPromptFor: session) }
@@ -492,115 +480,6 @@ struct ExplorerView: View {
         .animation(chromeAnimation, value: session.search != nil)
     }
 
-    private var fileActionBar: some View {
-        HStack(spacing: 6) {
-            Button { perform(.newFolder) } label: {
-                Label(ExplorerAction.newFolder.title, systemImage: ExplorerAction.newFolder.icon)
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 6)
-                    .frame(height: 24)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
-            .tint(.primary)
-            .help(ExplorerAction.newFolder.tooltip)
-            .modifier(HoverHighlight())
-            .disabled(!available(.newFolder))
-            Divider().frame(height: 14).padding(.horizontal, 4)
-            chromeButton(.cutFiles)
-            chromeButton(.copyFiles)
-            chromeButton(.pasteFiles)
-            Divider()
-                .frame(height: 14)
-                .padding(.horizontal, 3)
-            chromeButton(.rename)
-            Divider().frame(height: 14).padding(.horizontal, 3)
-            chromeButton(.trash)
-            Spacer(minLength: 0)
-            if session.search == nil, session.directory != nil {
-                ViewThatFits(in: .horizontal) {
-                    Text(session.selection.isEmpty
-                         ? (session.rows.count == 1 ? "1 item" : "\(session.rows.count.formatted()) items")
-                         : "\(session.selection.count.formatted()) of \(session.rows.count.formatted()) selected")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .padding(.trailing, 8)
-                    Color.clear.frame(width: 0, height: 0)
-                }
-            }
-            layoutMenu
-            Divider().frame(height: 14).padding(.horizontal, 3)
-            detailsPaneToggle
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("file-actions")
-    }
-
-    private var detailsPaneToggle: some View {
-        let label = showsDetailsPane ? "Hide Details Pane" : "Show Details Pane"
-        return Button { perform(.toggleDetailsPane) } label: {
-            Label("Details", systemImage: ExplorerAction.toggleDetailsPane.icon)
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 6)
-                .frame(height: 24)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(showsDetailsPane ? Color.accentColor : Color.primary)
-        .background(showsDetailsPane ? Color.accentColor.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 6))
-        .modifier(HoverHighlight())
-        .help("\(label) (⌥⌘I)")
-        .accessibilityLabel(label)
-        .accessibilityValue(showsDetailsPane ? "Shown" : "Hidden")
-        .accessibilityIdentifier("details-pane-toggle")
-        .disabled(!available(.toggleDetailsPane))
-    }
-
-    private var layoutMenu: some View {
-        Menu {
-            if session.visibleLayout == .details {
-                Button("Icon Grid") {
-                    let size = preferences.string(forKey: DefaultsKey.iconGridSize).flatMap(BrowseLayout.IconSize.init(rawValue:))
-                    setLayout(.icons(size ?? .medium))
-                }
-            }
-            Picker("View", selection: Binding(get: { session.visibleLayout }, set: { setLayout($0) })) {
-                Text("Details")
-                    .tag(BrowseLayout.details)
-                    .accessibilityIdentifier("layout-details")
-                Text("Small Icons")
-                    .tag(BrowseLayout.icons(.small))
-                    .accessibilityIdentifier("layout-small")
-                Text("Medium Icons")
-                    .tag(BrowseLayout.icons(.medium))
-                    .accessibilityIdentifier("layout-medium")
-                Text("Large Icons")
-                    .tag(BrowseLayout.icons(.large))
-                    .accessibilityIdentifier("layout-large")
-            }
-            .pickerStyle(.inline)
-            if session.visibleLayout == .details {
-                Divider()
-                detailsSizeMenuItems
-            }
-        } label: {
-            Label("View", systemImage: session.visibleLayout == .details ? "list.bullet" : "square.grid.2x2")
-        }
-        .menuStyle(.borderlessButton)
-        .controlSize(.small)
-        .fixedSize()
-        .padding(.horizontal, 5)
-        .frame(height: 24)
-        .modifier(HoverHighlight())
-        .help("View")
-        .accessibilityIdentifier("browse-layout")
-        .disabled(session.search != nil || session.renameDraft != nil)
-    }
-
     private var detailsSizeMenuItems: DetailsSizeMenuItems {
         DetailsSizeMenuItems(canPerform: { available($0) }, perform: { perform($0) })
     }
@@ -666,8 +545,8 @@ struct ExplorerView: View {
 
     private func searchFeedback(_ search: BrowserSession.Search) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            let status = search.isSearching ? "Searching…" : search.listing.rows.isEmpty ? "No results" :
-                (search.listing.rows.count == 1 ? "1 result" : "\(search.listing.rows.count.formatted()) results")
+            let status = search.isSearching ? "Searching…" : search.rows.isEmpty ? "No results" :
+                (search.rows.count == 1 ? "1 result" : "\(search.rows.count.formatted()) results")
             Text(status)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("search-status")
@@ -727,33 +606,10 @@ struct ExplorerView: View {
     }
 
     private func chromeButton(_ action: ExplorerAction) -> some View {
-        Button { perform(action) } label: {
-            Label(action.title, systemImage: action.icon)
-                .labelStyle(.iconOnly)
-                .frame(width: 26, height: 24)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .modifier(HoverHighlight(destructive: action == .trash))
-        .help(action.tooltip)
-        .accessibilityLabel(action.title)
-        .accessibilityIdentifier(action.title)
-        .disabled(!available(action))
+        ExplorerChromeButton(action: action, enabled: available(action)) { perform(action) }
     }
 
-    private static let textEditorMenuActions = ExplorerAction.tabActions.union([.editPath, .find, .toggleSidebar, .toggleDetailsPane])
-
-    private var menuActions: Set<ExplorerAction> {
-        if isEditingText || session.renameDraft != nil {
-            return available(.find)
-                ? Self.textEditorMenuActions
-                : Self.textEditorMenuActions.subtracting([.find])
-        }
-        let targets = session.commandTargets
-        return Set(ExplorerAction.allCases.filter { action in
-            available(action, targets: targets) && (action != .open || browserIsFocused)
-        })
-    }
+    fileprivate static let textEditorMenuActions = ExplorerAction.tabActions.union([.editPath, .find, .toggleSidebar, .toggleDetailsPane])
 
     private var isEditingText: Bool { pathDraft != nil || focus == searchFocus }
 
@@ -871,10 +727,11 @@ struct ExplorerView: View {
     }
 
     private func available(_ action: ExplorerAction, targets: CommandTargets? = nil, inContext: Bool = false) -> Bool {
-        Self.isActionAvailable(
+        let resolvedTargets = targets ?? (action.usesTargets ? session.commandTargets : CommandTargets(entries: []))
+        return Self.isActionAvailable(
             action,
             session: session,
-            targets: targets ?? session.commandTargets,
+            targets: resolvedTargets,
             isEditingText: isEditingText,
             browserIsFocused: browserIsFocused,
             inContext: inContext,
@@ -886,6 +743,36 @@ struct ExplorerView: View {
     private func performMenuAction(_ action: ExplorerAction) {
         guard menuCommandWindow(allowingTextEditor: Self.textEditorMenuActions.contains(action)) != nil else { return }
         perform(action)
+    }
+
+    private func handleInputAlias(_ action: ExplorerAction, eventType: NSEvent.EventType) -> Bool {
+        switch action {
+        case .newTab, .closeTab, .editPath:
+            performMenuAction(action)
+            return true
+        case .find:
+            guard available(action) else { return false }
+            performMenuAction(action)
+            return true
+        case .clearSearch:
+            guard !isEditingText || focus == searchFocus,
+                  session.renameDraft == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+            let clearedTypeSelect = session.clearTypeSelect()
+            if !available(.clearSearch) { return clearedTypeSelect }
+        default:
+            if eventType == .keyDown {
+                guard !isEditingText, action != .back || browserIsFocused else { return false }
+                if ExplorerAction.detailsSizeActions.contains(action) {
+                    guard session.visibleLayout == .details else { return false }
+                    perform(action)
+                    return true
+                }
+            }
+        }
+        let targets = session.commandTargets
+        guard available(action, targets: targets) else { return eventType == .keyDown && action == .back }
+        execute(action, targets: targets, inContext: false)
+        return true
     }
 
     private func perform(_ action: ExplorerAction, context: CommandTargets? = nil) {
@@ -1120,6 +1007,214 @@ struct ExplorerView: View {
                   session.error == nil, session.directory != nil else { return }
             focusBrowser()
         }
+    }
+}
+
+private struct ExplorerChromeButton: View {
+    let action: ExplorerAction
+    let enabled: Bool
+    let perform: () -> Void
+
+    var body: some View {
+        Button(action: perform) {
+            Label(action.title, systemImage: action.icon)
+                .labelStyle(.iconOnly)
+                .frame(width: 26, height: 24)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .modifier(HoverHighlight(destructive: action == .trash))
+        .help(action.tooltip)
+        .accessibilityLabel(action.title)
+        .accessibilityIdentifier(action.title)
+        .disabled(!enabled)
+    }
+}
+
+private struct ExplorerFocusedActions: View {
+    let session: BrowserSession
+    let isEditingText: Bool
+    let browserIsFocused: Bool
+    let detailsSize: DetailsSize
+    let sidebarFavorites: SidebarFavorites
+    let perform: (ExplorerAction) -> Void
+
+    private var enabledActions: Set<ExplorerAction> {
+        if isEditingText || session.renameDraft != nil {
+            let findAvailable = ExplorerView.isActionAvailable(
+                .find,
+                session: session,
+                targets: CommandTargets(entries: []),
+                isEditingText: isEditingText,
+                browserIsFocused: browserIsFocused,
+                detailsSize: detailsSize,
+                canAddFavorite: { sidebarFavorites.canAdd($0) }
+            )
+            return findAvailable
+                ? ExplorerView.textEditorMenuActions
+                : ExplorerView.textEditorMenuActions.subtracting([.find])
+        }
+        let targets = session.commandTargets
+        return Set(ExplorerAction.allCases.filter { action in
+            ExplorerView.isActionAvailable(
+                action,
+                session: session,
+                targets: targets,
+                isEditingText: isEditingText,
+                browserIsFocused: browserIsFocused,
+                detailsSize: detailsSize,
+                canAddFavorite: { sidebarFavorites.canAdd($0) }
+            ) && (action != .open || browserIsFocused)
+        })
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .focusedSceneValue(\.explorerActions, ExplorerWindowActions(perform: perform, enabled: enabledActions))
+    }
+}
+
+private struct RenameSelectionObserver: View {
+    let session: BrowserSession
+
+    var body: some View {
+        if let draft = session.renameDraft {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onChange(of: session.selection) { _, selection in
+                    if session.renameDraft === draft, selection != [draft.source] {
+                        session.cancelRename()
+                    }
+                }
+        }
+    }
+}
+
+private struct FileActionBar: View {
+    let session: BrowserSession
+    let showsDetailsPane: Bool
+    let preferences: UserDefaults
+    let canPerform: (ExplorerAction) -> Bool
+    let perform: (ExplorerAction) -> Void
+    let setLayout: (BrowseLayout) -> Void
+    let detailsSizeMenuItems: DetailsSizeMenuItems
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { perform(.newFolder) } label: {
+                Label(ExplorerAction.newFolder.title, systemImage: ExplorerAction.newFolder.icon)
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .frame(height: 24)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .tint(.primary)
+            .help(ExplorerAction.newFolder.tooltip)
+            .modifier(HoverHighlight())
+            .disabled(!canPerform(.newFolder))
+            Divider().frame(height: 14).padding(.horizontal, 4)
+            actionButton(.cutFiles)
+            actionButton(.copyFiles)
+            actionButton(.pasteFiles)
+            Divider()
+                .frame(height: 14)
+                .padding(.horizontal, 3)
+            actionButton(.rename)
+            Divider().frame(height: 14).padding(.horizontal, 3)
+            actionButton(.trash)
+            Spacer(minLength: 0)
+            if session.search == nil, session.directory != nil {
+                ViewThatFits(in: .horizontal) {
+                    Text(session.selection.isEmpty
+                         ? (session.rows.count == 1 ? "1 item" : "\(session.rows.count.formatted()) items")
+                         : "\(session.selection.count.formatted()) of \(session.rows.count.formatted()) selected")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .padding(.trailing, 8)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+            }
+            layoutMenu
+            Divider().frame(height: 14).padding(.horizontal, 3)
+            detailsPaneToggle
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("file-actions")
+    }
+
+    private func actionButton(_ action: ExplorerAction) -> some View {
+        ExplorerChromeButton(action: action, enabled: canPerform(action)) { perform(action) }
+    }
+
+    private var detailsPaneToggle: some View {
+        let label = showsDetailsPane ? "Hide Details Pane" : "Show Details Pane"
+        return Button { perform(.toggleDetailsPane) } label: {
+            Label("Details", systemImage: ExplorerAction.toggleDetailsPane.icon)
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 6)
+                .frame(height: 24)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(showsDetailsPane ? Color.accentColor : Color.primary)
+        .background(showsDetailsPane ? Color.accentColor.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 6))
+        .modifier(HoverHighlight())
+        .help("\(label) (⌥⌘I)")
+        .accessibilityLabel(label)
+        .accessibilityValue(showsDetailsPane ? "Shown" : "Hidden")
+        .accessibilityIdentifier("details-pane-toggle")
+        .disabled(!canPerform(.toggleDetailsPane))
+    }
+
+    private var layoutMenu: some View {
+        Menu {
+            if session.visibleLayout == .details {
+                Button("Icon Grid") {
+                    let size = preferences.string(forKey: ExplorerView.DefaultsKey.iconGridSize).flatMap(BrowseLayout.IconSize.init(rawValue:))
+                    setLayout(.icons(size ?? .medium))
+                }
+            }
+            Picker("View", selection: Binding(get: { session.visibleLayout }, set: { setLayout($0) })) {
+                Text("Details")
+                    .tag(BrowseLayout.details)
+                    .accessibilityIdentifier("layout-details")
+                Text("Small Icons")
+                    .tag(BrowseLayout.icons(.small))
+                    .accessibilityIdentifier("layout-small")
+                Text("Medium Icons")
+                    .tag(BrowseLayout.icons(.medium))
+                    .accessibilityIdentifier("layout-medium")
+                Text("Large Icons")
+                    .tag(BrowseLayout.icons(.large))
+                    .accessibilityIdentifier("layout-large")
+            }
+            .pickerStyle(.inline)
+            if session.visibleLayout == .details {
+                Divider()
+                detailsSizeMenuItems
+            }
+        } label: {
+            Label("View", systemImage: session.visibleLayout == .details ? "list.bullet" : "square.grid.2x2")
+        }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .fixedSize()
+        .padding(.horizontal, 5)
+        .frame(height: 24)
+        .modifier(HoverHighlight())
+        .help("View")
+        .accessibilityIdentifier("browse-layout")
+        .disabled(session.search != nil || session.renameDraft != nil)
     }
 }
 

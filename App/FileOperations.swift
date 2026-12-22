@@ -433,23 +433,51 @@ enum FileOperations {
         default: return nil
         }
 
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
-        var complete = true
-        guard let contents = FileManager.default.enumerator(at: source, includingPropertiesForKeys: Array(keys), errorHandler: { _, _ in
-            complete = false
-            return false
-        }) else { return nil }
+        return regularFileSize(in: source, isCancelled: { job.isCanceling })
+    }
 
-        var total: Int64 = 0
-        for case let item as URL in contents {
-            guard !job.isCanceling, let values = try? item.resourceValues(forKeys: keys) else { return nil }
-            if values.isSymbolicLink == true || values.isDirectory == true { continue }
-            guard values.isRegularFile == true, let size = values.fileSize else { return nil }
-            let (sum, overflow) = total.addingReportingOverflow(Int64(size))
-            if overflow { return nil }
-            total = sum
+    static func regularFileSize(
+        in directory: URL,
+        skipNonRegularFiles: Bool = false,
+        isCancelled: () -> Bool = { false }
+    ) -> Int64? {
+        guard !isCancelled() else { return nil }
+        return directory.withUnsafeFileSystemRepresentation { rootPath in
+            guard let rootPath, let pathCopy = strdup(rootPath) else { return nil }
+            defer { free(pathCopy) }
+            var paths: [UnsafeMutablePointer<CChar>?] = [pathCopy, nil]
+            guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return nil }
+            defer { fts_close(tree) }
+
+            var total: Int64 = 0
+            errno = 0
+            while let node = fts_read(tree) {
+                guard !isCancelled() else { return nil }
+                let info = Int32(node.pointee.fts_info)
+                if node.pointee.fts_level == 0 {
+                    if info == FTS_DNR || info == FTS_ERR || info == FTS_NS { return nil }
+                    continue
+                }
+                switch info {
+                case FTS_D, FTS_DP, FTS_SL, FTS_SLNONE:
+                    continue
+                case FTS_F:
+                    guard let statPointer = node.pointee.fts_statp else { return nil }
+                    let (sum, overflow) = total.addingReportingOverflow(Int64(statPointer.pointee.st_size))
+                    if overflow { return nil }
+                    total = sum
+                case FTS_DEFAULT:
+                    if skipNonRegularFiles { continue }
+                    return nil
+                case FTS_DNR, FTS_ERR, FTS_NS, FTS_DC:
+                    return nil
+                default:
+                    continue
+                }
+            }
+            if errno != 0 { return nil }
+            return !isCancelled() ? total : nil
         }
-        return complete ? total : nil
     }
 
     static func matchingDirectoryPaths(_ candidates: Set<URL>, affected: Set<URL>) async -> Set<String> {

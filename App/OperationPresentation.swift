@@ -190,9 +190,9 @@ struct OperationSheet: View {
         case let .application(.open, reason):
             return "Couldn’t open “\(name)”. \(reason)"
         case let .application(.openWith(application), reason):
-            return "Couldn’t open “\(name)” with \(application.deletingPathExtension().lastPathComponent). \(reason)"
+            return "Couldn’t open “\(name)” with \(application.applicationDisplayName). \(reason)"
         case let .application(.setDefault(application), reason):
-            return "Couldn’t set \(application.deletingPathExtension().lastPathComponent) as the default app for files of the same type as “\(name)”. \(reason)"
+            return "Couldn’t set \(application.applicationDisplayName) as the default app for files of the same type as “\(name)”. \(reason)"
         case let .clipboard(operation):
             let verb = operation == .move ? "cut" : "copy"
             return "Couldn’t \(verb) \(name) to the clipboard. The clipboard rejected the file."
@@ -505,9 +505,7 @@ private final class SheetWindow: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .function, .numericPad])
-        if modifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
+        if event.normalizedCommandModifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
             cancel?()
             return true
         }

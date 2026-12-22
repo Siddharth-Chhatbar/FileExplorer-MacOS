@@ -49,6 +49,18 @@ enum ExplorerAction: CaseIterable {
     var title: String { metadata.title }
     var icon: String { metadata.icon }
     var shortcut: KeyboardShortcut? { metadata.shortcut }
+    var usesTargets: Bool {
+        switch self {
+        case .open, .rename, .quickLook, .trash, .copyFiles, .cutFiles, .copyPath, .share,
+             .openInTerminal, .openInCodeEditor, .addToFavorites:
+            true
+        case .back, .forward, .parent, .editPath, .find, .clearSearch, .pasteFiles,
+             .newTab, .closeTab, .increaseDetailsSize, .decreaseDetailsSize,
+             .toggleSidebar, .toggleDetailsPane, .copyCurrentFolderPath,
+             .refresh, .newFolder, .properties:
+            false
+        }
+    }
 
     private var metadata: (title: String, icon: String, shortcut: KeyboardShortcut?) {
         switch self {
@@ -104,6 +116,12 @@ enum ExplorerAction: CaseIterable {
     }
 }
 
+extension URL {
+    var applicationDisplayName: String {
+        deletingPathExtension().lastPathComponent
+    }
+}
+
 enum DevelopmentApplication {
     case terminal, codeEditor
 
@@ -153,7 +171,7 @@ struct FileContextActions {
         @MainActor var title: String {
             switch self {
             case let .explorer(action): action.title
-            case let .openWith(url): FileContextActions.applicationName(url)
+            case let .openWith(url): url.applicationDisplayName
             case .selectDefaultApplication: "Select Default App…"
             case .share: "Share"
             }
@@ -262,7 +280,7 @@ struct FileContextActions {
     static func defaultApplicationChoices(for file: URL, from applications: [URL]) -> (items: [NSMenuItem], selectedIndex: Int) {
         let current = NSWorkspace.shared.urlForApplication(toOpen: file)
         let items = applications.map { application in
-            let item = NSMenuItem(title: applicationName(application), action: nil, keyEquivalent: "")
+            let item = NSMenuItem(title: application.applicationDisplayName, action: nil, keyEquivalent: "")
             item.image = applicationIcon(application)
             return item
         }
@@ -274,10 +292,6 @@ struct FileContextActions {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         icon.size = NSSize(width: 16, height: 16)
         return icon
-    }
-
-    private static func applicationName(_ url: URL) -> String {
-        url.deletingPathExtension().lastPathComponent
     }
 
     private final class Item: NSMenuItem {
@@ -367,15 +381,36 @@ final class FileClipboard {
     }
 
     static let shared = FileClipboard(pasteboard: .general)
+    static let defaultActivePollInterval: Duration = .milliseconds(250)
 
     private let pasteboard: NSPasteboard
+    private let notificationCenter: NotificationCenter
+    private let isApplicationActive: () -> Bool
+    private let activePollInterval: Duration
     private var pendingCut: PendingCut?
-    @ObservationIgnored private var observation: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var pollTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [any NSObjectProtocol] = []
 
     var pendingURLs: Set<URL> { Set(pendingCut?.sources ?? []) }
+    var isPolling: Bool { pollTask != nil }
 
-    init(pasteboard: NSPasteboard) {
+    init(
+        pasteboard: NSPasteboard,
+        notificationCenter: NotificationCenter = .default,
+        activePollInterval: Duration = FileClipboard.defaultActivePollInterval,
+        isApplicationActive: @escaping () -> Bool = { NSApp?.isActive ?? false }
+    ) {
         self.pasteboard = pasteboard
+        self.notificationCenter = notificationCenter
+        self.activePollInterval = activePollInterval
+        self.isApplicationActive = isApplicationActive
+    }
+
+    deinit {
+        pollTask?.cancel()
+        for observer in lifecycleObservers {
+            notificationCenter.removeObserver(observer)
+        }
     }
 
     func writePaths(_ urls: [URL]) -> Bool {
@@ -393,12 +428,9 @@ final class FileClipboard {
         if operation == .move, generation == pasteboard.changeCount {
             var seen: Set<URL> = []
             pendingCut = PendingCut(generation: generation, sources: urls.filter { seen.insert($0).inserted })
-            observation = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    guard !Task.isCancelled, let self, pendingCut != nil else { return }
-                    checkGeneration()
-                }
+            startLifecycleObservation()
+            if isApplicationActive() {
+                startPolling()
             }
         }
         return true
@@ -425,9 +457,76 @@ final class FileClipboard {
         pendingCut?.sources.removeAll { succeeded.contains($0) }
         pendingCut?.inFlight.subtract(move.sources)
         if pendingCut?.sources.isEmpty == true {
-            observation?.cancel()
-            observation = nil
+            stopMonitoring()
         }
+    }
+
+    private func startLifecycleObservation() {
+        guard lifecycleObservers.isEmpty else { return }
+        let didBecomeActive = notificationCenter.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleApplicationDidBecomeActive()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleApplicationDidBecomeActive()
+                }
+            }
+        }
+        let didResignActive = notificationCenter.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.stopPolling()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.stopPolling()
+                }
+            }
+        }
+        lifecycleObservers = [didBecomeActive, didResignActive]
+    }
+
+    private func handleApplicationDidBecomeActive() {
+        checkGeneration()
+        guard let pendingCut, !pendingCut.sources.isEmpty else { return }
+        startPolling()
+    }
+
+    private func startPolling() {
+        guard pollTask == nil else { return }
+        let interval = activePollInterval
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self, let pendingCut = self.pendingCut, !pendingCut.sources.isEmpty else {
+                    return
+                }
+                checkGeneration()
+            }
+        }
+    }
+
+    private func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func stopMonitoring() {
+        stopPolling()
+        for observer in lifecycleObservers {
+            notificationCenter.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
     }
 
     private func checkGeneration() {
@@ -437,13 +536,17 @@ final class FileClipboard {
     }
 
     private func clearPendingCut() {
-        observation?.cancel()
-        observation = nil
+        stopMonitoring()
         pendingCut = nil
     }
 }
 
 extension NSEvent {
+    var normalizedCommandModifiers: NSEvent.ModifierFlags {
+        modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .function, .numericPad])
+    }
+
     func typeSelectCharacters(acceptingSpace: Bool = true) -> String? {
         guard type == .keyDown,
               modifierFlags.intersection([.command, .control, .option]).isEmpty,
@@ -515,59 +618,50 @@ struct BrowserInputAliases: NSViewRepresentable {
                 return coordinator?.handle?(action, event.type) == true ? nil : event
             }
 
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                .subtracting([.capsLock, .function, .numericPad])
-            let key = event.charactersIgnoringModifiers?.lowercased()
-            if modifiers == .command, key == "t" || key == "w" {
-                let action: ExplorerAction = key == "t" ? .newTab : .closeTab
-                return coordinator?.handle?(action, event.type) == true ? nil : event
+            let inTextEditor = window.firstResponder is NSTextView
+            if !inTextEditor,
+               event.keyCode == UInt16(kVK_Space),
+               event.normalizedCommandModifiers.isEmpty,
+               coordinator?.handleSpace?() == true {
+                return nil
             }
-            if modifiers == .command, key == "f" {
-                return coordinator?.handle?(.find, event.type) == true ? nil : event
-            }
-            if modifiers == .command, key == "l" {
-                return coordinator?.handle?(.editPath, event.type) == true ? nil : event
-            }
-            if modifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
-                return coordinator?.handle?(.clearSearch, event.type) == true ? nil : event
-            }
-            guard !(window.firstResponder is NSTextView) else { return event }
-
-            let action: ExplorerAction
-            if modifiers == .option, key == "d" {
-                action = .editPath
-            } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Space) {
-                if coordinator?.handleSpace?() == true { return nil }
-                guard !event.isARepeat else { return event }
-                action = .quickLook
-            } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_F2) {
-                action = .rename
-            } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {
-                action = .back
-            } else if modifiers == .command, event.keyCode == UInt16(kVK_Delete) {
-                action = .trash
-            } else if modifiers == .command, key == "c" {
-                action = .copyFiles
-            } else if modifiers == [.command, .shift], key == "c" {
-                action = .copyPath
-            } else if modifiers == [.command, .shift], key == "n" {
-                guard !event.isARepeat else { return event }
-                action = .newFolder
-            } else if modifiers == .command, key == "x" {
-                action = .cutFiles
-            } else if modifiers == .command, key == "v" {
-                action = .pasteFiles
-            } else if modifiers == .command, key == "-" {
-                action = .decreaseDetailsSize
-            } else if (modifiers == .command && (key == "=" || key == "+"))
-                        || (modifiers == [.command, .shift] && event.characters == "+") {
-                action = .increaseDetailsSize
-            } else {
-                return event
-            }
+            guard let action = Self.keyAction(for: event, inTextEditor: inTextEditor) else { return event }
             return coordinator?.handle?(action, event.type) == true ? nil : event
         }
         return view
+    }
+
+    static func keyAction(for event: NSEvent, inTextEditor: Bool) -> ExplorerAction? {
+        let modifiers = event.normalizedCommandModifiers
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        let keyCode = Int(event.keyCode)
+
+        switch (modifiers, key, keyCode) {
+        case (.command, "t", _): return .newTab
+        case (.command, "w", _): return .closeTab
+        case (.command, "f", _): return .find
+        case (.command, "l", _): return .editPath
+        case ([], _, kVK_Escape): return .clearSearch
+        default: break
+        }
+        guard !inTextEditor else { return nil }
+
+        switch (modifiers, key, keyCode) {
+        case (.option, "d", _): return .editPath
+        case ([], _, kVK_Space) where !event.isARepeat: return .quickLook
+        case ([], _, kVK_F2): return .rename
+        case ([], _, kVK_Delete): return .back
+        case (.command, _, kVK_Delete): return .trash
+        case (.command, "c", _): return .copyFiles
+        case ([.command, .shift], "c", _): return .copyPath
+        case ([.command, .shift], "n", _) where !event.isARepeat: return .newFolder
+        case (.command, "x", _): return .cutFiles
+        case (.command, "v", _): return .pasteFiles
+        case (.command, "-", _): return .decreaseDetailsSize
+        case (.command, "=", _), (.command, "+", _): return .increaseDetailsSize
+        case ([.command, .shift], _, _) where event.characters == "+": return .increaseDetailsSize
+        default: return nil
+        }
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {

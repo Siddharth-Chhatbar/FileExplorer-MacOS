@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ImageIO
 import Observation
 import SwiftUI
@@ -34,7 +35,7 @@ enum DetailsPaneSubject: Equatable, Hashable, Sendable {
         case let .single(entry):
             entry.name
         case let .multiple(entries):
-            "\(entries.count.formatted()) items selected"
+            ItemProperties.selectionSummary(count: entries.count)
         }
     }
 
@@ -113,14 +114,15 @@ struct ItemProperties: Equatable, Sendable {
     let imageDimensions: PixelDimensions?
 
     static func load(for subject: DetailsPaneSubject) async -> ItemProperties {
-        let initiallyCancelled = Task.isCancelled
-        let worker = Task.detached(priority: .userInitiated) {
-            read(for: subject, initiallyCancelled: initiallyCancelled)
-        }
-        return await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
+        await load(for: subject, includeCurrentFolderCount: true)
+    }
+
+    static func load(for subject: DetailsPaneSubject, includeCurrentFolderCount: Bool) async -> ItemProperties {
+        await withTaskGroup(of: ItemProperties.self) { group in
+            group.addTask(priority: .userInitiated) {
+                read(for: subject, includeCurrentFolderCount: includeCurrentFolderCount)
+            }
+            return await group.next() ?? read(for: subject, includeCurrentFolderCount: includeCurrentFolderCount)
         }
     }
 
@@ -130,9 +132,25 @@ struct ItemProperties: Equatable, Sendable {
         return name.isEmpty ? url.path : name
     }
 
+    static func parentPath(for url: URL) -> String {
+        url.path == "/" ? "/" : url.deletingLastPathComponent().path
+    }
+
     static func itemCountLabel(_ count: Int) -> String {
         if count == 0 { return "No visible items" }
         return count == 1 ? "1 item" : "\(count.formatted()) items"
+    }
+
+    static func selectionCountLabel(_ count: Int) -> String {
+        "\(count.formatted()) items"
+    }
+
+    static func selectionSummary(count: Int) -> String {
+        "\(selectionCountLabel(count)) selected"
+    }
+
+    static func byteCountLabel(_ size: Int64) -> String {
+        size.formatted(.byteCount(style: .file))
     }
 
     static func formatPermissions(_ mode: Int) -> String {
@@ -151,7 +169,7 @@ struct ItemProperties: Equatable, Sendable {
         .fileSizeKey, .creationDateKey, .contentModificationDateKey
     ]
 
-    private static func read(for subject: DetailsPaneSubject, initiallyCancelled: Bool = false) -> ItemProperties {
+    private static func read(for subject: DetailsPaneSubject, includeCurrentFolderCount: Bool) -> ItemProperties {
         switch subject {
         case let .folder(url):
             readSingle(
@@ -159,9 +177,9 @@ struct ItemProperties: Equatable, Sendable {
                 name: folderDisplayName(for: url),
                 kind: "Folder",
                 isFolder: true,
+                includeFolderItemCount: includeCurrentFolderCount,
                 fallbackSize: nil,
-                fallbackModified: nil,
-                initiallyCancelled: initiallyCancelled
+                fallbackModified: nil
             )
         case let .single(entry):
             readSingle(
@@ -169,17 +187,13 @@ struct ItemProperties: Equatable, Sendable {
                 name: entry.name,
                 kind: entry.kind,
                 isFolder: entry.isFolder,
+                includeFolderItemCount: true,
                 fallbackSize: entry.size,
-                fallbackModified: entry.modified,
-                initiallyCancelled: initiallyCancelled
+                fallbackModified: entry.modified
             )
         case let .multiple(entries):
-            readMultiple(entries, initiallyCancelled: initiallyCancelled)
+            readMultiple(entries)
         }
-    }
-
-    private static func isCancelled(_ initiallyCancelled: Bool) -> Bool {
-        initiallyCancelled || Task.isCancelled
     }
 
     private static func readSingle(
@@ -187,19 +201,19 @@ struct ItemProperties: Equatable, Sendable {
         name: String,
         kind: String,
         isFolder: Bool,
+        includeFolderItemCount: Bool,
         fallbackSize: Int?,
-        fallbackModified: Date?,
-        initiallyCancelled: Bool
+        fallbackModified: Date?
     ) -> ItemProperties {
         var freshURL = url
         freshURL.removeAllCachedResourceValues()
         let values = try? freshURL.resourceValues(forKeys: metadataKeys)
         let isDirectory = isFolder || (values?.isDirectory == true && values?.isSymbolicLink != true && values?.isPackage != true)
         let isRegularFile = values?.isRegularFile == true && values?.isSymbolicLink != true
-        let location = url.path == "/" ? "/" : url.deletingLastPathComponent().path
+        let location = parentPath(for: url)
         let size: Int64? = isDirectory ? nil : (values?.fileSize ?? fallbackSize).map(Int64.init)
         let folderItemCount: Int?
-        if isDirectory, !isCancelled(initiallyCancelled) {
+        if isDirectory, includeFolderItemCount, !Task.isCancelled {
             folderItemCount = try? FileManager.default.contentsOfDirectory(
                 at: url,
                 includingPropertiesForKeys: nil,
@@ -211,15 +225,13 @@ struct ItemProperties: Equatable, Sendable {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let permissions = (attributes?[.posixPermissions] as? NSNumber).map { formatPermissions($0.intValue) }
         let defaultApplication: String?
-        if !isDirectory, !isCancelled(initiallyCancelled) {
-            defaultApplication = NSWorkspace.shared.urlForApplication(toOpen: url)?
-                .deletingPathExtension()
-                .lastPathComponent
+        if !isDirectory, !Task.isCancelled {
+            defaultApplication = NSWorkspace.shared.urlForApplication(toOpen: url)?.applicationDisplayName
         } else {
             defaultApplication = nil
         }
         let imageDimensions: PixelDimensions?
-        if isRegularFile, !isCancelled(initiallyCancelled), isImageFile(url) {
+        if isRegularFile, !Task.isCancelled, isImageFile(url) {
             imageDimensions = readImageDimensions(at: url)
         } else {
             imageDimensions = nil
@@ -240,18 +252,20 @@ struct ItemProperties: Equatable, Sendable {
         )
     }
 
-    private static let sizeKeys: Set<URLResourceKey> = [
-        .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey
-    ]
+    private enum InspectedKind {
+        case regularFile(Int64)
+        case directory
+        case other
+    }
 
-    private static func readMultiple(_ entries: [FileEntry], initiallyCancelled: Bool) -> ItemProperties {
-        let totalSize = combinedSize(for: entries, initiallyCancelled: initiallyCancelled)
+    private static func readMultiple(_ entries: [FileEntry]) -> ItemProperties {
+        let totalSize = combinedSize(for: entries)
         let parents = Set(entries.map(\.containingFolder))
         let commonParent = parents.count == 1 ? parents.first?.path : nil
         let kinds = Set(entries.map(\.kind))
         let kind = kinds.count == 1 ? (kinds.first ?? "Multiple Types") : "Multiple Types"
         return ItemProperties(
-            name: "\(entries.count.formatted()) items selected",
+            name: selectionSummary(count: entries.count),
             kind: kind,
             fullPath: commonParent,
             location: commonParent ?? "Multiple Locations",
@@ -266,84 +280,127 @@ struct ItemProperties: Equatable, Sendable {
         )
     }
 
-    private static func combinedSize(for entries: [FileEntry], initiallyCancelled: Bool) -> Int64? {
-        guard !entries.isEmpty, !isCancelled(initiallyCancelled) else { return nil }
-        var inspected: [(url: URL, path: String, isDirectory: Bool, isRegularFile: Bool, isSymbolicLink: Bool, fileSize: Int?)] = []
-        inspected.reserveCapacity(entries.count)
-        var directoryPrefixes: [String] = []
+    private static func combinedSize(for entries: [FileEntry]) -> Int64? {
+        guard !entries.isEmpty, !Task.isCancelled else { return nil }
+        var items: [(url: URL, kind: InspectedKind)] = []
+        items.reserveCapacity(entries.count)
+        var directoryPaths: Set<String> = []
+        var regularTotal: Int64 = 0
+        var hasCountedRegularFile = false
+        var hasOther = false
+        var regularOverflow = false
 
         for entry in entries {
-            guard !isCancelled(initiallyCancelled) else { return nil }
-            var freshURL = entry.url
-            freshURL.removeAllCachedResourceValues()
-            guard let values = try? freshURL.resourceValues(forKeys: sizeKeys) else { return nil }
-            let isSymbolicLink = values.isSymbolicLink == true
-            let isDirectory = !isSymbolicLink && values.isDirectory == true
-            let isRegularFile = !isSymbolicLink && values.isRegularFile == true
-            let path = entry.url.standardizedFileURL.path
-            inspected.append((entry.url, path, isDirectory, isRegularFile, isSymbolicLink, values.fileSize))
-            if isDirectory {
-                directoryPrefixes.append(path == "/" ? "/" : path + "/")
+            guard !Task.isCancelled else { return nil }
+            var info = stat()
+            let statResult: Int32 = entry.url.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return -1 }
+                return lstat(path, &info)
+            }
+            guard statResult == 0 else { return nil }
+
+            switch info.st_mode & S_IFMT {
+            case S_IFLNK:
+                continue
+            case S_IFDIR:
+                directoryPaths.insert(normalizedPath(for: entry.url))
+                items.append((entry.url, .directory))
+            case S_IFREG:
+                let fileSize = Int64(info.st_size)
+                if directoryPaths.isEmpty, !regularOverflow {
+                    let (sum, overflow) = regularTotal.addingReportingOverflow(fileSize)
+                    if overflow {
+                        regularOverflow = true
+                    } else {
+                        regularTotal = sum
+                        hasCountedRegularFile = true
+                    }
+                }
+                items.append((entry.url, .regularFile(fileSize)))
+            default:
+                hasOther = true
+                items.append((entry.url, .other))
             }
         }
 
+        if directoryPaths.isEmpty {
+            return !hasOther && !regularOverflow && hasCountedRegularFile && !Task.isCancelled ? regularTotal : nil
+        }
+
+        var ancestorCache: [String: Bool] = [:]
         var total: Int64 = 0
         var hasCountedItem = false
-        for item in inspected {
-            guard !isCancelled(initiallyCancelled) else { return nil }
-            if directoryPrefixes.contains(where: { item.path != $0 && item.path.hasPrefix($0) }) {
+        for item in items {
+            guard !Task.isCancelled else { return nil }
+            let path = normalizedPath(for: item.url)
+            if hasAncestor(ofPath: path, in: directoryPaths, cache: &ancestorCache) {
                 continue
             }
-            if item.isSymbolicLink {
-                continue
-            }
-            if item.isDirectory {
-                guard let folderSize = directoryRegularFileSize(at: item.url, initiallyCancelled: initiallyCancelled) else {
+            switch item.kind {
+            case .directory:
+                guard let folderSize = FileOperations.regularFileSize(
+                    in: item.url,
+                    skipNonRegularFiles: true,
+                    isCancelled: { Task.isCancelled }
+                ) else {
                     return nil
                 }
                 let (sum, overflow) = total.addingReportingOverflow(folderSize)
                 if overflow { return nil }
                 total = sum
                 hasCountedItem = true
-            } else if item.isRegularFile {
-                guard let fileSize = item.fileSize else { return nil }
-                let (sum, overflow) = total.addingReportingOverflow(Int64(fileSize))
+            case let .regularFile(fileSize):
+                let (sum, overflow) = total.addingReportingOverflow(fileSize)
                 if overflow { return nil }
                 total = sum
                 hasCountedItem = true
-            } else {
+            case .other:
                 return nil
             }
         }
-        return hasCountedItem && !isCancelled(initiallyCancelled) ? total : nil
+        return hasCountedItem && !Task.isCancelled ? total : nil
     }
 
-    private static func directoryRegularFileSize(at directory: URL, initiallyCancelled: Bool) -> Int64? {
-        var complete = true
-        guard let enumerator = FileManager.default.enumerator(
-            at: directory,
-            includingPropertiesForKeys: Array(sizeKeys),
-            options: [],
-            errorHandler: { _, _ in
-                complete = false
-                return false
-            }
-        ) else { return nil }
-
-        var total: Int64 = 0
-        while let item = enumerator.nextObject() as? URL {
-            guard !isCancelled(initiallyCancelled) else { return nil }
-            guard let values = try? item.resourceValues(forKeys: sizeKeys) else { return nil }
-            if values.isSymbolicLink == true || values.isDirectory == true {
-                continue
-            }
-            guard values.isRegularFile == true else { continue }
-            guard let size = values.fileSize else { return nil }
-            let (sum, overflow) = total.addingReportingOverflow(Int64(size))
-            if overflow { return nil }
-            total = sum
+    private static func normalizedPath(for url: URL) -> String {
+        let raw = url.path
+        let path: String
+        if raw.hasPrefix("/"),
+           !raw.contains("//"),
+           !raw.contains("/./"),
+           !raw.contains("/../"),
+           !raw.hasSuffix("/."),
+           !raw.hasSuffix("/..") {
+            path = raw
+        } else {
+            path = url.standardizedFileURL.path
         }
-        return complete && !isCancelled(initiallyCancelled) ? total : nil
+        return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
+
+    private static func hasAncestor(
+        ofPath path: String,
+        in directoryPaths: Set<String>,
+        cache: inout [String: Bool]
+    ) -> Bool {
+        guard path != "/" else { return false }
+        return isOrHasAncestor(parentDirectoryPath(of: path), in: directoryPaths, cache: &cache)
+    }
+
+    private static func isOrHasAncestor(
+        _ path: String,
+        in directoryPaths: Set<String>,
+        cache: inout [String: Bool]
+    ) -> Bool {
+        if let cached = cache[path] { return cached }
+        let matched = directoryPaths.contains(path)
+            || (path != "/" && isOrHasAncestor(parentDirectoryPath(of: path), in: directoryPaths, cache: &cache))
+        cache[path] = matched
+        return matched
+    }
+
+    private static func parentDirectoryPath(of path: String) -> String {
+        guard let slash = path.lastIndex(of: "/"), slash != path.startIndex else { return "/" }
+        return String(path[..<slash])
     }
 
     private static func isImageFile(_ url: URL) -> Bool {
@@ -495,7 +552,9 @@ struct DetailsPane: View {
     let onShare: (URL) -> Void
     let onProperties: (DetailsPaneSubject, ItemProperties?) -> Void
 
-    @State private var loader = ItemPropertiesLoader()
+    @State private var loader = ItemPropertiesLoader { subject in
+        await ItemProperties.load(for: subject, includeCurrentFolderCount: false)
+    }
 
     private var previewSize: CGFloat {
         width < 235 ? 96 : 128
@@ -550,7 +609,7 @@ struct DetailsPane: View {
                         RoundedRectangle(cornerRadius: 10)
                             .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6))
                     }
-                previewVisual(for: subject)
+                DetailsSubjectIcon(subject: subject, size: previewSize, fallbackSymbolSize: previewSize * 0.48)
                     .padding(12)
             }
             .frame(maxWidth: .infinity)
@@ -562,19 +621,6 @@ struct DetailsPane: View {
                 .truncationMode(.middle)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("details-pane-title")
-        }
-    }
-
-    @ViewBuilder
-    private func previewVisual(for subject: DetailsPaneSubject) -> some View {
-        if let entry = subject.previewEntry {
-            FileEntryIcon(entry: entry, size: previewSize, showsPreview: !entry.isFolder)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: subject.allFolders ? "folder.fill" : "doc.on.doc.fill")
-                .font(.system(size: previewSize * 0.48, weight: .regular))
-                .foregroundStyle(BrowserChrome.icon)
-                .accessibilityHidden(true)
         }
     }
 
@@ -613,10 +659,10 @@ struct DetailsPane: View {
             switch subject {
             case let .folder(url):
                 metadataRow("Type", value: properties?.kind ?? "Folder", identifier: "details-pane-kind")
-                if let count = session.snapshot?.listing.rows.count ?? properties?.folderItemCount {
+                if let count = session.snapshot?.rows.count ?? properties?.folderItemCount {
                     metadataRow("Items", value: ItemProperties.itemCountLabel(count), identifier: "details-pane-items")
                 }
-                metadataRow("Location", value: properties?.location ?? (url.path == "/" ? "/" : url.deletingLastPathComponent().path), identifier: "details-pane-location")
+                metadataRow("Location", value: properties?.location ?? ItemProperties.parentPath(for: url), identifier: "details-pane-location")
                 if let modified = properties?.modified {
                     metadataRow("Date modified", value: Self.shortDate(modified), identifier: "details-pane-modified")
                 }
@@ -630,7 +676,7 @@ struct DetailsPane: View {
                         metadataRow("Items", value: ItemProperties.itemCountLabel(count), identifier: "details-pane-items")
                     }
                 } else if let size = properties?.size ?? entry.size.map(Int64.init) {
-                    metadataRow("Size", value: size.formatted(.byteCount(style: .file)), identifier: "details-pane-size")
+                    metadataRow("Size", value: ItemProperties.byteCountLabel(size), identifier: "details-pane-size")
                 }
                 if let dimensions = properties?.imageDimensions {
                     metadataRow("Dimensions", value: dimensions.label, identifier: "details-pane-dimensions")
@@ -643,9 +689,9 @@ struct DetailsPane: View {
                     metadataRow("Date created", value: Self.shortDate(created), identifier: "details-pane-created")
                 }
             case let .multiple(entries):
-                metadataRow("Selected", value: "\(entries.count.formatted()) items", identifier: "details-pane-selection-count")
+                metadataRow("Selected", value: ItemProperties.selectionCountLabel(entries.count), identifier: "details-pane-selection-count")
                 if let size = properties?.size {
-                    metadataRow("Total size", value: size.formatted(.byteCount(style: .file)), identifier: "details-pane-size")
+                    metadataRow("Total size", value: ItemProperties.byteCountLabel(size), identifier: "details-pane-size")
                 }
                 if let kind = properties?.kind {
                     metadataRow("Type", value: kind, identifier: "details-pane-kind")
@@ -767,7 +813,7 @@ struct PropertiesSheet: View {
 
     private func header(properties: ItemProperties?) -> some View {
         HStack(spacing: 12) {
-            headerIcon
+            DetailsSubjectIcon(subject: subject, size: 48, fallbackSymbolSize: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(properties?.name ?? subject.fallbackTitle)
                     .font(.title3.weight(.semibold))
@@ -804,7 +850,7 @@ struct PropertiesSheet: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 8) {
             if let properties {
                 if let count = properties.selectionCount {
-                    propertyRow("Selected", value: "\(count.formatted()) items", identifier: "properties-selected")
+                    propertyRow("Selected", value: ItemProperties.selectionCountLabel(count), identifier: "properties-selected")
                 }
                 propertyRow("Kind", value: properties.kind, identifier: "properties-kind-row")
                 if let fullPath = properties.fullPath {
@@ -851,43 +897,27 @@ struct PropertiesSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var headerIcon: some View {
-        if let entry = subject.previewEntry {
-            FileEntryIcon(entry: entry, size: 48, showsPreview: !entry.isFolder)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: subject.allFolders ? "folder.fill" : "doc.on.doc.fill")
-                .font(.system(size: 36))
-                .foregroundStyle(BrowserChrome.icon)
-                .frame(width: 48, height: 48)
-                .accessibilityHidden(true)
-        }
-    }
-
     private func propertyRow(_ label: String, value: String, selectable: Bool = false, identifier: String) -> some View {
         GridRow {
             Text(label)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: true, vertical: false)
                 .gridColumnAlignment(.trailing)
-            if selectable {
-                Text(value)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier(identifier)
-            } else {
-                Text(value)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier(identifier)
+            Group {
+                if selectable {
+                    Text(value).textSelection(.enabled)
+                } else {
+                    Text(value)
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier(identifier)
         }
     }
 
     private static func detailedSize(_ size: Int64) -> String {
-        let formatted = size.formatted(.byteCount(style: .file))
+        let formatted = ItemProperties.byteCountLabel(size)
         guard size > 0 else { return formatted }
         let unit = size == 1 ? "byte" : "bytes"
         return "\(formatted) (\(size.formatted()) \(unit))"
@@ -895,6 +925,25 @@ struct PropertiesSheet: View {
 
     private static func fullDate(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .long, time: .shortened))
+    }
+}
+
+private struct DetailsSubjectIcon: View {
+    let subject: DetailsPaneSubject
+    let size: CGFloat
+    let fallbackSymbolSize: CGFloat
+
+    var body: some View {
+        if let entry = subject.previewEntry {
+            FileEntryIcon(entry: entry, size: size, showsPreview: !entry.isFolder)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: subject.allFolders ? "folder.fill" : "doc.on.doc.fill")
+                .font(.system(size: fallbackSymbolSize, weight: .regular))
+                .foregroundStyle(BrowserChrome.icon)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
     }
 }
 

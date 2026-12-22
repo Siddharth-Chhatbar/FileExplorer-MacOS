@@ -298,6 +298,7 @@ struct FilePaneDrag: NSViewRepresentable {
                     self?.consume(event) == true ? nil : event
                 }
                 syncRowObservation()
+                if grid == nil { _ = detailsTable }
             }
         }
 
@@ -425,7 +426,7 @@ struct FilePaneDrag: NSViewRepresentable {
                 if modifiers.intersection(Self.selectionModifiers).isEmpty { clearSelection(at: point) }
                 return true
             case .keyDown where event.keyCode == kVK_UpArrow || event.keyCode == kVK_DownArrow:
-                if let table, window.firstResponder === table {
+                if grid == nil, let table = detailsTable, window.firstResponder === table {
                     hoverSuppressed = true
                     setHoveredRow(nil)
                 }
@@ -436,6 +437,16 @@ struct FilePaneDrag: NSViewRepresentable {
                 gesture = nil
                 session.selection = selection
                 needsDisplay = true
+                return true
+            case .keyDown:
+                guard grid == nil, window.isKeyWindow,
+                      !(window.firstResponder is NSTextView),
+                      let table = detailsTable, window.firstResponder === table,
+                      session.renameDraft == nil,
+                      let characters = event.typeSelectCharacters(acceptingSpace: session.isTypeSelectActive()) else { return false }
+                if let url = session.typeSelect(characters), let index = session.listing.index(of: url) {
+                    table.scrollRowToVisible(index)
+                }
                 return true
             default:
                 return false
@@ -489,7 +500,11 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private var detailsTable: NSTableView? {
-            if let table, table.window === window { return table }
+            if let table, table.window === window {
+                if table.allowsTypeSelect { table.allowsTypeSelect = false }
+                return table
+            }
+            guard !bounds.isEmpty else { return nil }
             func locate(in view: NSView) -> NSTableView? {
                 if let table = view as? NSTableView,
                    let clip = table.enclosingScrollView?.contentView {
@@ -499,6 +514,7 @@ struct FilePaneDrag: NSViewRepresentable {
                 return view.subviews.lazy.compactMap(locate).first
             }
             table = window?.contentView.flatMap(locate)
+            if let table, table.allowsTypeSelect { table.allowsTypeSelect = false }
             return table
         }
 

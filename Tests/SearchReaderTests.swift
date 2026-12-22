@@ -152,11 +152,7 @@ struct SearchReaderTests {
     }
 
     private func withFixture(_ test: (URL) async throws -> Void) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let path = try #require(root.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
-        try await test(URL(fileURLWithPath: path, isDirectory: true))
+        try await withTemporaryDirectory(canonicalize: true, test)
     }
 }
 

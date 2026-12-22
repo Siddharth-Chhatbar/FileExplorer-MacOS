@@ -280,23 +280,55 @@ struct BrowserSessionTests {
         #expect(listing.typeSelectTarget(for: "zz", after: entries[0].url) == nil)
     }
 
+    @Test func typeSelectMatchPreservesValidPrefixesFallsBackToFreshCharacterAndRejectsLeadingSpace() {
+        let base = URL(filePath: "/tmp/type-select-match", directoryHint: .isDirectory)
+        let names = [" Leading.txt", "Apple.txt", "Apricot.txt", "Banana.txt", "Berry.txt", "File alpha.txt", "File beta.txt"]
+        let entries = names.map { name in
+            FileEntry(url: base.appending(path: name), name: name, isFolder: false, isRegularFile: true, kind: "Plain Text", size: 1, modified: nil)
+        }
+        let listing = FileListing(rows: entries)
+
+        #expect(listing.typeSelectMatch(appending: "a", to: nil, after: nil) == .init(index: 1, prefix: "a"))
+        #expect(listing.typeSelectMatch(appending: "b", to: "a", after: entries[1].url) == .init(index: 3, prefix: "b"))
+        #expect(listing.typeSelectMatch(appending: "e", to: "b", after: entries[3].url) == .init(index: 4, prefix: "be"))
+        #expect(listing.typeSelectMatch(appending: "a", to: "a", after: entries[1].url) == .init(index: 2, prefix: "aa"))
+        #expect(listing.typeSelectMatch(appending: "a", to: "aa", after: entries[2].url) == .init(index: 1, prefix: "aaa"))
+        #expect(listing.typeSelectMatch(appending: "b", to: "aaa", after: entries[1].url) == .init(index: 3, prefix: "b"))
+        #expect(listing.typeSelectMatch(appending: " ", to: "file", after: entries[5].url) == .init(index: 5, prefix: "file "))
+        #expect(listing.typeSelectMatch(appending: "b", to: "file ", after: entries[5].url) == .init(index: 6, prefix: "file b"))
+        #expect(listing.typeSelectMatch(appending: " ", to: nil, after: entries[1].url) == nil)
+        #expect(listing.typeSelectMatch(appending: " ", to: "a", after: entries[1].url) == nil)
+        #expect(listing.typeSelectMatch(appending: "z", to: "a", after: entries[1].url) == nil)
+    }
+
     @Test func typeSelectBufferStartsFreshAfterTimeoutAndResets() {
         var buffer = TypeSelectBuffer()
         let start = ContinuousClock.now
 
         #expect(!buffer.isActive(at: start))
-        #expect(buffer.append("f", at: start) == "f")
+        #expect(buffer.activeText(at: start) == nil)
+        buffer.update("f", at: start)
+        #expect(buffer.activeText(at: start) == "f")
         #expect(buffer.isActive(at: start))
 
         let withinTimeout = start + .milliseconds(400)
-        #expect(buffer.append("i", at: withinTimeout) == "fi")
+        #expect(buffer.activeText(at: withinTimeout) == "f")
+        buffer.update("fi", at: withinTimeout)
+        #expect(buffer.activeText(at: withinTimeout) == "fi")
         #expect(buffer.isActive(at: withinTimeout))
 
         let afterTimeout = withinTimeout + TypeSelectBuffer.timeout
         #expect(!buffer.isActive(at: afterTimeout))
-        #expect(buffer.append("b", at: afterTimeout) == "b")
+        #expect(buffer.activeText(at: afterTimeout) == nil)
+        buffer.update("b", at: afterTimeout)
+        #expect(buffer.activeText(at: afterTimeout) == "b")
         #expect(buffer.isActive(at: afterTimeout))
 
+        buffer.update("", at: afterTimeout)
+        #expect(buffer.text.isEmpty)
+        #expect(!buffer.isActive(at: afterTimeout))
+
+        buffer.update("c", at: afterTimeout)
         buffer.reset()
         #expect(buffer.text.isEmpty)
         #expect(!buffer.isActive(at: afterTimeout))
@@ -336,7 +368,7 @@ struct BrowserSessionTests {
 
             #expect(session.typeSelect("z", at: t0 + .milliseconds(600)) == nil)
             #expect(session.selection == [fileBeta])
-            #expect(session.clearTypeSelect(at: t0 + .milliseconds(650)))
+            #expect(!session.isTypeSelectActive(at: t0 + .milliseconds(650)))
             #expect(!session.clearTypeSelect(at: t0 + .milliseconds(650)))
 
             let t1 = t0 + .seconds(2)
@@ -345,6 +377,8 @@ struct BrowserSessionTests {
             #expect(session.typeSelect("f", at: t1 + .milliseconds(200)) == cafe)
             #expect(session.typeSelect("e", at: t1 + .milliseconds(300)) == cafe)
             #expect(session.selection == [cafe])
+            #expect(session.clearTypeSelect(at: t1 + .milliseconds(350)))
+            #expect(!session.clearTypeSelect(at: t1 + .milliseconds(350)))
 
             let t2 = t1 + .seconds(2)
             #expect(session.typeSelect(" ", at: t2) == nil)
@@ -383,6 +417,72 @@ struct BrowserSessionTests {
             #expect(session.selection == [fileBeta])
             session.endSearch()
             #expect(!session.isTypeSelectActive(at: t4 + .milliseconds(300)))
+        }
+    }
+
+    @Test func sessionTypeSelectFallsBackToFreshPrefixWithoutEscapeAcrossFolderAndSearch() async throws {
+        try await withFixture { root in
+            let folder = root.appending(path: "C")
+            for name in [" Leading.txt", "Apple.txt", "Apricot.txt", "Banana.txt", "Berry.txt"] {
+                try Data().write(to: folder.appending(path: name))
+            }
+            let prefixFolder = root.appending(path: "Prefix", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: prefixFolder, withIntermediateDirectories: true)
+            for name in ["Abacus.txt", "Apple.txt", "Banana.txt"] {
+                try Data().write(to: prefixFolder.appending(path: name))
+            }
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(folder).value
+
+            let apple = try #require(session.rows.first { $0.name == "Apple.txt" }?.url)
+            let banana = try #require(session.rows.first { $0.name == "Banana.txt" }?.url)
+            let berry = try #require(session.rows.first { $0.name == "Berry.txt" }?.url)
+            let t0 = ContinuousClock.now
+
+            #expect(session.typeSelect("a", at: t0) == apple)
+            #expect(session.selection == [apple])
+            #expect(session.typeSelect("b", at: t0 + .milliseconds(100)) == banana)
+            #expect(session.selection == [banana])
+            #expect(session.typeSelect("e", at: t0 + .milliseconds(200)) == berry)
+            #expect(session.selection == [berry])
+            #expect(session.typeSelect("b", at: t0 + .milliseconds(300)) == berry)
+            #expect(session.typeSelect("b", at: t0 + .milliseconds(400)) == banana)
+            #expect(session.selection == [banana])
+            #expect(session.typeSelect("a", at: t0 + .milliseconds(500)) == apple)
+            #expect(session.selection == [apple])
+
+            #expect(session.typeSelect("z", at: t0 + .milliseconds(600)) == nil)
+            #expect(session.selection == [apple])
+            #expect(!session.isTypeSelectActive(at: t0 + .milliseconds(650)))
+
+            #expect(session.typeSelect("a", at: t0 + .milliseconds(700)) == apple)
+            #expect(session.typeSelect(" ", at: t0 + .milliseconds(800)) == nil)
+            #expect(session.selection == [apple])
+            #expect(!session.isTypeSelectActive(at: t0 + .milliseconds(850)))
+
+            session.beginSearch()
+            await session.updateSearch(".txt")?.value
+            let t1 = t0 + .seconds(2)
+            #expect(session.typeSelect("a", at: t1) == apple)
+            #expect(session.typeSelect("b", at: t1 + .milliseconds(100)) == banana)
+            #expect(session.typeSelect("e", at: t1 + .milliseconds(200)) == berry)
+            #expect(session.selection == [berry])
+            #expect(session.typeSelect("z", at: t1 + .milliseconds(300)) == nil)
+            #expect(session.selection == [berry])
+            #expect(!session.isTypeSelectActive(at: t1 + .milliseconds(350)))
+            session.endSearch()
+
+            await session.visit(prefixFolder).value
+            let abacus = try #require(session.rows.first { $0.name == "Abacus.txt" }?.url)
+            let prefixBanana = try #require(session.rows.first { $0.name == "Banana.txt" }?.url)
+            let t2 = t1 + .seconds(2)
+            #expect(session.typeSelect("a", at: t2) == abacus)
+            #expect(session.typeSelect("b", at: t2 + .milliseconds(100)) == abacus)
+            #expect(session.selection == [abacus])
+            #expect(session.typeSelect("b", at: t2 + .milliseconds(200)) == prefixBanana)
+            #expect(session.selection == [prefixBanana])
         }
     }
 
@@ -510,7 +610,7 @@ struct BrowserSessionTests {
             let history = RecentHistory(preferences: preferences)
             let a = root.appending(path: "A", directoryHint: .isDirectory)
             let entries = try await DirectoryReader.read(a)
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession(readDirectory: { url in
                 if url == a { return await gate.hold(entries) }
                 return try await DirectoryReader.read(url)
@@ -519,7 +619,7 @@ struct BrowserSessionTests {
             await session.visit(root).value
 
             let request = try #require(session.visit(path: a.path))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             if cancel {
                 session.cancelNavigation()
             } else {
@@ -539,7 +639,7 @@ struct BrowserSessionTests {
             for name in ["old.txt", "new.txt"] {
                 try Data().write(to: a.appending(path: name))
             }
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession(scanSearch: { directory, query, publish in
                 let rows = (try? await DirectoryReader.read(directory))?.filter { $0.name == "\(query).txt" } ?? []
                 if query == "old" {
@@ -556,7 +656,7 @@ struct BrowserSessionTests {
             session.beginSearch()
             let previous = try #require(session.updateSearch("old"))
             #expect(session.search?.isSearching == true)
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             await session.updateSearch("new")?.value
             await gate.release()
             await previous.value
@@ -580,7 +680,7 @@ struct BrowserSessionTests {
             let (a, b, _) = fixtureDirectories(in: root)
             try Data().write(to: a.appending(path: "old.txt"))
             try Data().write(to: b.appending(path: "new.txt"))
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let tabs = BrowserTabs {
                 BrowserSession(scanSearch: { directory, query, publish in
                     let rows = (try? await DirectoryReader.read(directory))?.filter { $0.name == "\(query).txt" } ?? []
@@ -596,7 +696,7 @@ struct BrowserSessionTests {
             await first.visit(a).value
             first.beginSearch()
             let request = try #require(first.updateSearch("old"))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
 
             await tabs.open(at: root).value
             let second = tabs.active
@@ -736,7 +836,7 @@ struct BrowserSessionTests {
             let (a, b, c) = fixtureDirectories(in: root)
             try Data().write(to: b.appending(path: "background.txt"))
             try Data().write(to: c.appending(path: "active.txt"))
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             var isFirstSession = true
             let tabs = BrowserTabs {
                 defer { isFirstSession = false }
@@ -751,7 +851,7 @@ struct BrowserSessionTests {
             let first = tabs.active
             await first.visit(a).value
             let pending = first.visit(b)
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
 
             await tabs.open(at: c).value
             let second = tabs.active
@@ -771,7 +871,7 @@ struct BrowserSessionTests {
     @Test func closingATabDiscardsItsPendingDirectoryRead() async throws {
         try await withFixture { root in
             let (a, b, _) = fixtureDirectories(in: root)
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let tabs = BrowserTabs {
                 BrowserSession { url in
                     let entries = try await DirectoryReader.read(url)
@@ -785,7 +885,7 @@ struct BrowserSessionTests {
             await tabs.open(at: a).value
             let second = tabs.active
             let pending = second.visit(b)
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
 
             #expect(tabs.closeActive())
             await gate.release()
@@ -1056,7 +1156,7 @@ struct BrowserSessionTests {
             let bytes = Data("report".utf8)
             try bytes.write(to: source)
             try Data().write(to: newerSelection)
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession { url in
                 let entries = try await DirectoryReader.read(url)
                 if url == directory.standardizedFileURL, entries.contains(where: { $0.name == renamed.lastPathComponent }) {
@@ -1069,7 +1169,7 @@ struct BrowserSessionTests {
             let draft = try #require(session.renameDraft)
             draft.edit("draft.txt")
             let rename = try #require(session.submitRename(draft))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
 
             await session.visit(newerDirectory).value
             await gate.release()
@@ -1158,7 +1258,7 @@ struct BrowserSessionTests {
     @Test func aLateDirectoryReadCannotReplaceANewerVisit() async throws {
         try await withFixture { root in
             let (a, b, _) = fixtureDirectories(in: root)
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let entries = try await DirectoryReader.read(a)
             let session = BrowserSession { url in
                 if url == a { return await gate.hold(entries) }
@@ -1166,7 +1266,7 @@ struct BrowserSessionTests {
             }
 
             let firstVisit = session.visit(a)
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             await session.visit(b).value
             await gate.release()
             await firstVisit.value
@@ -1183,7 +1283,7 @@ struct BrowserSessionTests {
         try await withFixture { root in
             try Data(count: 2).write(to: root.appending(path: "first.txt"))
             try Data(count: 1).write(to: root.appending(path: "last.txt"))
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let tabs = BrowserTabs {
                 BrowserSession(sortRows: { rows, sort in
                     let ordered = rows.sorted(using: sort)
@@ -1196,7 +1296,7 @@ struct BrowserSessionTests {
             let session = tabs.active
             let selected = try #require(session.rows.last?.url)
             let sorting = try #require(session.applySort(EntrySort(order: .reverse)))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             session.selection = [selected]
             if close {
                 #expect(tabs.close(session))
@@ -1213,13 +1313,13 @@ struct BrowserSessionTests {
 
     @Test func aPendingNavigationUsesTheLastHeaderAndSelectsItsFirstRow() async throws {
         try await withFixture { root in
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession { url in
                 await gate.hold(try await DirectoryReader.read(url))
             }
             defer { session.close() }
             let visit = session.visit(root)
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             session.applySort(EntrySort(column: .size))
             session.applySort(EntrySort(order: .reverse))
             await gate.release()
@@ -1231,7 +1331,7 @@ struct BrowserSessionTests {
 
     @Test func aLateRefreshUsesTheLatestOrderAndSelection() async throws {
         try await withFixture { root in
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession { url in
                 let rows = try await DirectoryReader.read(url)
                 if rows.count == 4 { return await gate.hold(rows) }
@@ -1241,7 +1341,7 @@ struct BrowserSessionTests {
             await session.visit(root).value
             let selected = try #require(session.rows.last?.url)
             let creation = try #require(session.createFolder(named: "D"))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             let sorting = session.applySort(EntrySort(order: .reverse))
             session.selection = [selected]
             await sorting?.value
@@ -1261,7 +1361,7 @@ struct BrowserSessionTests {
                 try Data().write(to: folder.appending(path: name))
             }
             let rows = try await DirectoryReader.read(folder).sorted(using: EntrySort())
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession(scanSearch: { _, _, publish in
                 await publish(SearchReader.Batch(rows: Array(rows.prefix(2))))
                 await publish(SearchReader.Batch(rows: await gate.hold(Array(rows.suffix(1)))))
@@ -1270,13 +1370,13 @@ struct BrowserSessionTests {
             await session.visit(folder).value
             session.beginSearch()
             let scan = try #require(session.updateSearch("txt"))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             await gate.release()
             await scan.value
             let original: Set<URL> = [rows[0].url, rows[2].url]
             session.selection = original
             let refresh = try #require(session.createFolder(named: "empty"))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             #expect(session.selection == [rows[0].url])
             if changeSelection { session.selection = [rows[1].url] }
             await session.applySort(EntrySort(order: .reverse))?.value
@@ -1294,8 +1394,8 @@ struct BrowserSessionTests {
                 try Data().write(to: folder.appending(path: "report.txt"))
             }
             try Data().write(to: b.appending(path: "z.txt"))
-            let gate = DirectoryReadGate()
-            let sortGate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
+            let sortGate = AsyncValueGate<[FileEntry]>()
             let session = BrowserSession(scanSearch: { _, _, publish in
                 let first = (try? await DirectoryReader.read(b)) ?? []
                 let last = (try? await DirectoryReader.read(a)) ?? []
@@ -1312,9 +1412,9 @@ struct BrowserSessionTests {
             session.selection = [selected]
             session.beginSearch()
             let scan = try #require(session.updateSearch("report"))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             let sorting = session.applySort(EntrySort(order: .reverse))
-            await sortGate.waitForRead()
+            await sortGate.waitUntilHeld()
             await gate.release()
             await sortGate.release()
             await scan.value
@@ -1518,7 +1618,7 @@ struct BrowserSessionTests {
             #expect(totalBurstReads >= 1)
             #expect(totalBurstReads <= 5)
 
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let coalesceReads = OSAllocatedUnfairLock(initialState: 0)
             let coalesceSession = BrowserSession { url in
                 let count = coalesceReads.withLock { value -> Int in
@@ -1534,7 +1634,7 @@ struct BrowserSessionTests {
             #expect(coalesceReads.withLock { $0 } == 1)
 
             coalesceSession.refreshCurrentFolder()
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
             for _ in 0..<5 {
                 coalesceSession.refreshCurrentFolder()
             }
@@ -1624,7 +1724,7 @@ struct BrowserSessionTests {
         try await withFixture { root in
             let (a, b, _) = fixtureDirectories(in: root)
             try Data().write(to: b.appending(path: "stay.txt"))
-            let gate = DirectoryReadGate()
+            let gate = AsyncValueGate<[FileEntry]>()
             let aReads = OSAllocatedUnfairLock(initialState: 0)
             let session = BrowserSession { url in
                 let isA = url.standardizedFileURL == a.standardizedFileURL
@@ -1647,7 +1747,7 @@ struct BrowserSessionTests {
             #expect(aReads.withLock { $0 } == 1)
 
             try Data().write(to: a.appending(path: "late.txt"))
-            await gate.waitForRead()
+            await gate.waitUntilHeld()
 
             await session.visit(b).value
             #expect(session.directory == b.standardizedFileURL)
@@ -1746,7 +1846,7 @@ struct BrowserSessionTests {
             try Data("initial".utf8).write(to: b.appending(path: "initial.txt"))
             try Data("stay".utf8).write(to: c.appending(path: "stay.txt"))
 
-            let firstReadGate = DirectoryReadGate()
+            let firstReadGate = AsyncValueGate<[FileEntry]>()
             let bReads = OSAllocatedUnfairLock(initialState: 0)
             let session = BrowserSession { url in
                 let isB = url.standardizedFileURL == b.standardizedFileURL
@@ -1761,7 +1861,7 @@ struct BrowserSessionTests {
             defer { session.close() }
 
             let navigation = session.visit(b)
-            await firstReadGate.waitForRead()
+            await firstReadGate.waitUntilHeld()
             try Data("late".utf8).write(to: b.appending(path: "during-load.txt"))
             await firstReadGate.release()
             await navigation.value
@@ -1771,7 +1871,7 @@ struct BrowserSessionTests {
             }
             #expect(bReads.withLock { $0 } >= 2)
 
-            let cancelledReadGate = DirectoryReadGate()
+            let cancelledReadGate = AsyncValueGate<[FileEntry]>()
             let aReads = OSAllocatedUnfairLock(initialState: 0)
             let cancelledSession = BrowserSession { url in
                 let isA = url.standardizedFileURL == a.standardizedFileURL
@@ -1791,7 +1891,7 @@ struct BrowserSessionTests {
 
             await witness.visit(a).value
             let staleNavigation = cancelledSession.visit(a)
-            await cancelledReadGate.waitForRead()
+            await cancelledReadGate.waitUntilHeld()
             try Data("ignored".utf8).write(to: a.appending(path: "during-cancelled-load.txt"))
 
             await cancelledSession.visit(c).value
@@ -1901,7 +2001,7 @@ struct BrowserSessionTests {
             }
             #expect(reads.withLock { $0 } < 15)
 
-            let internalGate = DirectoryReadGate()
+            let internalGate = AsyncValueGate<[FileEntry]>()
             let aReads = OSAllocatedUnfairLock(initialState: 0)
             let navigatingSession = BrowserSession { url in
                 let isA = url.standardizedFileURL == a.standardizedFileURL
@@ -1920,7 +2020,7 @@ struct BrowserSessionTests {
             }
             await editorSession.visit(a).value
             let gatedNavigation = navigatingSession.visit(a)
-            await internalGate.waitForRead()
+            await internalGate.waitUntilHeld()
             await editorSession.createFolder(named: "Internal")?.value
             await internalGate.release()
             await gatedNavigation.value
@@ -1937,7 +2037,7 @@ struct BrowserSessionTests {
             defer { witness.close() }
             await witness.visit(root).value
 
-            let cancelGate = DirectoryReadGate()
+            let cancelGate = AsyncValueGate<[FileEntry]>()
             let cancelSession = BrowserSession { url in
                 let rows = try await DirectoryReader.read(url)
                 if url.standardizedFileURL == b.standardizedFileURL { return await cancelGate.hold(rows) }
@@ -1952,7 +2052,7 @@ struct BrowserSessionTests {
             try await Task.sleep(for: .milliseconds(300))
 
             let slowRequest = cancelSession.visit(path: b.path)
-            await cancelGate.waitForRead()
+            await cancelGate.waitUntilHeld()
             cancelSession.cancelNavigation()
             await cancelGate.release()
             await slowRequest?.value
@@ -1960,7 +2060,7 @@ struct BrowserSessionTests {
             #expect(cancelSession.directory == root.standardizedFileURL)
             try await waitUntil { cancelSession.rows.contains { $0.name == "added.txt" } }
 
-            let replaceGate = DirectoryReadGate()
+            let replaceGate = AsyncValueGate<[FileEntry]>()
             let replaceRootReads = OSAllocatedUnfairLock(initialState: 0)
             let replaceSession = BrowserSession { url in
                 if url.standardizedFileURL == root.standardizedFileURL {
@@ -1980,7 +2080,7 @@ struct BrowserSessionTests {
             let readsBeforeReplace = replaceRootReads.withLock { $0 }
 
             let replacedRequest = replaceSession.visit(path: b.path)
-            await replaceGate.waitForRead()
+            await replaceGate.waitUntilHeld()
             await replaceSession.visit(c).value
             await replaceGate.release()
             await replacedRequest?.value
@@ -1988,7 +2088,7 @@ struct BrowserSessionTests {
             #expect(replaceSession.directory == c.standardizedFileURL)
             #expect(replaceRootReads.withLock { $0 } == readsBeforeReplace)
 
-            let closeGate = DirectoryReadGate()
+            let closeGate = AsyncValueGate<[FileEntry]>()
             let closeRootReads = OSAllocatedUnfairLock(initialState: 0)
             let closeSession = BrowserSession { url in
                 if url.standardizedFileURL == root.standardizedFileURL {
@@ -2007,7 +2107,7 @@ struct BrowserSessionTests {
             let readsBeforeClose = closeRootReads.withLock { $0 }
 
             let closingRequest = closeSession.visit(path: b.path)
-            await closeGate.waitForRead()
+            await closeGate.waitUntilHeld()
             closeSession.close()
             await closeGate.release()
             await closingRequest?.value
@@ -2016,17 +2116,184 @@ struct BrowserSessionTests {
         }
     }
 
-    private func waitUntil(
-        timeout: Duration = .seconds(5),
-        condition: @MainActor () -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for condition")
-                return
+    @Test func selectionChangesDoNotInvalidateDirectoryRowsOrSearchObservers() async throws {
+        try await withFixture { root in
+            let folder = root.appending(path: "C", directoryHint: .isDirectory)
+            try Data("a".utf8).write(to: folder.appending(path: "alpha.txt"))
+            try Data("b".utf8).write(to: folder.appending(path: "beta.txt"))
+            try Data("c".utf8).write(to: folder.appending(path: "gamma.txt"))
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(folder).value
+            let urls = session.rows.map(\.url)
+            try #require(urls.count == 3)
+
+            let nonSelectionInvalidations = OSAllocatedUnfairLock(initialState: 0)
+            let selectionInvalidations = OSAllocatedUnfairLock(initialState: 0)
+            for next in [[urls[1]], [urls[0], urls[2]], [], [urls[2]]] as [Set<URL>] {
+                withObservationTracking {
+                    _ = session.directory
+                    _ = session.rows
+                    _ = session.search != nil
+                    _ = session.canPerform(.back, on: CommandTargets(entries: []))
+                } onChange: {
+                    nonSelectionInvalidations.withLock { $0 += 1 }
+                }
+                withObservationTracking {
+                    _ = session.selection
+                    _ = session.selectedEntry
+                } onChange: {
+                    selectionInvalidations.withLock { $0 += 1 }
+                }
+                session.selection = next
             }
-            try await Task.sleep(for: .milliseconds(20))
+            #expect(nonSelectionInvalidations.withLock { $0 } == 0)
+            #expect(selectionInvalidations.withLock { $0 } == 4)
+
+            session.beginSearch()
+            await session.updateSearch("txt")?.value
+            let searchURLs = session.rows.map(\.url)
+            try #require(searchURLs.count == 3)
+
+            let searchNonSelectionInvalidations = OSAllocatedUnfairLock(initialState: 0)
+            for next in [[searchURLs[0]], [searchURLs[1], searchURLs[2]], []] as [Set<URL>] {
+                withObservationTracking {
+                    _ = session.directory
+                    _ = session.rows
+                    _ = session.search != nil
+                } onChange: {
+                    searchNonSelectionInvalidations.withLock { $0 += 1 }
+                }
+                session.selection = next
+            }
+            #expect(searchNonSelectionInvalidations.withLock { $0 } == 0)
+            #expect(!ExplorerAction.back.usesTargets)
+            #expect(!ExplorerAction.newFolder.usesTargets)
+            #expect(ExplorerAction.rename.usesTargets)
+            #expect(ExplorerAction.trash.usesTargets)
+        }
+    }
+
+    @Test func detailsColumnAutoFitDeduplicatesIdenticalLabelsWithoutMissingOffscreenValues() throws {
+        let root = URL(filePath: "/tmp/autofit-fixture", directoryHint: .isDirectory)
+        let commonFolder = root.appending(path: "Short", directoryHint: .isDirectory)
+        let deepFolder = root.appending(path: "Very/Deeply/Nested/Containing/Directory", directoryHint: .isDirectory)
+        let baseDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let laterDate = Date(timeIntervalSinceReferenceDate: 700_086_400)
+
+        var rows: [FileEntry] = []
+        for index in 0..<199 {
+            rows.append(FileEntry(
+                url: commonFolder.appending(path: "shared.txt"),
+                name: "shared.txt",
+                isFolder: false,
+                isRegularFile: true,
+                kind: "Plain Text",
+                size: 1_024,
+                modified: baseDate.addingTimeInterval(Double(index % 40) * 0.5)
+            ))
+        }
+        rows.append(FileEntry(
+            url: deepFolder.appending(path: "an-offscreen-significantly-wider-filename.txt"),
+            name: "an-offscreen-significantly-wider-filename.txt",
+            isFolder: false,
+            isRegularFile: true,
+            kind: "Portable Document Format Document",
+            size: 987_654_321,
+            modified: laterDate
+        ))
+
+        func measureCase(index: Int, columnCount: Int, isSearch: Bool) throws -> (width: CGFloat, calls: Int) {
+            var calls = 0
+            let width = try #require(DetailsTable.fittedColumnWidth(
+                index,
+                columnCount: columnCount,
+                rows: rows,
+                isSearch: isSearch,
+                root: root,
+                size: .standard,
+                compact: false,
+                measure: { text in
+                    calls += 1
+                    return CGFloat(text.count) * 7
+                }
+            ))
+            return (width, calls)
+        }
+
+        let searchName = try measureCase(index: 0, columnCount: 5, isSearch: true)
+        #expect(searchName.calls == 2)
+        #expect(searchName.width == ceil(CGFloat("an-offscreen-significantly-wider-filename.txt".count) * 7 + DetailsSize.standard.iconSize + 6 + 16))
+
+        let folderName = try measureCase(index: 0, columnCount: 4, isSearch: false)
+        #expect(folderName.width == searchName.width)
+
+        let containing = try measureCase(index: 1, columnCount: 5, isSearch: true)
+        #expect(containing.calls == 2)
+        let expectedContaining = "autofit-fixture › Very › Deeply › Nested › Containing › Directory"
+        #expect(containing.width == ceil(CGFloat(expectedContaining.count) * 7 + 16))
+
+        let modified = try measureCase(index: 1, columnCount: 4, isSearch: false)
+        #expect(modified.calls <= 3)
+
+        let type = try measureCase(index: 2, columnCount: 4, isSearch: false)
+        #expect(type.calls == 2)
+        #expect(type.width == ceil(CGFloat("Portable Document Format Document".count) * 7 + 16))
+
+        let size = try measureCase(index: 3, columnCount: 4, isSearch: false)
+        #expect(size.calls == 2)
+        let expectedSize = Int64(987_654_321).formatted(.byteCount(style: .file))
+        #expect(size.width == ceil(CGFloat(expectedSize.count) * 7 + 16))
+    }
+
+    @Test func refreshComparisonDistinguishesUnchangedMetadataEditAndMembershipChangeWhilePreservingRenameAndMetadataGuards() async throws {
+        try await withFixture { root in
+            let folder = root.appending(path: "C", directoryHint: .isDirectory)
+            let alphaURL = folder.appending(path: "alpha.txt")
+            let betaURL = folder.appending(path: "beta.txt")
+            try Data("hello".utf8).write(to: alphaURL)
+            try Data("world".utf8).write(to: betaURL)
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(folder).value
+            let alpha = try #require(session.rows.first { $0.name == "alpha.txt" })
+            session.selection = [alpha.url]
+
+            let folderGenBeforeUnchanged = session.folderMetadataGeneration
+            let metaGenBeforeUnchanged = session.metadataGeneration
+            session.refreshCurrentFolder()
+            try await waitUntil { session.metadataGeneration > metaGenBeforeUnchanged }
+            #expect(session.folderMetadataGeneration > folderGenBeforeUnchanged)
+            #expect(session.selection == [alpha.url])
+
+            let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+            try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: folder.path)
+            let syncGen = session.metadataGeneration
+            session.refreshCurrentFolder()
+            try await waitUntil { session.metadataGeneration > syncGen }
+
+            let folderGenBeforeEdit = session.folderMetadataGeneration
+            try Data("hello updated".utf8).write(to: alphaURL)
+            try await waitUntil { session.rows.first { $0.name == "alpha.txt" }?.size == 13 }
+            #expect(session.selection == [alpha.url])
+            #expect(session.folderMetadataGeneration == folderGenBeforeEdit)
+
+            session.beginRename()
+            let draft = try #require(session.renameDraft)
+            try Data("gamma".utf8).write(to: folder.appending(path: "gamma.txt"))
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(session.renameDraft === draft)
+            #expect(!session.rows.contains { $0.name == "gamma.txt" })
+
+            let folderGenBeforeCancel = session.folderMetadataGeneration
+            session.cancelRename()
+            try await waitUntil {
+                session.rows.contains { $0.name == "gamma.txt" }
+                    && session.folderMetadataGeneration > folderGenBeforeCancel
+            }
+            #expect(session.selection == [alpha.url])
         }
     }
 
@@ -2039,38 +2306,7 @@ struct BrowserSessionTests {
     }
 
     private func withFixture(_ test: (URL) async throws -> Void) async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for directory in ["A/Nested", "B", "C"] {
-            try FileManager.default.createDirectory(at: root.appending(path: directory), withIntermediateDirectories: true)
-        }
-        try await test(root)
-    }
-}
-
-private actor DirectoryReadGate {
-    private var pending: CheckedContinuation<[FileEntry], Never>?
-    private var started: CheckedContinuation<Void, Never>?
-    private var entries: [FileEntry] = []
-
-    func hold(_ entries: [FileEntry]) async -> [FileEntry] {
-        await withCheckedContinuation { continuation in
-            self.entries = entries
-            pending = continuation
-            started?.resume()
-            started = nil
-        }
-    }
-
-    func waitForRead() async {
-        if pending != nil { return }
-        await withCheckedContinuation { started = $0 }
-    }
-
-    func release() {
-        pending?.resume(returning: entries)
-        pending = nil
+        try await withTemporaryDirectory(subdirectories: ["A/Nested", "B", "C"], test)
     }
 }
 
@@ -2180,6 +2416,55 @@ struct BrowserInputTests {
         NSApp.sendEvent(space)
         #expect(spaceJoins == 1)
         #expect(actions == [.quickLook])
+    }
+
+    @Test func keyActionMapsShortcutsAndRespectsTextEditorAndRepeatGuards() throws {
+        func keyEvent(
+            _ characters: String,
+            ignoringModifiers: String? = nil,
+            modifiers: NSEvent.ModifierFlags = [],
+            keyCode: UInt16 = 0,
+            isRepeat: Bool = false
+        ) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: ignoringModifiers ?? characters,
+                isARepeat: isRepeat,
+                keyCode: keyCode
+            ))
+        }
+
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("t", modifiers: .command), inTextEditor: true) == .newTab)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("w", modifiers: .command), inTextEditor: true) == .closeTab)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("f", modifiers: .command), inTextEditor: true) == .find)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("l", modifiers: .command), inTextEditor: true) == .editPath)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("\u{1B}", keyCode: 53), inTextEditor: true) == .clearSearch)
+
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("d", modifiers: .option), inTextEditor: true) == nil)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("d", modifiers: .option), inTextEditor: false) == .editPath)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent(" ", keyCode: 49), inTextEditor: false) == .quickLook)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent(" ", keyCode: 49, isRepeat: true), inTextEditor: false) == nil)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("", keyCode: 120), inTextEditor: false) == .rename)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("\u{7F}", keyCode: 51), inTextEditor: false) == .back)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("\u{7F}", modifiers: .command, keyCode: 51), inTextEditor: false) == .trash)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("c", modifiers: .command), inTextEditor: false) == .copyFiles)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("c", modifiers: [.command, .shift]), inTextEditor: false) == .copyPath)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("n", modifiers: [.command, .shift]), inTextEditor: false) == .newFolder)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("n", modifiers: [.command, .shift], isRepeat: true), inTextEditor: false) == nil)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("x", modifiers: .command), inTextEditor: false) == .cutFiles)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("v", modifiers: .command), inTextEditor: false) == .pasteFiles)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("-", modifiers: .command), inTextEditor: false) == .decreaseDetailsSize)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("=", modifiers: .command), inTextEditor: false) == .increaseDetailsSize)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("+", ignoringModifiers: "=", modifiers: [.command, .shift]), inTextEditor: false) == .increaseDetailsSize)
+        #expect(try BrowserInputAliases.keyAction(for: keyEvent("c", modifiers: .command), inTextEditor: true) == nil)
+
+        #expect(URL(filePath: "/Applications/TextEdit.app").applicationDisplayName == "TextEdit")
     }
 
     private func sendMouseRelease(button: Int64, to window: NSWindow) throws {

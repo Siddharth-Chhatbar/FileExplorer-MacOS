@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import os
 import SwiftUI
@@ -248,7 +249,7 @@ struct DetailsPaneTests {
             let refreshedFile = stubProperties(name: "top.txt", size: 120, defaultApplication: "UpdatedApp")
             #expect(singleFileSubject.reusableSheetProperties(from: cachedFile) == cachedFile)
             let loadCalls = OSAllocatedUnfairLock(initialState: 0)
-            let gate = PropertiesLoadGate()
+            let gate = AsyncValueGate<ItemProperties>()
             let fileSheetLoader = ItemPropertiesLoader.forPropertiesSheet(
                 request: singleFileRequest,
                 cachedProperties: cachedFile
@@ -258,7 +259,7 @@ struct DetailsPaneTests {
             }
             #expect(fileSheetLoader.properties == cachedFile)
             let revalidation = fileSheetLoader.update(for: singleFileRequest)
-            await gate.waitUntilStarted()
+            await gate.waitUntilHeld()
             #expect(fileSheetLoader.isLoading)
             #expect(fileSheetLoader.properties == cachedFile)
             await gate.release()
@@ -340,9 +341,9 @@ struct DetailsPaneTests {
             let initialRequest = DetailsPaneRequest(session: session, subject: initialSubject)
 
             let loadCount = OSAllocatedUnfairLock(initialState: 0)
-            let firstGate = PropertiesLoadGate()
-            let secondGate = PropertiesLoadGate()
-            let thirdGate = PropertiesLoadGate()
+            let firstGate = AsyncValueGate<ItemProperties>()
+            let secondGate = AsyncValueGate<ItemProperties>()
+            let thirdGate = AsyncValueGate<ItemProperties>()
             let loader = ItemPropertiesLoader { subject in
                 let call = loadCount.withLock { value -> Int in
                     value += 1
@@ -358,7 +359,7 @@ struct DetailsPaneTests {
             }
 
             let firstTask = loader.update(for: initialRequest)
-            await firstGate.waitUntilStarted()
+            await firstGate.waitUntilHeld()
             #expect(loadCount.withLock { $0 } == 1)
 
             try Data("sibling".utf8).write(to: root.appending(path: "other.txt"))
@@ -405,7 +406,7 @@ struct DetailsPaneTests {
             )
             #expect(afterSelectedEdit != initialRequest)
             let secondTask = loader.update(for: afterSelectedEdit)
-            await secondGate.waitUntilStarted()
+            await secondGate.waitUntilHeld()
             #expect(loader.isLoading)
             #expect(loader.properties?.size == 300)
             await secondGate.release()
@@ -424,7 +425,7 @@ struct DetailsPaneTests {
             )
             #expect(afterManualRefresh != afterSelectedEdit)
             let thirdTask = loader.update(for: afterManualRefresh)
-            await thirdGate.waitUntilStarted()
+            await thirdGate.waitUntilHeld()
             #expect(loader.isLoading)
             #expect(loader.properties?.size == 350)
             await thirdGate.release()
@@ -439,7 +440,7 @@ struct DetailsPaneTests {
                 session: session,
                 subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))
             )
-            let switchGate = PropertiesLoadGate()
+            let switchGate = AsyncValueGate<ItemProperties>()
             let switchLoader = ItemPropertiesLoader(
                 initialRequest: afterManualRefresh,
                 initialProperties: loader.properties
@@ -447,7 +448,7 @@ struct DetailsPaneTests {
                 await switchGate.hold(await ItemProperties.load(for: subject))
             }
             let switchTask = switchLoader.update(for: differentSubjectRequest)
-            await switchGate.waitUntilStarted()
+            await switchGate.waitUntilHeld()
             #expect(switchLoader.properties == nil)
             await switchGate.release()
             await switchTask?.value
@@ -467,7 +468,7 @@ struct DetailsPaneTests {
             session.selection = []
 
             let initialRequest = DetailsPaneRequest(session: session, subject: .folder(root))
-            let refreshGate = PropertiesLoadGate()
+            let refreshGate = AsyncValueGate<ItemProperties>()
             let callCount = OSAllocatedUnfairLock(initialState: 0)
             let loader = ItemPropertiesLoader { subject in
                 let call = callCount.withLock { value -> Int in
@@ -495,7 +496,7 @@ struct DetailsPaneTests {
             let refreshedRequest = DetailsPaneRequest(session: session, subject: .folder(root))
             #expect(refreshedRequest != initialRequest)
             let reloadTask = loader.update(for: refreshedRequest)
-            await refreshGate.waitUntilStarted()
+            await refreshGate.waitUntilHeld()
             #expect(loader.isLoading)
             #expect(loader.properties?.modified == initialDate)
             await refreshGate.release()
@@ -772,8 +773,8 @@ struct DetailsPaneTests {
     }
 
     @Test func itemPropertiesLoaderDropsStaleResultsOnSelectionNavigationTabSwitchAndCancel() async {
-        let firstGate = PropertiesLoadGate()
-        let secondGate = PropertiesLoadGate()
+        let firstGate = AsyncValueGate<ItemProperties>()
+        let secondGate = AsyncValueGate<ItemProperties>()
         let root = URL(filePath: "/tmp/details-pane-stale", directoryHint: .isDirectory)
         let firstEntry = FileEntry(url: root.appending(path: "first.txt"), name: "first.txt", isFolder: false, isRegularFile: true, kind: "Plain Text", size: 10, modified: nil)
         let secondEntry = FileEntry(url: root.appending(path: "second.txt"), name: "second.txt", isFolder: false, isRegularFile: true, kind: "Plain Text", size: 20, modified: nil)
@@ -804,9 +805,9 @@ struct DetailsPaneTests {
         let secondRequest = DetailsPaneRequest(tabID: tabA.id, itemScope: scopeA, directory: root, subject: .single(secondEntry))
 
         let firstTask = loader.update(for: firstRequest)
-        await firstGate.waitUntilStarted()
+        await firstGate.waitUntilHeld()
         let secondTask = loader.update(for: secondRequest)
-        await secondGate.waitUntilStarted()
+        await secondGate.waitUntilHeld()
 
         await secondGate.release()
         await secondTask?.value
@@ -819,7 +820,7 @@ struct DetailsPaneTests {
 
         let navigatedRequest = DetailsPaneRequest(tabID: tabA.id, itemScope: scopeB, directory: root.appending(path: "Other"), subject: .single(firstEntry))
         let navTask = loader.update(for: navigatedRequest)
-        await firstGate.waitUntilStarted()
+        await firstGate.waitUntilHeld()
         let tabSwitchRequest = DetailsPaneRequest(tabID: tabB.id, itemScope: scopeB, directory: root, subject: .folder(root))
         let tabTask = loader.update(for: tabSwitchRequest)
         await tabTask?.value
@@ -829,7 +830,7 @@ struct DetailsPaneTests {
         #expect(loader.properties?.name == root.lastPathComponent)
 
         let pendingBeforeCancel = loader.update(for: firstRequest)
-        await firstGate.waitUntilStarted()
+        await firstGate.waitUntilHeld()
         loader.cancel()
         await firstGate.release()
         await pendingBeforeCancel?.value
@@ -916,7 +917,7 @@ struct DetailsPaneTests {
             #expect(!longMetrics.nameInsideScrollView)
             #expect(!longMetrics.doneInsideScrollView)
 
-            let gate = PropertiesLoadGate()
+            let gate = AsyncValueGate<ItemProperties>()
             let asyncMetrics = try await measurePresentedPropertiesSheet(
                 session: session,
                 request: longRequest,
@@ -924,7 +925,7 @@ struct DetailsPaneTests {
                 parentWindowSize: NSSize(width: 960, height: 580),
                 loadProperties: { _ in await gate.hold(longProperties) },
                 beforeLoaded: { loadingHeight in
-                    await gate.waitUntilStarted()
+                    await gate.waitUntilHeld()
                     #expect(loadingHeight < shortMetrics.sheetContentRect.height)
                     await gate.release()
                 }
@@ -1200,53 +1201,162 @@ struct DetailsPaneTests {
         try data.write(to: url)
     }
 
-    private func waitUntil(
-        timeout: Duration = .seconds(5),
-        condition: @MainActor () -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for condition")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
-
     private func withTempFolder(_ body: (URL) async throws -> Void) async throws {
-        let root = FileManager.default.temporaryDirectory
-            .resolvingSymlinksInPath()
-            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try await body(root)
+        try await withTemporaryDirectory(resolvingSymlinks: true, body)
     }
-}
 
-private actor PropertiesLoadGate {
-    private var continuation: CheckedContinuation<ItemProperties, Never>?
-    private var started: CheckedContinuation<Void, Never>?
-    private var result: ItemProperties?
+    @Test func detailsPaneSkipsCurrentFolderEnumerationWhileRetainingPropertiesAndSelectedFolderCounts() async throws {
+        try await withTempFolder { root in
+            let subfolder = root.appending(path: "Subfolder", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: false)
+            try Data("a".utf8).write(to: root.appending(path: "top.txt"))
+            try Data("hidden".utf8).write(to: root.appending(path: ".hidden"))
+            try Data("one".utf8).write(to: subfolder.appending(path: "one.txt"))
+            try Data("two".utf8).write(to: subfolder.appending(path: "two.txt"))
+            try Data("secret".utf8).write(to: subfolder.appending(path: ".secret"))
 
-    func hold(_ result: ItemProperties) async -> ItemProperties {
-        await withCheckedContinuation { continuation in
-            self.result = result
-            self.continuation = continuation
-            started?.resume()
-            started = nil
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let folderEntry = try #require(session.rows.first { $0.name == "Subfolder" })
+
+            let paneCurrentFolder = await ItemProperties.load(for: .folder(root), includeCurrentFolderCount: false)
+            #expect(paneCurrentFolder.folderItemCount == nil)
+            #expect(paneCurrentFolder.kind == "Folder")
+            #expect(paneCurrentFolder.modified != nil)
+            #expect(paneCurrentFolder.created != nil)
+            #expect(paneCurrentFolder.permissions != nil)
+
+            let sheetCurrentFolder = await ItemProperties.load(for: .folder(root))
+            #expect(sheetCurrentFolder.folderItemCount == 2)
+
+            let selectedFolder = await ItemProperties.load(for: .single(folderEntry), includeCurrentFolderCount: false)
+            #expect(selectedFolder.folderItemCount == 2)
+
+            session.selection = []
+            let paneWindow = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 280, height: 500),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            paneWindow.isReleasedWhenClosed = false
+            paneWindow.contentViewController = NSHostingController(rootView: DetailsPane(
+                session: session,
+                width: 260,
+                canPerform: { _ in true },
+                onShare: { _ in },
+                onProperties: { _, _ in }
+            ))
+            paneWindow.orderFront(nil)
+            defer {
+                paneWindow.orderOut(nil)
+                paneWindow.contentViewController = nil
+            }
+            try await waitUntil {
+                guard let contentView = paneWindow.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                guard let element = accessibilityElement(identifier: "details-pane-items", in: contentView) else {
+                    return false
+                }
+                return accessibilityText(of: element) == "2 items"
+            }
+
+            session.selection = [folderEntry.url]
+            try await waitUntil {
+                guard let contentView = paneWindow.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                guard let title = accessibilityElement(identifier: "details-pane-title", in: contentView),
+                      let items = accessibilityElement(identifier: "details-pane-items", in: contentView) else {
+                    return false
+                }
+                return accessibilityText(of: title) == "Subfolder"
+                    && accessibilityText(of: items) == "2 items"
+            }
         }
     }
 
-    func waitUntilStarted() async {
-        if continuation != nil { return }
-        await withCheckedContinuation { started = $0 }
-    }
+    @Test func combinedSelectionSizeDeduplicatesNestedSearchResultsWithoutSkippingPrefixSiblings() async throws {
+        try await withTempFolder { root in
+            let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
+            let workspace = root.appending(path: "Workspace", directoryHint: .isDirectory)
+            let folder = workspace.appending(path: "Folder", directoryHint: .isDirectory)
+            let nested = folder.appending(path: "Nested", directoryHint: .isDirectory)
+            let prefixSibling = workspace.appending(path: "Folder-2", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: prefixSibling, withIntermediateDirectories: true)
 
-    func release() {
-        guard let result else { return }
-        continuation?.resume(returning: result)
-        continuation = nil
-        self.result = nil
+            let outsideFile = outside.appending(path: "outside.bin")
+            try Data(count: 4_096).write(to: outsideFile)
+            try Data(count: 40).write(to: workspace.appending(path: "top.txt"))
+            try Data(count: 100).write(to: folder.appending(path: "direct.txt"))
+            try Data(count: 200).write(to: nested.appending(path: "deep.txt"))
+            try Data(count: 50).write(to: folder.appending(path: ".hidden"))
+            try Data(count: 300).write(to: prefixSibling.appending(path: "sibling.txt"))
+            let linkOne = workspace.appending(path: "link-one")
+            let linkTwo = workspace.appending(path: "link-two")
+            try FileManager.default.createSymbolicLink(at: linkOne, withDestinationURL: outsideFile)
+            try FileManager.default.createSymbolicLink(at: linkTwo, withDestinationURL: outside)
+            try FileManager.default.createSymbolicLink(at: folder.appending(path: "inner-link"), withDestinationURL: outsideFile)
+
+            let topRows = try await DirectoryReader.read(workspace)
+            let folderRows = try await DirectoryReader.read(folder)
+            let nestedRows = try await DirectoryReader.read(nested)
+            let siblingRows = try await DirectoryReader.read(prefixSibling)
+
+            let topEntry = try #require(topRows.first { $0.name == "top.txt" })
+            let folderEntry = try #require(topRows.first { $0.name == "Folder" })
+            let prefixSiblingFolderEntry = try #require(topRows.first { $0.name == "Folder-2" })
+            let linkOneEntry = try #require(topRows.first { $0.name == "link-one" })
+            let linkTwoEntry = try #require(topRows.first { $0.name == "link-two" })
+            let nestedFolderEntry = try #require(folderRows.first { $0.name == "Nested" })
+            let deepEntry = try #require(nestedRows.first { $0.name == "deep.txt" })
+            let siblingFileEntry = try #require(siblingRows.first { $0.name == "sibling.txt" })
+
+            let nestedAndSibling = await ItemProperties.load(for: .multiple([
+                deepEntry,
+                nestedFolderEntry,
+                folderEntry,
+                siblingFileEntry,
+                topEntry
+            ]))
+            #expect(nestedAndSibling.size == 690)
+
+            let bothFoldersWithNested = await ItemProperties.load(for: .multiple([
+                prefixSiblingFolderEntry,
+                folderEntry,
+                deepEntry
+            ]))
+            #expect(bothFoldersWithNested.size == 650)
+
+            let symlinksOnly = await ItemProperties.load(for: .multiple([linkOneEntry, linkTwoEntry]))
+            #expect(symlinksOnly.size == nil)
+
+            let missingEntry = FileEntry(
+                url: workspace.appending(path: "missing.txt"),
+                name: "missing.txt",
+                isFolder: false,
+                isRegularFile: true,
+                kind: "Plain Text",
+                size: 10,
+                modified: nil
+            )
+            let withMissing = await ItemProperties.load(for: .multiple([topEntry, missingEntry]))
+            #expect(withMissing.size == nil)
+
+            let innerPipe = folder.appending(path: "inner.fifo")
+            let topPipe = workspace.appending(path: "top.fifo")
+            #expect(mkfifo(innerPipe.path, 0o600) == 0)
+            #expect(mkfifo(topPipe.path, 0o600) == 0)
+            let updatedTopRows = try await DirectoryReader.read(workspace)
+            let topPipeEntry = try #require(updatedTopRows.first { $0.name == "top.fifo" })
+
+            let withInnerPipe = await ItemProperties.load(for: .multiple([topEntry, folderEntry]))
+            #expect(withInnerPipe.size == 390)
+
+            let withTopPipe = await ItemProperties.load(for: .multiple([topEntry, topPipeEntry]))
+            #expect(withTopPipe.size == nil)
+        }
     }
 }

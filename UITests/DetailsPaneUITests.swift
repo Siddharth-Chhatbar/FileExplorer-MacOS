@@ -185,23 +185,6 @@ final class DetailsPaneUITests: XCTestCase {
         return app
     }
 
-    private func writePNG(width: Int, height: Int, to url: URL) throws {
-        let bitmap = try XCTUnwrap(CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        bitmap.setFillColor(red: 0.1, green: 0.5, blue: 0.8, alpha: 1)
-        bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let representation = NSBitmapImageRep(cgImage: try XCTUnwrap(bitmap.makeImage()))
-        try XCTUnwrap(representation.representation(using: .png, properties: [:])).write(to: url)
-    }
-
-    private func chooseLayout(_ title: String, in app: XCUIApplication) {
-        let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
-        layout.click()
-        layout.menuItems[title].click()
-    }
-
     private func clickMenuItem(_ title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let predicate = NSPredicate { _, _ in
             app.menuItems.matching(identifier: title).allElementsBoundByIndex.contains(where: \.isHittable)
@@ -213,23 +196,6 @@ final class DetailsPaneUITests: XCTestCase {
         item.click()
     }
 
-    private func resize(_ window: XCUIElement, to width: CGFloat) {
-        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-            .withOffset(CGVector(dx: -1, dy: 0))
-        let target = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
-        edge.click(forDuration: 0.1, thenDragTo: target)
-    }
-
-    private func row(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.outlines["folder-contents"].descendants(matching: .outlineRow)
-            .containing(.any, identifier: name).firstMatch
-    }
-
-    private func nameCell(_ name: String, in app: XCUIApplication) -> XCUICoordinate {
-        row(name, in: app).cells.firstMatch.staticTexts[name]
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-    }
-
     private func waitForText(_ expected: String, in element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let predicate = NSPredicate { _, _ in
             guard element.exists else { return false }
@@ -238,15 +204,5 @@ final class DetailsPaneUITests: XCTestCase {
         }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, element.debugDescription, file: file, line: line)
-    }
-
-    private func assertText(_ expected: String, in element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let value = element.value as? String ?? ""
-        XCTAssertTrue(
-            value.contains(expected) || element.label.contains(expected),
-            "Expected \(expected) in value \(value) or label \(element.label).",
-            file: file,
-            line: line
-        )
     }
 }

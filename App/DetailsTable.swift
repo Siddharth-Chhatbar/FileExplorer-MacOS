@@ -61,11 +61,6 @@ struct DetailsTable: View {
     var body: some View {
         ScrollViewReader { scroll in
             table
-                .background {
-                    DetailsKeyboard(session: session, isVisible: isVisible) { url in
-                        scroll.scrollTo(url)
-                    }
-                }
                 .id(session.search != nil)
                 .transition(.identity)
                 .onChange(of: session.renameDraft?.source) { _, source in
@@ -207,33 +202,97 @@ struct DetailsTable: View {
     }
 
     private static func containingFolderLabel(_ folder: URL, root: URL?) -> String {
-        guard let root else { return folder.path }
-        let rootComponents = root.pathComponents
+        containingFolderLabel(folder, rootComponents: root?.pathComponents, rootName: root?.lastPathComponent ?? "")
+    }
+
+    private static func containingFolderLabel(_ folder: URL, rootComponents: [String]?, rootName: String) -> String {
+        guard let rootComponents else { return folder.path }
         let folderComponents = folder.pathComponents
         guard folderComponents.starts(with: rootComponents) else { return folder.path }
-        return ([root.lastPathComponent] + folderComponents.dropFirst(rootComponents.count)).joined(separator: " › ")
+        return ([rootName] + folderComponents.dropFirst(rootComponents.count)).joined(separator: " › ")
     }
 
     static func fitColumn(_ index: Int, in table: NSTableView, session: BrowserSession, size: DetailsSize, compact: Bool) {
         let column = table.tableColumns[index]
-        let label: (FileEntry) -> String
-        switch index {
-        case 0: label = { $0.name }
-        case 1 where session.search != nil:
-            let root = session.directory
-            label = { containingFolderLabel($0.containingFolder, root: root) }
-        case table.numberOfColumns - 3: label = { modifiedLabel($0, compact: compact) }
-        case table.numberOfColumns - 2: label = { $0.kind }
-        case table.numberOfColumns - 1: label = { sizeLabel($0) }
-        default: return
-        }
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size.fontSize ?? NSFont.systemFontSize)]
-        let textWidth = session.rows.reduce(CGFloat.zero) { width, entry in
-            max(width, (label(entry) as NSString).size(withAttributes: attributes).width)
-        }
-        let iconWidth = index == 0 ? size.iconSize + 6 : 0
-        let width = ceil(textWidth + iconWidth + 16)
+        guard let width = fittedColumnWidth(
+            index,
+            columnCount: table.numberOfColumns,
+            rows: session.rows,
+            isSearch: session.search != nil,
+            root: session.directory,
+            size: size,
+            compact: compact
+        ) else { return }
         column.width = min(column.maxWidth, max(column.minWidth, width))
+    }
+
+    static func fittedColumnWidth(
+        _ index: Int,
+        columnCount: Int,
+        rows: [FileEntry],
+        isSearch: Bool,
+        root: URL?,
+        size: DetailsSize,
+        compact: Bool,
+        measure: ((String) -> CGFloat)? = nil
+    ) -> CGFloat? {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: size.fontSize ?? NSFont.systemFontSize)
+        ]
+        let measureText = measure ?? { ($0 as NSString).size(withAttributes: attributes).width }
+        var seenText: Set<String> = []
+        var textWidth: CGFloat = 0
+
+        func consider(_ text: String) {
+            guard !text.isEmpty, seenText.insert(text).inserted else { return }
+            textWidth = max(textWidth, measureText(text))
+        }
+
+        switch index {
+        case 0:
+            if isSearch {
+                for entry in rows {
+                    consider(entry.name)
+                }
+            } else {
+                for entry in rows where !entry.name.isEmpty {
+                    textWidth = max(textWidth, measureText(entry.name))
+                }
+            }
+        case 1 where isSearch:
+            let rootComponents = root?.pathComponents
+            let rootName = root?.lastPathComponent ?? ""
+            var seenFolders: Set<URL> = []
+            for entry in rows {
+                let folder = entry.containingFolder
+                guard seenFolders.insert(folder).inserted else { continue }
+                consider(containingFolderLabel(folder, rootComponents: rootComponents, rootName: rootName))
+            }
+        case columnCount - 3:
+            let style = Date.FormatStyle(date: compact ? .numeric : .abbreviated, time: .shortened)
+            var seenMinutes: Set<Int64> = []
+            for entry in rows {
+                guard let modified = entry.modified else { continue }
+                let minute = Int64(floor(modified.timeIntervalSinceReferenceDate / 60))
+                guard seenMinutes.insert(minute).inserted else { continue }
+                consider(modified.formatted(style))
+            }
+        case columnCount - 2:
+            for entry in rows {
+                consider(entry.kind)
+            }
+        case columnCount - 1:
+            var seenSizes: Set<Int> = []
+            for entry in rows {
+                guard let fileSize = entry.size, seenSizes.insert(fileSize).inserted else { continue }
+                consider(Int64(fileSize).formatted(.byteCount(style: .file)))
+            }
+        default:
+            return nil
+        }
+
+        let iconWidth = index == 0 ? size.iconSize + 6 : 0
+        return ceil(textWidth + iconWidth + 16)
     }
 
     private var sortOrder: Binding<[EntrySort]> {
@@ -325,92 +384,6 @@ struct RenameField: NSViewRepresentable {
             default:
                 return false
             }
-        }
-    }
-}
-
-private struct DetailsKeyboard: NSViewRepresentable {
-    let session: BrowserSession
-    let isVisible: Bool
-    let reveal: (URL) -> Void
-
-    func makeNSView(context: Context) -> MonitorView { MonitorView() }
-
-    func updateNSView(_ view: MonitorView, context: Context) {
-        view.session = session
-        view.isVisible = isVisible
-        view.reveal = reveal
-        view.disableTableTypeSelect()
-    }
-
-    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
-        view.stopMonitoring()
-    }
-
-    final class MonitorView: NSView {
-        weak var session: BrowserSession?
-        var isVisible = false
-        var reveal: ((URL) -> Void)?
-        private weak var table: NSTableView?
-        private var monitor: Any?
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stopMonitoring()
-            guard window != nil else { return }
-            disableTableTypeSelect()
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                self?.handleKey(event) == true ? nil : event
-            }
-        }
-
-        override func layout() {
-            super.layout()
-            disableTableTypeSelect()
-        }
-
-        func stopMonitoring() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
-
-        func disableTableTypeSelect() {
-            if let table = detailsTable, table.allowsTypeSelect {
-                table.allowsTypeSelect = false
-            }
-        }
-
-        private func handleKey(_ event: NSEvent) -> Bool {
-            guard isVisible, !isHiddenOrHasHiddenAncestor,
-                  let window, event.window === window, window.isKeyWindow,
-                  window.attachedSheet == nil,
-                  !(window.firstResponder is NSTextView),
-                  let table = detailsTable, window.firstResponder === table,
-                  let session, session.renameDraft == nil,
-                  let characters = event.typeSelectCharacters(acceptingSpace: session.isTypeSelectActive()) else { return false }
-            if let url = session.typeSelect(characters) { reveal?(url) }
-            return true
-        }
-
-        private var detailsTable: NSTableView? {
-            if let table, table.window === window {
-                if table.allowsTypeSelect { table.allowsTypeSelect = false }
-                return table
-            }
-            guard !bounds.isEmpty else { return nil }
-            func locate(in view: NSView) -> NSTableView? {
-                if let table = view as? NSTableView,
-                   let clip = table.enclosingScrollView?.contentView {
-                    let rect = convert(clip.bounds, from: clip)
-                    if bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) { return table }
-                }
-                return view.subviews.lazy.compactMap(locate).first
-            }
-            table = window?.contentView.flatMap(locate)
-            if let table, table.allowsTypeSelect { table.allowsTypeSelect = false }
-            return table
         }
     }
 }

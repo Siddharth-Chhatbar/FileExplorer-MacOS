@@ -1352,6 +1352,14 @@ final class ExplorerUITests: XCTestCase {
             assertDetailsRowSelected("Zeta.txt", in: app)
             XCTAssertTrue(row("Zeta.txt", in: app).isHittable)
 
+            app.typeText("a")
+            assertDetailsRowSelected("Alpha.txt", in: app)
+            XCTAssertTrue(row("Alpha.txt", in: app).isHittable)
+
+            app.typeText("z")
+            assertDetailsRowSelected("Zeta.txt", in: app)
+            XCTAssertTrue(row("Zeta.txt", in: app).isHittable)
+
             Thread.sleep(forTimeInterval: 1.2)
             app.typeText("cafe")
             assertDetailsRowSelected("Café.txt", in: app)
@@ -1395,7 +1403,11 @@ final class ExplorerUITests: XCTestCase {
             app.typeText("aa")
             assertGridSelected("Apricot.txt", in: grid)
 
-            app.typeKey(.escape, modifierFlags: [])
+            app.typeText("z")
+            assertGridSelected("Zeta.txt", in: grid)
+            app.typeKey(.leftArrow, modifierFlags: [])
+            assertGridSelected("Report beta.pdf", in: grid)
+
             app.typeText("cafe")
             assertGridSelected("Café.txt", in: grid)
 
@@ -2451,14 +2463,7 @@ final class ExplorerUITests: XCTestCase {
     private let files = (1...5).map { "\($0).txt" }
 
     private func writePreviewFixtures(image: URL, pdf: URL) throws {
-        let bitmap = try XCTUnwrap(CGContext(
-            data: nil, width: 96, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        bitmap.setFillColor(red: 0.1, green: 0.5, blue: 0.8, alpha: 1)
-        bitmap.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
-        let representation = NSBitmapImageRep(cgImage: try XCTUnwrap(bitmap.makeImage()))
-        try XCTUnwrap(representation.representation(using: .png, properties: [:])).write(to: image)
+        try writePNG(width: 96, height: 64, to: image)
 
         var page = CGRect(x: 0, y: 0, width: 120, height: 160)
         let document = try XCTUnwrap(CGContext(pdf as CFURL, mediaBox: &page, nil))
@@ -2589,12 +2594,6 @@ final class ExplorerUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), file: file, line: line)
     }
 
-    private func chooseLayout(_ title: String, in app: XCUIApplication) {
-        let layout = app.descendants(matching: .any)["browse-layout"].firstMatch
-        layout.click()
-        layout.menuItems[title].click()
-    }
-
     private func submitNewFolder(_ name: String, confirm: Bool = true, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let sheet = app.sheets.firstMatch
         let field = sheet.textFields["Folder Name"]
@@ -2602,13 +2601,6 @@ final class ExplorerUITests: XCTestCase {
         field.click()
         field.typeText(name)
         sheet.buttons[confirm ? "Create" : "Cancel"].click()
-    }
-
-    private func resize(_ window: XCUIElement, to width: CGFloat) {
-        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-            .withOffset(CGVector(dx: -1, dy: 0))
-        let target = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
-        edge.click(forDuration: 0.1, thenDragTo: target)
     }
 
     private func committedAddress(in app: XCUIApplication) -> XCUIElement {
@@ -2634,17 +2626,6 @@ final class ExplorerUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, file: file, line: line)
         XCTAssertTrue(element.exists, file: file, line: line)
         XCTAssertEqual(element.value as? String, expected, file: file, line: line)
-    }
-
-    private func assertText(_ expected: String, in element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let value = element.value as? String ?? ""
-        let label = element.label
-        XCTAssertTrue(
-            value.contains(expected) || label.contains(expected),
-            "Expected \(expected) in value \(value) or label \(label).",
-            file: file,
-            line: line
-        )
     }
 
     private func assertPendingMove(_ expected: Bool, for name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -2679,21 +2660,8 @@ final class ExplorerUITests: XCTestCase {
         XCTAssertTrue(content.exists, app.debugDescription, file: file, line: line)
     }
 
-    private func detailRows(in app: XCUIApplication) -> XCUIElementQuery {
-        app.outlines["folder-contents"].descendants(matching: .outlineRow)
-    }
-
-    private func row(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        detailRows(in: app).containing(.any, identifier: name).firstMatch
-    }
-
     private func nameHeader(in app: XCUIApplication) -> XCUICoordinate {
         app.buttons["Name"].coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
-    }
-
-    private func nameCell(_ name: String, in app: XCUIApplication) -> XCUICoordinate {
-        row(name, in: app).cells.firstMatch.staticTexts[name]
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
     }
 
     private func names(in app: XCUIApplication) -> [String] {

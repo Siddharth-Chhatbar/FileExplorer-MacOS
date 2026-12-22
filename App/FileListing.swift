@@ -7,19 +7,21 @@ struct TypeSelectBuffer: Equatable {
     private var lastInput: ContinuousClock.Instant?
 
     func isActive(at now: ContinuousClock.Instant = .now) -> Bool {
-        guard !text.isEmpty, let lastInput else { return false }
-        return now - lastInput < Self.timeout
+        activeText(at: now) != nil
     }
 
-    @discardableResult
-    mutating func append(_ characters: String, at now: ContinuousClock.Instant = .now) -> String {
-        if isActive(at: now) {
-            text.append(contentsOf: characters)
-        } else {
-            text = characters
-        }
-        lastInput = now
+    func activeText(at now: ContinuousClock.Instant = .now) -> String? {
+        guard !text.isEmpty, let lastInput, now - lastInput < Self.timeout else { return nil }
         return text
+    }
+
+    mutating func update(_ text: String, at now: ContinuousClock.Instant = .now) {
+        guard !text.isEmpty else {
+            reset()
+            return
+        }
+        self.text = text
+        lastInput = now
     }
 
     mutating func reset() {
@@ -89,6 +91,28 @@ struct FileListing {
             next += offset
         }
         return nil
+    }
+
+    struct TypeSelectMatch: Equatable {
+        let index: Int
+        let prefix: String
+    }
+
+    func typeSelectMatch(
+        appending characters: String,
+        to activePrefix: String?,
+        after current: URL?
+    ) -> TypeSelectMatch? {
+        guard !characters.isEmpty, !rows.isEmpty else { return nil }
+        if let activePrefix, !activePrefix.isEmpty {
+            let extended = activePrefix + characters
+            if let index = typeSelectTarget(for: extended, after: current) {
+                return TypeSelectMatch(index: index, prefix: extended)
+            }
+        }
+        guard !characters.allSatisfy(\.isWhitespace),
+              let index = typeSelectTarget(for: characters, after: current) else { return nil }
+        return TypeSelectMatch(index: index, prefix: characters)
     }
 
     func typeSelectTarget(for prefix: String, after current: URL?) -> Int? {

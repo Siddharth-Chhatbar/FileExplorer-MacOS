@@ -1157,6 +1157,74 @@ struct FileOperationsTests {
         }
     }
 
+    @Test func regularFileSizeSumsNestedRegularFilesSkipsSymlinksAndHonorsCancellation() async throws {
+        try await withFixture { root in
+            let folder = root.appending(path: "A", directoryHint: .isDirectory)
+            let nested = folder.appending(path: "Nested", directoryHint: .isDirectory)
+            let outside = root.appending(path: "B", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try Data(count: 120).write(to: folder.appending(path: "top.txt"))
+            try Data(count: 80).write(to: nested.appending(path: "deep.txt"))
+            try Data(count: 40).write(to: folder.appending(path: ".hidden"))
+            let outsideFile = outside.appending(path: "outside.bin")
+            try Data(count: 2048).write(to: outsideFile)
+            try FileManager.default.createSymbolicLink(at: folder.appending(path: "link"), withDestinationURL: outsideFile)
+
+            #expect(FileOperations.regularFileSize(in: folder) == 240)
+            #expect(FileOperations.regularFileSize(in: folder, isCancelled: { true }) == nil)
+        }
+    }
+
+    @Test func fileClipboardPausesCutPollingWhenInactiveAndClearsStaleCutOnReactivation() async throws {
+        try await withFixture { root in
+            let file = root.appending(path: "A/cut.txt")
+            try Data("cut".utf8).write(to: file)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let center = NotificationCenter()
+            var appIsActive = false
+            let clipboard = FileClipboard(
+                pasteboard: board,
+                notificationCenter: center,
+                activePollInterval: .milliseconds(25),
+                isApplicationActive: { appIsActive }
+            )
+
+            try #require(clipboard.write([file], for: .move))
+            #expect(clipboard.pendingURLs == [file])
+            #expect(!clipboard.isPolling)
+
+            board.clearContents()
+            board.setString("external", forType: .string)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(clipboard.pendingURLs == [file])
+            #expect(!clipboard.isPolling)
+
+            appIsActive = true
+            center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            #expect(clipboard.pendingURLs.isEmpty)
+            #expect(!clipboard.isPolling)
+
+            try #require(clipboard.write([file], for: .move))
+            #expect(clipboard.pendingURLs == [file])
+            #expect(clipboard.isPolling)
+
+            appIsActive = false
+            center.post(name: NSApplication.didResignActiveNotification, object: nil)
+            #expect(!clipboard.isPolling)
+            #expect(clipboard.pendingURLs == [file])
+
+            appIsActive = true
+            center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            #expect(clipboard.pendingURLs == [file])
+            #expect(clipboard.isPolling)
+
+            board.clearContents()
+            board.setString("replaced-while-active", forType: .string)
+            try await waitUntil { clipboard.pendingURLs.isEmpty && !clipboard.isPolling }
+        }
+    }
+
     private func copyResults(_ sources: [URL], to destination: URL) async -> [TransferResult] {
         await transferResults(.copy, sources, to: destination)
     }
@@ -1206,13 +1274,7 @@ struct FileOperationsTests {
     }
 
     private func withFixture(_ test: (URL) async throws -> Void) async throws {
-        let manager = FileManager.default
-        let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? manager.removeItem(at: root) }
-        for directory in ["A", "B", "C"] {
-            try manager.createDirectory(at: root.appending(path: directory), withIntermediateDirectories: true)
-        }
-        try await test(root)
+        try await withTemporaryDirectory(subdirectories: ["A", "B", "C"], test)
     }
 }
 

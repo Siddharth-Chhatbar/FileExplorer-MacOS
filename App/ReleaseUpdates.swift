@@ -246,6 +246,7 @@ final class SoftwareUpdates {
     private let environment = ProcessInfo.processInfo.environment
     private(set) var available: ReleaseUpdate?
     private(set) var isBusy = false
+    private(set) var hasError = false
     private(set) var status = "Check GitHub for a newer release."
 
     init(preferences: UserDefaults) {
@@ -270,6 +271,7 @@ final class SoftwareUpdates {
         }
         guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return }
         isBusy = true
+        hasError = false
         status = "Checking for updates…"
         defer { isBusy = false }
         do {
@@ -281,6 +283,7 @@ final class SoftwareUpdates {
                 status = "File Explorer is up to date."
             }
         } catch {
+            hasError = true
             status = "Couldn’t check for updates. Try again later."
         }
     }
@@ -289,6 +292,7 @@ final class SoftwareUpdates {
         guard !isBusy, let available, available.canInstallInApp else { return }
         let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
         isBusy = true
+        hasError = false
         status = "Downloading and verifying version \(available.version)…"
         defer { isBusy = false }
         do {
@@ -318,6 +322,7 @@ final class SoftwareUpdates {
                 if replacement.isTerminated { throw ReleaseUpdates.Failure.relaunchFailed }
                 if !replacement.isFinishedLaunching {
                     self.available = nil
+                    hasError = true
                     status = "Couldn’t confirm that the updated app launched. The previous app is at \(installation.stagedApp.path)."
                     return
                 }
@@ -330,6 +335,7 @@ final class SoftwareUpdates {
             await releases.discard(installation)
             NSApp.terminate(nil)
         } catch {
+            hasError = true
             status = "Couldn’t install the update. \(error.localizedDescription)"
         }
     }

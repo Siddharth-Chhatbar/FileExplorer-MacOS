@@ -36,36 +36,35 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
         terminalPath: Binding<String>,
         codeEditorPath: Binding<String>
     ) -> some View {
-        Form {
-            switch self {
-            case .general:
-                Section("Favorites") {
-                    FinderFavoritesControl(sidebarFavorites: sidebarFavorites)
-                }
-                Section("History") {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                switch self {
+                case .general:
+                    Text("Favorites").font(.headline).accessibilityAddTraits(.isHeader)
+                    FinderFavoritesControl(sidebarFavorites: sidebarFavorites, inSettings: true)
+                    Divider().padding(.vertical, 8)
+                    Text("History").font(.headline).accessibilityAddTraits(.isHeader)
                     HStack {
                         Text("Recent Searches and Locations")
                         Spacer()
                         Button("Clear History") { recentHistory.clear() }
                             .accessibilityIdentifier("clear-history")
                     }
-                }
-            case .apps:
-                Section("External Applications") {
+                case .apps:
+                    Text("External Applications").font(.headline).accessibilityAddTraits(.isHeader)
                     ApplicationSettingRow(application: .terminal, path: terminalPath, defaultLabel: "Terminal (Default)")
+                    Divider().padding(.vertical, 8)
                     ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "Choose…")
-                }
-            case .access:
-                Section {
+                case .access:
                     FilesystemAccessView()
-                }
-            case .updates:
-                Section {
+                case .updates:
                     SoftwareUpdateSettings(updates: softwareUpdates)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
         }
-        .formStyle(.grouped)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
@@ -75,7 +74,9 @@ struct SettingsView: View {
     let softwareUpdates: SoftwareUpdates
     @AppStorage private var terminalPath: String
     @AppStorage private var codeEditorPath: String
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var selection: SettingsSection = .general
+    @FocusState private var focusedSection: SettingsSection?
     @State private var hoveredSection: SettingsSection?
 
     init(
@@ -93,10 +94,11 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ForEach(SettingsSection.allCases) { sectionButton($0) }
-            }
-            .padding(.vertical, 8)
+            navigation
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Settings sections")
             Divider()
             selection.content(
                 recentHistory: recentHistory,
@@ -106,33 +108,68 @@ struct SettingsView: View {
                 codeEditorPath: $codeEditorPath
             )
             .id(selection)
-            .frame(height: 300)
+            .frame(height: 244)
         }
         .frame(width: 500)
         .navigationTitle(selection.title)
     }
 
+    private var usesGlass: Bool {
+        if #available(macOS 26, *) { return !reduceTransparency }
+        return false
+    }
+
+    @ViewBuilder
+    private var navigation: some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        let buttons = HStack(spacing: 6) {
+            ForEach(SettingsSection.allCases) { sectionButton($0) }
+        }
+        .padding(4)
+
+        if #available(macOS 26, *), usesGlass {
+            buttons.glassEffect(.regular, in: shape)
+        } else if reduceTransparency {
+            buttons.background(Color(nsColor: .controlBackgroundColor), in: shape)
+        } else {
+            buttons.background(.bar, in: shape)
+        }
+    }
+
     private func sectionButton(_ section: SettingsSection) -> some View {
         let selected = selection == section
         let hovered = hoveredSection == section
-        let background = selected
-            ? Color.accentColor.opacity(hovered ? 0.2 : 0.13)
-            : Color.primary.opacity(hovered ? 0.08 : 0)
+        let highlight = usesGlass ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.10)
         return Button {
             selection = section
         } label: {
-            VStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Image(systemName: section.symbol)
-                    .font(.system(size: 19))
-                    .frame(height: 22)
-                Text(section.title).font(.caption)
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                Text(section.title)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(selected || hovered ? Color.primary : Color.secondary)
             }
-            .frame(width: 76, height: 54)
-            .foregroundStyle(selected ? Color.accentColor : hovered ? Color.primary : Color.secondary)
-            .background(background, in: .rect(cornerRadius: 9))
+            .frame(maxWidth: .infinity)
+            .frame(height: 30)
+            .background(selected ? highlight : Color.primary.opacity(hovered ? 0.05 : 0), in: .rect(cornerRadius: 6))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .focusable()
+        .focused($focusedSection, equals: section)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.space, .return]) { _ in
+            selection = section
+            return .handled
+        }
+        .overlay {
+            if focusedSection == section {
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .pointerStyle(.link)
         .onHover { inside in
             if inside { hoveredSection = section }
@@ -150,18 +187,23 @@ private struct ApplicationSettingRow: View {
     let defaultLabel: String
 
     var body: some View {
+        let name = path.isEmpty ? defaultLabel : URL(filePath: path).applicationDisplayName
         HStack {
-            Text(application.title)
+            Text(application.title).fixedSize()
             Spacer()
             if application == .terminal, !path.isEmpty {
-                Button("Use Default") { path = "" }
+                Button("Use Default") { path = "" }.fixedSize()
             }
-            Button(path.isEmpty ? defaultLabel : URL(filePath: path).deletingPathExtension().lastPathComponent) {
+            Button(name) {
                 guard let window = NSApp.keyWindow else { return }
                 Task {
                     if let url = await application.choose(in: window) { path = url.path }
                 }
             }
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(name)
+            .accessibilityHint("Choose an application for \(application.title)")
             .accessibilityIdentifier(application.pathKey)
         }
     }
@@ -171,16 +213,29 @@ private struct SoftwareUpdateSettings: View {
     let updates: SoftwareUpdates
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Software Updates").font(.headline)
-            Text(updates.status).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Software Updates").font(.headline).accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline) {
+                if updates.isBusy {
+                    ProgressView().controlSize(.small)
+                } else if updates.hasError {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                Text(updates.status)
+                    .foregroundStyle(updates.hasError ? Color.primary : Color.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
+                Spacer()
                 Button("Check for Updates") { Task { await updates.check() } }
                 if let release = updates.available {
                     if release.canInstallInApp {
                         Button("Install and Relaunch") { Task { await updates.install() } }
+                            .buttonStyle(.borderedProminent)
                     } else {
                         Link("Download Disk Image", destination: release.downloadURL)
+                            .buttonStyle(.borderedProminent)
                     }
                 }
             }
@@ -192,12 +247,24 @@ private struct SoftwareUpdateSettings: View {
 struct FinderFavoritesControl: View {
     let sidebarFavorites: SidebarFavorites
 
+    var inSettings = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button("Use Finder-Style Favorites") { sidebarFavorites.applyFinderStyle() }
-                .accessibilityIdentifier("apply-finder-style-favorites")
-            Text("Replaces Favorites with Applications, Desktop, Documents, and Downloads.")
-                .foregroundStyle(.secondary)
+        let action = Button("Use Finder-Style Favorites") { sidebarFavorites.applyFinderStyle() }
+            .accessibilityIdentifier("apply-finder-style-favorites")
+        let description = Text("Replaces Favorites with Applications, Desktop, Documents, and Downloads.")
+            .foregroundStyle(.secondary)
+        if inSettings {
+            HStack(spacing: 16) {
+                description.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                action.fixedSize()
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                action
+                description
+            }
         }
     }
 }
@@ -207,9 +274,15 @@ struct FilesystemAccessView: View {
     @State private var settingsHandoffFailed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Full Disk Access", systemImage: "lock.shield")
-                .font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: acknowledgeSetup == nil ? 7 : 12) {
+            Group {
+                if acknowledgeSetup == nil {
+                    Text("Full Disk Access").font(.headline)
+                } else {
+                    Label("Full Disk Access", systemImage: "lock.shield")
+                        .font(.title2.weight(.semibold))
+                }
+            }
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("filesystem-access-title")
             Text("Full Disk Access lets File Explorer browse locations protected by macOS privacy settings. You can keep browsing accessible folders without it.")
@@ -218,7 +291,11 @@ struct FilesystemAccessView: View {
             Text("Normal filesystem permissions still apply.")
                 .foregroundStyle(.secondary)
             if settingsHandoffFailed {
-                Text("File Explorer couldn’t open System Settings. Follow the path above to open it manually.")
+                Label {
+                    Text("File Explorer couldn’t open System Settings. Follow the path above to open it manually.")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
             }
             HStack(spacing: 12) {
                 Spacer()
