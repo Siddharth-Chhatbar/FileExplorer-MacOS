@@ -71,3 +71,17 @@ When available, the local `PLAN.md` defines milestone scope, architecture, keybo
 - Toggle the Details pane from the file actions row, **View → Toggle Details Pane**, and Option+Command+I using an isolated preferences suite, and verify the open/closed state persists across relaunches. Inspect single files (including a generated image for dimensions and **Share**), folders (item count), multiple items (selection count and combined size), and blank space (current folder summary) across Details, Icon Grid, minimum width, and light and dark appearances. Open **Properties** from the context menu (files, folders, and blank space) and from the Details pane, verify full metadata, and confirm browser focus returns after dismissing it.
 - Apply the interaction timing rules in the local `PLAN.md` when available. Use Cua Driver or XCUITest for functional checks and Instruments or app signposts for timing.
 - Update this guide in the same change when an entry point, verification command, or file ownership rule changes.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked on GitHub (`Siddharth-Chhatbar/FileExplorer-MacOS`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Uses the default five canonical triage roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root, created lazily). See `docs/agents/domain.md`.
