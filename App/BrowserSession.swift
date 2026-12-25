@@ -20,6 +20,7 @@ final class BrowserSession: Identifiable {
     @Observable
     final class ListingStore {
         private(set) var rows: [FileEntry]
+        private(set) var rowsRevision = UUID()
         private(set) var selection: Set<URL>
         private(set) var selectedEntry: FileEntry?
         @ObservationIgnored private(set) var listing: FileListing
@@ -41,6 +42,7 @@ final class BrowserSession: Identifiable {
 
         func reorder(_ sortedRows: [FileEntry]) {
             listing.reorder(sortedRows)
+            rowsRevision = UUID()
             rows = listing.rows
         }
 
@@ -48,6 +50,7 @@ final class BrowserSession: Identifiable {
             let previousSelection = selection
             let previousEntry = selectedEntry
             listing.replaceRows(newRows, restoring: urls)
+            rowsRevision = UUID()
             rows = listing.rows
             if listing.selection != previousSelection { selection = listing.selection }
             if listing.selectedEntry != previousEntry { selectedEntry = listing.selectedEntry }
@@ -57,6 +60,7 @@ final class BrowserSession: Identifiable {
             let previousSelection = selection
             let previousEntry = selectedEntry
             listing.applyMerge(merged, incoming: batch, restoring: &pending)
+            rowsRevision = UUID()
             rows = listing.rows
             if listing.selection != previousSelection { selection = listing.selection }
             if listing.selectedEntry != previousEntry { selectedEntry = listing.selectedEntry }
@@ -381,6 +385,7 @@ final class BrowserSession: Identifiable {
     }
     var directory: URL? { snapshot?.directory }
     var rows: [FileEntry] { activeStore?.rows ?? [] }
+    var rowsRevision: UUID? { activeStore?.rowsRevision }
     var visibleLayout: BrowseLayout { search == nil ? browseLayout : .details }
     var canGoBack: Bool { cursor > 0 }
     var canGoForward: Bool { cursor + 1 < history.count }

@@ -23,7 +23,7 @@ When available, the local `PLAN.md` defines milestone scope, architecture, keybo
 - Use file URLs for row identity and operation targets. Preserve selection across sorting, and reject stale asynchronous results after navigation or a tab closes.
 - Keep the tab list and active tab window-local in `App/BrowserTabs.swift`. Use the active `BrowserSession` for navigation and file commands. Keep layout and sort definitions in `App/BrowseOptions.swift`.
 - Route browser alerts through `OperationSheet` in `App/OperationPresentation.swift`. Keep the command's window, tab and item scope in `ExplorerView` until the prompt completes.
-- Keep grid clicks, context menus, drags, and Details type-select on the shared surface in `App/FilePaneDrag.swift`. Keep keyboard focus and accessible tile actions in `App/IconGrid.swift`.
+- Keep the native AppKit Details table, column sizing, hover, type-select, and context menu in `App/DetailsTable.swift`. Keep grid clicks, grid context menus, drags, and marquee selection on the shared surface in `App/FilePaneDrag.swift`. Keep keyboard focus and accessible tile actions in `App/IconGrid.swift`.
 - Compose the window in `ExplorerView`. Keep title bar, sidebar, address bar, and operation presentation interactions with their controls. Keep shared focus and command routing in the window.
 - Keep the tabbed Settings window sections and controls in `App/SettingsView.swift`, backed by `FILE_EXPLORER_PREFERENCES_SUITE` when set.
 - Keep the transfer card's bounds out of file selection gestures in `FilePaneDrag`. Verify that Cancel stops a pending folder copy without changing the selection or publishing a partial folder.

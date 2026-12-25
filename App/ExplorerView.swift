@@ -65,7 +65,6 @@ enum FolderSymbols {
 struct ExplorerView: View {
     private enum Control: Hashable {
         case search(BrowserSession.ID)
-        case details(BrowserSession.ID)
     }
 
     fileprivate enum DefaultsKey {
@@ -108,8 +107,9 @@ struct ExplorerView: View {
     @State private var tabs: BrowserTabs
     @State private var pathDraft: String?
     @State private var pathFocusRequest = UUID()
-    @State private var gridFocusRequest: UUID?
-    @State private var gridIsFocused = false
+    @State private var browserFocusRequest: UUID?
+    @State private var browserIsFocused = false
+    @State private var detailsState = DetailsTableState()
     @State private var gridColumnCount = 1
     @State private var quickLook = QuickLookPreview()
     @State private var previewedSelection: URL?
@@ -128,8 +128,6 @@ struct ExplorerView: View {
     private var session: BrowserSession { tabs.active }
     private var chromeAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.16) }
     private var searchFocus: Control { .search(session.id) }
-    private var detailsFocus: Control { .details(session.id) }
-    private var browserIsFocused: Bool { session.visibleLayout == .details ? focus == detailsFocus : gridIsFocused }
     private var initialDirectory: URL {
         environment["FILE_EXPLORER_INITIAL_DIRECTORY"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
@@ -204,11 +202,12 @@ struct ExplorerView: View {
             follow(session.visit(initialDirectory))
         }
         .onChange(of: focus) { _, focus in
-            if focus != detailsFocus { session.resetTypeSelect() }
-            if focus == searchFocus { session.cancelRename() }
-            if focus == detailsFocus || focus == searchFocus { pathDraft = nil }
+            if focus == searchFocus {
+                session.cancelRename()
+                pathDraft = nil
+            }
         }
-        .onChange(of: gridIsFocused) { _, focused in
+        .onChange(of: browserIsFocused) { _, focused in
             if !focused { session.resetTypeSelect() }
         }
         .onChange(of: controlActiveState) { _, state in
@@ -234,12 +233,12 @@ struct ExplorerView: View {
 
     private func gridFocus(for session: BrowserSession) -> IconGrid.Focus {
         IconGrid.Focus(
-            request: gridFocusRequest, isFocused: gridIsFocused,
+            request: browserFocusRequest, isFocused: browserIsFocused,
             mayTakeFocus: {
                 session === self.session && session.visibleLayout != .details && !isEditingText && session.renameDraft == nil
             },
             changed: { focused in
-                if session === self.session { gridIsFocused = focused }
+                if session === self.session && session.visibleLayout != .details { browserIsFocused = focused }
             },
             takeFocus: {
                 guard session === self.session else { return }
@@ -254,25 +253,31 @@ struct ExplorerView: View {
 
     private func folderContents(for session: BrowserSession) -> some View {
         let layout = session.visibleLayout
-        let showDetails = layout == .details
         let pendingCut = clipboard.pendingURLs
         return ZStack {
-            DetailsTable(session: session, size: detailsSize, pendingCut: pendingCut, isVisible: showDetails, previewedSelection: previewedSelection, contextActions: { urls, clickedURL in
-                contextActions(for: urls, clickedURL: clickedURL, in: session, layout: .details)
-            }, sizeActions: detailsSizeMenuItems) { entry in
-                if session === self.session { activate(entry) }
-            }
-            .environment(\.defaultMinListRowHeight, detailsSize.iconSize + 10)
-            .focused($focus, equals: .details(session.id))
-            .opacity(showDetails ? 1 : 0)
-            .disabled(!showDetails)
-            .allowsHitTesting(showDetails)
-            .accessibilityHidden(!showDetails)
-            .overlay {
-                if showDetails { FilePaneDrag(session: session, detailsSize: detailsSize, takeFocus: focusBrowser) }
-            }
-
-            if case let .icons(size) = layout {
+            if layout == .details {
+                DetailsTable(
+                    session: session, size: detailsSize, pendingCut: pendingCut, state: detailsState,
+                    focusRequest: browserFocusRequest, previewedSelection: previewedSelection,
+                    mayTakeFocus: { session === self.session && session.visibleLayout == .details && !isEditingText && session.renameDraft == nil },
+                    focusChanged: { focused in
+                        guard session === self.session, session.visibleLayout == .details else { return }
+                        browserIsFocused = focused
+                        if focused {
+                            pathDraft = nil
+                            focus = nil
+                        }
+                    },
+                    contextActions: { urls, clickedURL in
+                        contextActions(for: urls, clickedURL: clickedURL, in: session, layout: .details)
+                    },
+                    sizeActions: detailsSizeMenuItems
+                ) { entry in
+                    if session === self.session { activate(entry) }
+                }
+                .transition(.identity)
+                .overlay { FilePaneDrag(session: session, detailsState: detailsState, takeFocus: focusBrowser) }
+            } else if case let .icons(size) = layout {
                 IconGrid(
                     session: session, size: size, pendingCut: pendingCut,
                     previewedSelection: previewedSelection, columnsChanged: { gridColumnCount = $0 },
@@ -285,7 +290,7 @@ struct ExplorerView: View {
                 .transition(.opacity)
             }
         }
-        .animation(chromeAnimation, value: showDetails)
+        .animation(chromeAnimation, value: layout == .details)
         .background(Color(nsColor: .textBackgroundColor))
     }
 
@@ -798,12 +803,12 @@ struct ExplorerView: View {
             openDevelopmentTool(action, entry: targets.single, in: window)
         case .editPath:
             session.cancelRename()
-            gridFocusRequest = nil
+            browserFocusRequest = nil
             focus = nil
             if pathDraft == nil { pathDraft = session.directory?.path ?? "" }
             pathFocusRequest = UUID()
         case .find:
-            gridFocusRequest = nil
+            browserFocusRequest = nil
             pathDraft = nil
             session.beginSearch()
             focus = searchFocus
@@ -819,7 +824,7 @@ struct ExplorerView: View {
             showQuickLook(url, in: window)
         case .rename:
             if inContext, let entry = targets.single { session.selection = [entry.url] }
-            gridFocusRequest = nil
+            browserFocusRequest = nil
             pathDraft = nil
             focus = nil
             session.beginRename()
@@ -940,6 +945,7 @@ struct ExplorerView: View {
 
     private func closeTab(_ tab: BrowserSession) {
         guard commandWindow != nil else { return }
+        detailsState.removeScroll(for: tab.id)
         let previous = session
         if tabs.close(tab) {
             didSwitchTab(from: previous)
@@ -986,14 +992,8 @@ struct ExplorerView: View {
 
     private func focusBrowser() {
         pathDraft = nil
-        if session.visibleLayout == .details {
-            gridFocusRequest = nil
-            gridIsFocused = false
-            focus = detailsFocus
-        } else {
-            focus = nil
-            gridFocusRequest = UUID()
-        }
+        focus = nil
+        browserFocusRequest = UUID()
     }
 
     private func follow(_ request: Task<Void, Never>?) {

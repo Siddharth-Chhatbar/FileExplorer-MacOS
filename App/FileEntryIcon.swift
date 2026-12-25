@@ -78,6 +78,19 @@ struct FileEntryIcon: View {
         return [.image, .audiovisualContent, .compositeContent, .rtf].contains { type.conforms(to: $0) }
     }
 
+    static func fallbackIcon(for entry: FileEntry) -> NSImage {
+        entry.isFolder ? folderIcon : fileIcon
+    }
+
+    static func cachedNativeIcon(for entry: FileEntry) -> (key: String, image: NSImage?) {
+        let key = Keys(entry: entry, size: 16, previewScale: nil).file
+        return (key, icons.object(forKey: key as NSString))
+    }
+
+    static func loadNativeIcon(for entry: FileEntry, key: String) async -> NSImage {
+        await nativeIcon(at: entry.url, key: key)
+    }
+
     private static func nativeIcon(at url: URL, key: String) async -> NSImage {
         if let cached = icons.object(forKey: key as NSString) { return cached }
         signposter.emitEvent("NativeIconRequest")

@@ -70,15 +70,14 @@ struct FilePaneDrag: NSViewRepresentable {
     @Environment(\.filePaneExclusion) private var exclusion
     let session: BrowserSession
     var grid: Grid?
-    var detailsSize: DetailsSize = .standard
+    var detailsState: DetailsTableState?
     let takeFocus: () -> Void
 
     func makeNSView(context: Context) -> Surface { Surface() }
 
     func updateNSView(_ view: Surface, context: Context) {
-        view.detailsSize = detailsSize
         view.exclusion = exclusion
-        view.configure(session: session, grid: grid, takeFocus: takeFocus)
+        view.configure(session: session, grid: grid, detailsState: detailsState, takeFocus: takeFocus)
     }
 
     static func dismantleNSView(_ view: Surface, coordinator: ()) {
@@ -88,7 +87,6 @@ struct FilePaneDrag: NSViewRepresentable {
     final class Surface: NSView, NSDraggingSource {
         var exclusion = CGRect.null
         private enum Gesture {
-            case resize(NSTableColumn, originX: CGFloat, width: CGFloat)
             case item(origin: CGPoint, url: URL, selection: Set<URL>, modifiers: NSEvent.ModifierFlags)
             case empty(origin: CGPoint, selection: Set<URL>, modifiers: NSEvent.ModifierFlags)
         }
@@ -98,23 +96,18 @@ struct FilePaneDrag: NSViewRepresentable {
         private var drag = FileDragSources([])
         private var dragOrigin: (session: BrowserSession, scope: UUID)?
         private var session: BrowserSession?
-        private weak var observedSession: BrowserSession?
-        private var rowObservation = UUID()
         private var scope: UUID?
         private var grid: Grid?
+        private var detailsState: DetailsTableState?
         private var takeFocus: (() -> Void)?
-        private weak var table: NSTableView?
-        private weak var observedClip: NSClipView?
-        private weak var hoveredRow: NSTableRowView?
-        private var hoverArea: NSTrackingArea?
-        private var hoverSuppressed = false
-        var detailsSize: DetailsSize = .standard
         private var monitor: Any?
         private var gesture: Gesture?
         private var forwardedMouseDown: NSEvent?
         private var marquee: CGRect? {
             didSet {
-                if (oldValue == nil) != (marquee == nil), grid == nil { updateRows() }
+                if (oldValue == nil) != (marquee == nil), grid == nil {
+                    detailsState?.setMarqueeActive(marquee != nil)
+                }
             }
         }
         private var dropHighlight: CGRect?
@@ -129,7 +122,7 @@ struct FilePaneDrag: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        func configure(session: BrowserSession, grid: Grid?, takeFocus: @escaping () -> Void) {
+        func configure(session: BrowserSession, grid: Grid?, detailsState: DetailsTableState?, takeFocus: @escaping () -> Void) {
             if scope != session.itemScope {
                 gesture = nil
                 marquee = nil
@@ -139,153 +132,8 @@ struct FilePaneDrag: NSViewRepresentable {
             }
             self.session = session
             self.grid = grid
+            self.detailsState = detailsState
             self.takeFocus = takeFocus
-            syncRowObservation()
-            if grid == nil { needsLayout = true }
-        }
-
-        private func syncRowObservation() {
-            guard grid == nil, window != nil, let session else {
-                observedSession = nil
-                rowObservation = UUID()
-                return
-            }
-            guard observedSession !== session else { return }
-            observedSession = session
-            let token = UUID()
-            rowObservation = token
-            observeRows(in: session, token: token)
-        }
-
-        private func observeRows(in session: BrowserSession, token: UUID) {
-            withObservationTracking {
-                _ = session.rows
-                _ = session.search != nil
-            } onChange: { [weak self, weak session] in
-                DispatchQueue.main.async {
-                    guard let self, let session, self.window != nil, self.grid == nil,
-                          self.rowObservation == token else { return }
-                    self.needsLayout = true
-                    self.updateRows()
-                    self.observeRows(in: session, token: token)
-                }
-            }
-        }
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let hoverArea {
-                removeTrackingArea(hoverArea)
-                self.hoverArea = nil
-            }
-            guard grid == nil else { return }
-            let area = NSTrackingArea(
-                rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self
-            )
-            addTrackingArea(area)
-            hoverArea = area
-        }
-
-        override func layout() {
-            super.layout()
-            guard grid == nil, let table = detailsTable, let clip = table.enclosingScrollView?.contentView else { return }
-            if observedClip !== clip {
-                stopObservingRows()
-                observedClip = clip
-                clip.postsBoundsChangedNotifications = true
-                table.postsFrameChangedNotifications = true
-                let center = NotificationCenter.default
-                center.addObserver(self, selector: #selector(updateViewport), name: NSView.boundsDidChangeNotification, object: clip)
-                center.addObserver(self, selector: #selector(updateRows), name: NSView.frameDidChangeNotification, object: table)
-                center.addObserver(self, selector: #selector(updateDividers), name: NSTableView.columnDidResizeNotification, object: table)
-                center.addObserver(self, selector: #selector(selectionChanged), name: NSTableView.selectionDidChangeNotification, object: table)
-            }
-            updateViewport()
-        }
-
-        @objc private func updateViewport() {
-            updateDividers()
-            updateRows()
-        }
-
-        @objc private func selectionChanged() {
-            needsLayout = true
-        }
-
-        @objc private func updateDividers() {
-            window?.invalidateCursorRects(for: self)
-        }
-
-        private func dividerRect(_ index: Int, in header: NSTableHeaderView) -> CGRect {
-            let rect = header.headerRect(ofColumn: index)
-            let divider = CGRect(x: rect.maxX - 7, y: rect.minY, width: 14, height: rect.height)
-            let visible = divider.intersection(header.visibleRect)
-            return visible.isEmpty ? .null : convert(visible, from: header)
-        }
-
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            guard let table, let header = table.headerView else { return }
-            for index in table.tableColumns.indices {
-                let rect = dividerRect(index, in: header)
-                if !rect.isEmpty { addCursorRect(rect, cursor: .columnResize) }
-            }
-        }
-
-        @objc private func updateRows() {
-            guard let table = detailsTable else { return }
-            table.enumerateAvailableRowViews { row, _ in
-                if let separator = row.subviews.first(where: { $0.className == "_NSTableRowSeparatorDrawingView" }),
-                   !separator.isHidden {
-                    separator.isHidden = true
-                }
-                let preview = self.marquee != nil && row.isSelected
-                let style: NSTableView.SelectionHighlightStyle = preview ? .none : table.selectionHighlightStyle
-                if row.selectionHighlightStyle != style { row.selectionHighlightStyle = style }
-                if preview {
-                    if row.backgroundColor != DetailsTable.hoverColor { row.backgroundColor = DetailsTable.hoverColor }
-                } else if row !== self.hoveredRow, row.backgroundColor == DetailsTable.hoverColor {
-                    row.backgroundColor = table.backgroundColor
-                }
-            }
-            updateHover()
-        }
-
-        private func stopObservingRows() {
-            setHoveredRow(nil)
-            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: observedClip)
-            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
-            NotificationCenter.default.removeObserver(self, name: NSTableView.columnDidResizeNotification, object: nil)
-            NotificationCenter.default.removeObserver(self, name: NSTableView.selectionDidChangeNotification, object: nil)
-            observedClip = nil
-        }
-
-        override func mouseEntered(with event: NSEvent) { updateHover() }
-        override func mouseMoved(with event: NSEvent) {
-            hoverSuppressed = false
-            updateHover()
-        }
-        override func mouseExited(with event: NSEvent) { setHoveredRow(nil) }
-
-        private func updateHover() {
-            guard let window, window.isKeyWindow, window.attachedSheet == nil, let table,
-                  !isHiddenOrHasHiddenAncestor, !hoverSuppressed, gesture == nil else { return setHoveredRow(nil) }
-            let point = window.mouseLocationOutsideOfEventStream
-            let index = table.row(at: table.convert(point, from: nil))
-            guard index >= 0, !table.isRowSelected(index), fileArea.contains(convert(point, from: nil)) else {
-                return setHoveredRow(nil)
-            }
-            setHoveredRow(table.rowView(atRow: index, makeIfNecessary: false))
-        }
-
-        private func setHoveredRow(_ row: NSTableRowView?) {
-            if hoveredRow !== row {
-                hoveredRow?.backgroundColor = table?.backgroundColor ?? .clear
-                hoveredRow = row
-            }
-            if let row, row.backgroundColor != DetailsTable.hoverColor {
-                row.backgroundColor = DetailsTable.hoverColor
-            }
         }
 
         override func viewDidMoveToWindow() {
@@ -297,16 +145,11 @@ struct FilePaneDrag: NSViewRepresentable {
                 ]) { [weak self] event in
                     self?.consume(event) == true ? nil : event
                 }
-                syncRowObservation()
-                if grid == nil { _ = detailsTable }
             }
         }
 
         func stopMonitoring() {
             marquee = nil
-            observedSession = nil
-            rowObservation = UUID()
-            stopObservingRows()
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             gesture = nil
@@ -350,17 +193,6 @@ struct FilePaneDrag: NSViewRepresentable {
             }
             switch event.type {
             case .leftMouseDown:
-                if !event.modifierFlags.contains(.control), let table, let header = table.headerView,
-                   let index = table.tableColumns.indices.first(where: { dividerRect($0, in: header).contains(point) }) {
-                    let column = table.tableColumns[index]
-                    if event.clickCount == 2 {
-                        DetailsTable.fitColumn(index, in: table, session: session, size: detailsSize,
-                                               compact: bounds.width < DetailsTable.compactColumnThreshold)
-                    } else {
-                        gesture = .resize(column, originX: point.x, width: column.width)
-                    }
-                    return true
-                }
                 if let forwarded = forwardedMouseDown {
                     forwardedMouseDown = nil
                     if forwarded.timestamp == event.timestamp, forwarded.eventNumber == event.eventNumber { return false }
@@ -376,7 +208,7 @@ struct FilePaneDrag: NSViewRepresentable {
                 guard event.clickCount == 1 else { return false }
                 let selection = session.selection
                 guard let item = item(at: point) else {
-                    setHoveredRow(nil)
+                    detailsState?.clearHover()
                     gesture = .empty(origin: point, selection: selection, modifiers: event.modifierFlags)
                     return true
                 }
@@ -388,9 +220,6 @@ struct FilePaneDrag: NSViewRepresentable {
                 return true
             case .leftMouseDragged:
                 switch gesture {
-                case let .resize(column, originX, width):
-                    column.width = min(column.maxWidth, max(column.minWidth, width + point.x - originX))
-                    return true
                 case let .item(origin, url, selection, _):
                     guard hypot(origin.x - point.x, origin.y - point.y) >= 4 else { return true }
                     gesture = nil
@@ -407,11 +236,7 @@ struct FilePaneDrag: NSViewRepresentable {
                     return false
                 }
             case .leftMouseUp:
-                defer {
-                    gesture = nil
-                    if grid == nil { updateHover() }
-                }
-                if case .resize = gesture { return true }
+                defer { gesture = nil }
                 if case let .item(_, url, _, modifiers) = gesture {
                     if isFileArea(at: point), item(at: point)?.url == url { grid?.click(url, modifiers, 1) }
                     return true
@@ -425,28 +250,12 @@ struct FilePaneDrag: NSViewRepresentable {
                 }
                 if modifiers.intersection(Self.selectionModifiers).isEmpty { clearSelection(at: point) }
                 return true
-            case .keyDown where event.keyCode == kVK_UpArrow || event.keyCode == kVK_DownArrow:
-                if grid == nil, let table = detailsTable, window.firstResponder === table {
-                    hoverSuppressed = true
-                    setHoveredRow(nil)
-                }
-                return false
             case .keyDown where event.keyCode == kVK_Escape:
                 guard marquee != nil, case let .empty(_, selection, _) = gesture else { return false }
                 marquee = nil
                 gesture = nil
                 session.selection = selection
                 needsDisplay = true
-                return true
-            case .keyDown:
-                guard grid == nil, window.isKeyWindow,
-                      !(window.firstResponder is NSTextView),
-                      let table = detailsTable, window.firstResponder === table,
-                      session.renameDraft == nil,
-                      let characters = event.typeSelectCharacters(acceptingSpace: session.isTypeSelectActive()) else { return false }
-                if let url = session.typeSelect(characters), let index = session.listing.index(of: url) {
-                    table.scrollRowToVisible(index)
-                }
                 return true
             default:
                 return false
@@ -500,21 +309,7 @@ struct FilePaneDrag: NSViewRepresentable {
         }
 
         private var detailsTable: NSTableView? {
-            if let table, table.window === window {
-                if table.allowsTypeSelect { table.allowsTypeSelect = false }
-                return table
-            }
-            guard !bounds.isEmpty else { return nil }
-            func locate(in view: NSView) -> NSTableView? {
-                if let table = view as? NSTableView,
-                   let clip = table.enclosingScrollView?.contentView {
-                    let rect = convert(clip.bounds, from: clip)
-                    if bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) { return table }
-                }
-                return view.subviews.lazy.compactMap(locate).first
-            }
-            table = window?.contentView.flatMap(locate)
-            if let table, table.allowsTypeSelect { table.allowsTypeSelect = false }
+            guard let table = detailsState?.tableView, table.window === window else { return nil }
             return table
         }
 
