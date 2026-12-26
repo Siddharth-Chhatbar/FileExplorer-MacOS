@@ -45,6 +45,7 @@
 		0000000000000000000000F2 /* FileEntryIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F1 /* FileEntryIcon.swift */; };
 		0000000000000000000000F4 /* MountedVolumes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F3 /* MountedVolumes.swift */; };
 		0000000000000000000000F6 /* MountedVolumesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F5 /* MountedVolumesTests.swift */; };
+		0000000000000000000000F8 /* SidebarFavoritesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F7 /* SidebarFavoritesTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -106,6 +107,7 @@
 		0000000000000000000000F1 /* FileEntryIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileEntryIcon.swift; sourceTree = "<group>"; };
 		0000000000000000000000F3 /* MountedVolumes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedVolumes.swift; sourceTree = "<group>"; };
 		0000000000000000000000F5 /* MountedVolumesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedVolumesTests.swift; sourceTree = "<group>"; };
+		0000000000000000000000F7 /* SidebarFavoritesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarFavoritesTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -173,6 +175,7 @@
 				0000000000000000000000A8 /* ReleaseUpdatesTests.swift */,
 				0000000000000000000000CE /* DetailsPaneTests.swift */,
 				0000000000000000000000F5 /* MountedVolumesTests.swift */,
+				0000000000000000000000F7 /* SidebarFavoritesTests.swift */,
 				0000000000000000000000D6 /* TestHelpers.swift */,
 			);
 			path = Tests;
@@ -332,6 +335,7 @@
 				0000000000000000000000A9 /* ReleaseUpdatesTests.swift in Sources */,
 				0000000000000000000000CF /* DetailsPaneTests.swift in Sources */,
 				0000000000000000000000F6 /* MountedVolumesTests.swift in Sources */,
+				0000000000000000000000F8 /* SidebarFavoritesTests.swift in Sources */,
 				0000000000000000000000D7 /* TestHelpers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -1,15 +1,24 @@
 import AppKit
 import SwiftUI
 
-struct SidebarFavoriteDrag: NSViewRepresentable {
-    let frames: [URL: CGRect]
-    let move: (URL, URL) -> Void
+enum FavoriteDropAnchor: Hashable, Sendable {
+    case favorite(URL)
+    case group(UUID)
+    case groupEmpty(UUID)
+    case ungroupedHeader
+}
 
-    func makeNSView(context: Context) -> Surface { Surface() }
+struct SidebarFavoriteDrag: NSViewRepresentable {
+    let anchors: [FavoriteDropAnchor: CGRect]
+    let placements: [URL: FavoritePlacement]
+    @Binding var draggedFavorite: URL?
+    @Binding var targetedGroup: UUID?
+    let drop: (URL, FavoriteDropTarget) -> Void
+
+    func makeNSView(context: Context) -> Surface { Surface(sidebar: self) }
 
     func updateNSView(_ view: Surface, context: Context) {
-        view.frames = frames
-        view.move = move
+        view.sidebar = self
     }
 
     static func dismantleNSView(_ view: Surface, coordinator: ()) {
@@ -17,22 +26,27 @@ struct SidebarFavoriteDrag: NSViewRepresentable {
     }
 
     final class Surface: NSView, NSDraggingSource {
+        private enum DropIndicator: Equatable {
+            case line(CGRect)
+            case container(CGRect)
+        }
+
         private static let pasteboardType = NSPasteboard.PasteboardType("local.fileexplorer.sidebar-favorite")
 
-        var frames: [URL: CGRect] = [:]
-        var move: ((URL, URL) -> Void)?
+        var sidebar: SidebarFavoriteDrag
         private var monitor: Any?
         private var forwardedMouseDown: NSEvent?
         private var source: URL?
-        private var insertionLine: CGRect? {
+        private var indicator: DropIndicator? {
             didSet {
-                if insertionLine != oldValue { needsDisplay = true }
+                if indicator != oldValue { needsDisplay = true }
             }
         }
 
         override var isFlipped: Bool { true }
 
-        init() {
+        init(sidebar: SidebarFavoriteDrag) {
+            self.sidebar = sidebar
             super.init(frame: .zero)
             registerForDraggedTypes([Self.pasteboardType])
         }
@@ -53,8 +67,14 @@ struct SidebarFavoriteDrag: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             forwardedMouseDown = nil
+            if source != nil { finishDrag() }
+        }
+
+        private func finishDrag() {
             source = nil
-            insertionLine = nil
+            indicator = nil
+            sidebar.draggedFavorite = nil
+            sidebar.targetedGroup = nil
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -62,9 +82,16 @@ struct SidebarFavoriteDrag: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard let insertionLine else { return }
-            NSColor.controlAccentColor.setFill()
-            NSBezierPath(roundedRect: insertionLine, xRadius: 1, yRadius: 1).fill()
+            guard let indicator else { return }
+            switch indicator {
+            case let .line(rect):
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1).fill()
+            case let .container(rect):
+                let row = CGRect(x: 6, y: rect.midY - 14, width: bounds.width - 12, height: 28)
+                NSColor.labelColor.withAlphaComponent(0.09).setFill()
+                NSBezierPath(roundedRect: row, xRadius: BrowserChrome.cornerRadius, yRadius: BrowserChrome.cornerRadius).fill()
+            }
         }
 
         private func trackPress(_ mouseDown: NSEvent) -> Bool {
@@ -76,7 +103,9 @@ struct SidebarFavoriteDrag: NSViewRepresentable {
                   mouseDown.clickCount == 1, !mouseDown.modifierFlags.contains(.control),
                   !isHiddenOrHasHiddenAncestor else { return false }
             let origin = convert(mouseDown.locationInWindow, from: nil)
-            guard let folder = favorite(at: origin)?.key else { return false }
+            guard bounds.contains(origin),
+                  let anchor = sidebar.anchors.first(where: { $0.value.contains(origin) })?.key,
+                  case .favorite(let folder) = anchor else { return false }
 
             while let event = window.nextEvent(
                 matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true
@@ -100,9 +129,20 @@ struct SidebarFavoriteDrag: NSViewRepresentable {
             let marker = NSPasteboardItem()
             marker.setString("favorite", forType: Self.pasteboardType)
             let item = NSDraggingItem(pasteboardWriter: marker)
-            let image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-            item.setDraggingFrame(CGRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24), contents: image)
+            let preview = Label(folder.lastPathComponent, systemImage: "folder.fill")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary, BrowserChrome.icon)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: 180, minHeight: 26)
+                .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 7))
+                .environment(\.colorScheme, effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light)
+            let renderer = ImageRenderer(content: preview)
+            renderer.scale = window?.backingScaleFactor ?? 1
+            guard let image = renderer.nsImage else { return }
+            item.setDraggingFrame(CGRect(origin: CGPoint(x: point.x + 16, y: point.y + 10), size: image.size), contents: image)
             source = folder
+            sidebar.draggedFavorite = folder
             beginDraggingSession(with: [item], event: event, source: self)
         }
 
@@ -111,39 +151,66 @@ struct SidebarFavoriteDrag: NSViewRepresentable {
         }
 
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-            source = nil
-            insertionLine = nil
+            finishDrag()
         }
 
         override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
         override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-            guard let source, let sourceFrame = frames[source], let target = destination(for: sender) else {
-                insertionLine = nil
+            guard let resolution = resolveDestination(for: sender) else {
+                indicator = nil
+                sidebar.targetedGroup = nil
                 return []
             }
-            let y = sourceFrame.midY > target.value.midY ? target.value.minY : target.value.maxY
-            insertionLine = CGRect(x: target.value.minX, y: y - 1, width: target.value.width, height: 2)
+            if case .group(let id) = resolution.target {
+                sidebar.targetedGroup = id
+            } else {
+                sidebar.targetedGroup = nil
+            }
+            indicator = resolution.indicator
             return .move
         }
 
-        override func draggingExited(_ sender: (any NSDraggingInfo)?) { insertionLine = nil }
+        override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+            indicator = nil
+            sidebar.targetedGroup = nil
+        }
 
         override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-            guard let source, let target = destination(for: sender) else { return false }
-            move?(source, target.key)
+            guard let source, let resolution = resolveDestination(for: sender) else { return false }
+            sidebar.drop(source, resolution.target)
             return true
         }
 
-        private func destination(for sender: any NSDraggingInfo) -> (key: URL, value: CGRect)? {
+        private func resolveDestination(for sender: any NSDraggingInfo) -> (target: FavoriteDropTarget, indicator: DropIndicator)? {
             guard sender.draggingSource as? Surface === self,
-                  let target = favorite(at: convert(sender.draggingLocation, from: nil)), target.key != source else { return nil }
-            return target
-        }
-
-        private func favorite(at point: CGPoint) -> (key: URL, value: CGRect)? {
+                  let source,
+                  let sourcePlacement = sidebar.placements[source] else { return nil }
+            let point = convert(sender.draggingLocation, from: nil)
             guard bounds.contains(point) else { return nil }
-            return frames.first { $0.value.contains(point) }
+
+            let nearest = sidebar.anchors.min { abs($0.value.midY - point.y) < abs($1.value.midY - point.y) }
+            guard let (anchor, frame) = nearest, abs(frame.midY - point.y) <= 17 else { return nil }
+
+            switch anchor {
+            case .favorite(let folder):
+                guard folder != source, let targetPlacement = sidebar.placements[folder] else { return nil }
+                let placeAfter: Bool
+                if targetPlacement == sourcePlacement, let sourceFrame = sidebar.anchors[.favorite(source)] {
+                    placeAfter = sourceFrame.midY < frame.midY
+                } else {
+                    placeAfter = point.y >= frame.midY
+                }
+                let y = placeAfter ? frame.maxY + 3 : frame.minY - 3
+                let line = CGRect(x: frame.minX, y: y - 1, width: frame.width, height: 2)
+                return (.favorite(folder, placeAfter: placeAfter), .line(line))
+            case .group(let id), .groupEmpty(let id):
+                guard sourcePlacement != .group(id) else { return nil }
+                return (.group(id), .container(sidebar.anchors[.group(id)] ?? frame))
+            case .ungroupedHeader:
+                guard sourcePlacement != .ungrouped else { return nil }
+                return (.ungrouped, .container(frame))
+            }
         }
     }
 }

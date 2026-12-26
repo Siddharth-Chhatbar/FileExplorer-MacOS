@@ -237,6 +237,68 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testFavoriteGroupRestoresCollapsedOrderAndReturnsShortcutsOnRemoval() throws {
+        try withExplorer { app, root in
+            assertCommittedPath(root, in: app)
+            for name in ["B", "C"] {
+                nameCell(name, in: app).rightClick()
+                app.windows.firstMatch.menuItems["Add to Favorites"].click()
+            }
+            let b = app.buttons["B"]
+            let c = app.buttons["C"]
+            let nameField = app.textFields["favorite-group-name"]
+            app.buttons["New Group"].click()
+            XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["Create"].isEnabled)
+            nameField.typeText("Projects")
+            app.typeKey(.return, modifierFlags: [])
+            let projects = app.buttons["Projects"]
+            XCTAssertTrue(projects.waitForExistence(timeout: 3))
+            b.rightClick()
+            app.menuItems["Move to Group"].hover()
+            app.menuItems["Projects"].click()
+            XCTAssertGreaterThan(b.frame.midY, projects.frame.midY)
+            c.click(forDuration: 0.2, thenDragTo: projects, withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertGreaterThan(c.frame.midY, projects.frame.midY)
+            let first = b.frame.midY < c.frame.midY ? b : c
+            let second = b.frame.midY < c.frame.midY ? c : b
+            second.click(forDuration: 0.2, thenDragTo: first, withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertLessThan(second.frame.midY, first.frame.midY)
+            projects.rightClick()
+            app.menuItems["Rename Group…"].click()
+            XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+            app.typeKey("a", modifierFlags: .command)
+            app.typeKey(.delete, modifierFlags: [])
+            XCTAssertFalse(app.sheets.buttons["Rename"].isEnabled)
+            app.typeText("Archive")
+            app.typeKey(.return, modifierFlags: [])
+            let archive = app.buttons["Archive"]
+            XCTAssertTrue(archive.waitForExistence(timeout: 3))
+            archive.click()
+            XCTAssertTrue(b.waitForNonExistence(timeout: 3))
+            XCTAssertFalse(c.exists)
+            app.terminate()
+            app.launch()
+            assertCommittedPath(root, in: app)
+            XCTAssertTrue(archive.waitForExistence(timeout: 3))
+            XCTAssertFalse(b.exists)
+            XCTAssertFalse(c.exists)
+            archive.click()
+            XCTAssertTrue(first.waitForExistence(timeout: 3))
+            XCTAssertLessThan(second.frame.midY, first.frame.midY)
+            archive.rightClick()
+            app.menuItems["Ungroup Favorites"].click()
+            XCTAssertTrue(archive.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(b.exists)
+            XCTAssertTrue(c.exists)
+            assertCommittedPath(root, in: app)
+            b.click()
+            assertCommittedPath(root.appending(path: "B"), in: app)
+            XCTAssertTrue(row("File with spaces.txt", in: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "C/3.txt").path))
+        }
+    }
+
     func testRecentSearchesAndLocationsCanBeReusedAfterRelaunchAndClearedInSettings() throws {
         try withExplorer { app, root in
             let folder = root.appending(path: "B")
