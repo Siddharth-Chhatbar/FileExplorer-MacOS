@@ -93,6 +93,7 @@ struct ExplorerView: View {
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let mountedVolumes: MountedVolumes
+    let softwareUpdates: SoftwareUpdates
     let closeWindow: () -> Void
     private let preferences: UserDefaults
 
@@ -118,7 +119,7 @@ struct ExplorerView: View {
     @State private var usesCompactSidebar = false
     @State private var detailsSize: DetailsSize
     @State private var pathCopyConfirmation: PathCopyConfirmation?
-    @State private var transferCardFrame = CGRect.null
+    @State private var overlayExclusions: [CGRect] = []
     @State private var pendingPrompt: PendingPrompt?
     @FocusState private var focus: Control?
 
@@ -139,12 +140,14 @@ struct ExplorerView: View {
         recentHistory: RecentHistory,
         sidebarFavorites: SidebarFavorites,
         mountedVolumes: MountedVolumes,
+        softwareUpdates: SoftwareUpdates,
         preferences: UserDefaults,
         closeWindow: @escaping () -> Void
     ) {
         self.recentHistory = recentHistory
         self.sidebarFavorites = sidebarFavorites
         self.mountedVolumes = mountedVolumes
+        self.softwareUpdates = softwareUpdates
         self.preferences = preferences
         self.closeWindow = closeWindow
         let tabs = BrowserTabs { BrowserSession(recentHistory: recentHistory) }
@@ -379,7 +382,7 @@ struct ExplorerView: View {
             HStack(spacing: 0) {
                 folderContents(for: session)
                     .frame(minWidth: 0, maxWidth: .infinity)
-                    .environment(\.filePaneExclusion, transferCardFrame)
+                    .environment(\.filePaneExclusions, overlayExclusions)
                     .overlay {
                         if let unavailable = session.unavailableVolume {
                             UnavailableLocationView(unavailable: unavailable)
@@ -388,12 +391,16 @@ struct ExplorerView: View {
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        OperationOverlay(session: session, pathCopyConfirmation: $pathCopyConfirmation) {
+                        OperationOverlay(
+                            session: session,
+                            softwareUpdates: softwareUpdates,
+                            pathCopyConfirmation: $pathCopyConfirmation
+                        ) {
                             restoreFocus(afterPromptFor: session)
                         }
                     }
                     .coordinateSpace(name: "filePane")
-                    .onPreferenceChange(TransferCardFrame.self) { transferCardFrame = $0 }
+                    .onPreferenceChange(FilePaneOverlayFrames.self) { overlayExclusions = $0 }
                 if showsDetailsPane {
                     let scope = tabs.commandScope
                     DetailsPane(

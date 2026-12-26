@@ -2,11 +2,11 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-struct TransferCardFrame: PreferenceKey {
-    static let defaultValue = CGRect.null
+struct FilePaneOverlayFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
 
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        value = value.union(nextValue())
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
     }
 }
 
@@ -19,6 +19,7 @@ struct PathCopyConfirmation {
 
 struct OperationOverlay: View {
     let session: BrowserSession
+    let softwareUpdates: SoftwareUpdates
     @Binding var pathCopyConfirmation: PathCopyConfirmation?
     let restoreFocus: () -> Void
 
@@ -26,8 +27,21 @@ struct OperationOverlay: View {
         VStack(alignment: .trailing, spacing: 6) {
             pathCopyToast
             operationProgress
+            updateNotification
         }
         .padding(10)
+    }
+
+    @ViewBuilder
+    private var updateNotification: some View {
+        if let release = softwareUpdates.notifiedUpdate {
+            UpdateNotificationCard(
+                release: release,
+                updates: softwareUpdates,
+                restoreFocus: restoreFocus
+            )
+            .excludeFromFilePane()
+        }
     }
 
     @ViewBuilder
@@ -86,11 +100,7 @@ struct OperationOverlay: View {
             .accessibilityIdentifier("cancel-transfer")
         }
         .modifier(OperationProgressCard(identifier: "transfer-progress-card"))
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(key: TransferCardFrame.self, value: geometry.frame(in: .named("filePane")))
-            }
-        }
+        .excludeFromFilePane()
     }
 
     private var trashCard: some View {
@@ -225,15 +235,134 @@ struct OperationSheet: View {
     }
 }
 
+private extension View {
+    func excludeFromFilePane() -> some View {
+        background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: FilePaneOverlayFrames.self, value: [geometry.frame(in: .named("filePane"))])
+            }
+        }
+    }
+}
+
+private struct UpdateNotificationCard: View {
+    let release: ReleaseUpdate
+    let updates: SoftwareUpdates
+    let restoreFocus: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var title: String {
+        release.prerelease ? "Prerelease Available" : "Update Available"
+    }
+
+    private var message: String {
+        if updates.isInstalling { return updates.status }
+        if let error = updates.installError { return error }
+        if let notice = updates.notificationNotice { return notice }
+        return release.prerelease
+            ? "Prerelease \(release.version) is available."
+            : "Version \(release.version) is available."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Group {
+                    if updates.isInstalling {
+                        ProgressView().controlSize(.small)
+                    } else if updates.installError != nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(width: 16, height: 16)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                        .accessibilityIdentifier("update-notification-title")
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(updates.installError != nil ? Color.primary : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("update-notification-message")
+                }
+            }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button("Dismiss") {
+                    updates.dismissNotification()
+                    restoreFocus()
+                }
+                .accessibilityIdentifier("update-notification-dismiss")
+                if release.canInstallInApp {
+                    Button("Install and Relaunch") {
+                        Task {
+                            await updates.install()
+                            restoreFocus()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("update-notification-install")
+                } else {
+                    Button("Download Disk Image") {
+                        updates.openDownload()
+                        restoreFocus()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("update-notification-download")
+                }
+            }
+            .controlSize(.small)
+            .disabled(updates.isBusy)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minWidth: 248, maxWidth: 304, alignment: .leading)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+            if reduceTransparency {
+                shape.fill(Color(nsColor: .controlBackgroundColor))
+            } else {
+                shape.fill(.regularMaterial)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                .strokeBorder(Color(nsColor: .separatorColor))
+                .allowsHitTesting(false)
+        }
+        .contentShape(.rect)
+        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("update-notification")
+    }
+}
+
 private struct OperationProgressCard: ViewModifier {
     let identifier: String
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         content
             .font(.callout)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(.regularMaterial, in: .rect(cornerRadius: BrowserChrome.cornerRadius))
+            .background {
+                let shape = RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
+                if reduceTransparency {
+                    shape.fill(Color(nsColor: .controlBackgroundColor))
+                } else {
+                    shape.fill(.regularMaterial)
+                }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: BrowserChrome.cornerRadius)
                     .strokeBorder(Color(nsColor: .separatorColor))

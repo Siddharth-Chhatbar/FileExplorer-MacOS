@@ -234,7 +234,7 @@ private struct SoftwareUpdateSettings: View {
                         Button("Install and Relaunch") { Task { await updates.install() } }
                             .buttonStyle(.borderedProminent)
                     } else {
-                        Link("Download Disk Image", destination: release.downloadURL)
+                        Button("Download Disk Image") { updates.openDownload() }
                             .buttonStyle(.borderedProminent)
                     }
                 }

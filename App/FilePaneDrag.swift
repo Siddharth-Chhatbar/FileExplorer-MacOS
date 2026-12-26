@@ -57,7 +57,7 @@ struct FileDragSources {
 }
 
 extension EnvironmentValues {
-    @Entry var filePaneExclusion = CGRect.null
+    @Entry var filePaneExclusions: [CGRect] = []
 }
 
 struct FilePaneDrag: NSViewRepresentable {
@@ -67,7 +67,7 @@ struct FilePaneDrag: NSViewRepresentable {
         let menu: (Set<URL>, URL?) -> NSMenu?
     }
 
-    @Environment(\.filePaneExclusion) private var exclusion
+    @Environment(\.filePaneExclusions) private var exclusions
     let session: BrowserSession
     var grid: Grid?
     var detailsState: DetailsTableState?
@@ -76,7 +76,7 @@ struct FilePaneDrag: NSViewRepresentable {
     func makeNSView(context: Context) -> Surface { Surface() }
 
     func updateNSView(_ view: Surface, context: Context) {
-        view.exclusion = exclusion
+        view.exclusions = exclusions
         view.configure(session: session, grid: grid, detailsState: detailsState, takeFocus: takeFocus)
     }
 
@@ -85,7 +85,7 @@ struct FilePaneDrag: NSViewRepresentable {
     }
 
     final class Surface: NSView, NSDraggingSource {
-        var exclusion = CGRect.null
+        var exclusions: [CGRect] = []
         private enum Gesture {
             case item(origin: CGPoint, url: URL, selection: Set<URL>, modifiers: NSEvent.ModifierFlags)
             case empty(origin: CGPoint, selection: Set<URL>, modifiers: NSEvent.ModifierFlags)
@@ -322,8 +322,12 @@ struct FilePaneDrag: NSViewRepresentable {
             return false
         }
 
+        private func isExcluded(_ point: CGPoint) -> Bool {
+            exclusions.contains { $0.contains(point) }
+        }
+
         private func isFileArea(at point: CGPoint) -> Bool {
-            guard fileArea.contains(point), !exclusion.contains(point), let content = window?.contentView else { return false }
+            guard fileArea.contains(point), !isExcluded(point), let content = window?.contentView else { return false }
             let windowPoint = convert(point, to: nil)
             var hit = content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
             while let view = hit {
@@ -450,7 +454,7 @@ struct FilePaneDrag: NSViewRepresentable {
                   let session, scope == session.itemScope,
                   session.renameDraft == nil else { return nil }
             let point = convert(sender.draggingLocation, from: nil)
-            guard fileArea.contains(point), !exclusion.contains(point),
+            guard fileArea.contains(point), !isExcluded(point),
                   let item = item(at: point),
                   item.isFolder else { return nil }
             let sources = dropping ? source.drag.eligible(for: item.url) : source.drag.hover(over: item.url)

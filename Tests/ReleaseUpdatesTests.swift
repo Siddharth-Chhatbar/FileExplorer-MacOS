@@ -4,19 +4,225 @@ import Testing
 @testable import FileExplorer
 
 struct ReleaseUpdatesTests {
-    @Test func newestInstallableReleaseIncludesPrereleasesAndSkipsDraftsAndOtherArchitectures() throws {
+    @Test func prereleaseOnlyFeedSelectsNewestCompatiblePrereleaseAndSkipsDraftsAndInvalidAssets() throws {
         let data = try JSONSerialization.data(withJSONObject: [
-            release("0.2.2", prerelease: false),
+            release("0.2.2", prerelease: true),
             release("0.2.10", prerelease: true),
             release("0.3.0", prerelease: true, architecture: "x86_64"),
             release("0.4.0", prerelease: false, draft: true),
-            release("0.5.0", prerelease: false, digest: "sha256:invalid")
+            release("0.5.0", prerelease: true, digest: "sha256:invalid")
         ])
         let selected = try ReleaseUpdates.newestRelease(in: data, after: "0.2.1", architecture: "arm64")
         let update = try #require(selected)
         #expect(update.version == "0.2.10")
         #expect(update.prerelease)
+        #expect(update.canInstallInApp)
         #expect(try ReleaseUpdates.newestRelease(in: data, after: "0.2.10", architecture: "arm64") == nil)
+    }
+
+    @Test func mixedFeedSelectsOnlyStableReleasesOnceAnyNonDraftStableExists() throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            release("0.2.2", prerelease: false),
+            release("0.2.10", prerelease: true),
+            release("0.4.0", prerelease: false, draft: true),
+            release("0.5.0", prerelease: false, digest: "sha256:invalid")
+        ])
+        let selected = try ReleaseUpdates.newestRelease(in: data, after: "0.2.1", architecture: "arm64")
+        let update = try #require(selected)
+        #expect(update.version == "0.2.2")
+        #expect(!update.prerelease)
+        #expect(try ReleaseUpdates.newestRelease(in: data, after: "0.2.2", architecture: "arm64") == nil)
+    }
+
+    @Test func mixedFeedIgnoresPrereleasesWhenOnlyNonDraftStableIsOlderOrIncompatible() throws {
+        let olderStable = try JSONSerialization.data(withJSONObject: [
+            release("0.2.0", prerelease: false),
+            release("0.3.0", prerelease: true)
+        ])
+        #expect(try ReleaseUpdates.newestRelease(in: olderStable, after: "0.2.1", architecture: "arm64") == nil)
+
+        let otherArchitectureStable = try JSONSerialization.data(withJSONObject: [
+            release("0.3.0", prerelease: false, architecture: "x86_64"),
+            release("0.4.0", prerelease: true, architecture: "arm64")
+        ])
+        #expect(try ReleaseUpdates.newestRelease(in: otherArchitectureStable, after: "0.2.1", architecture: "arm64") == nil)
+
+        let invalidDigestStable = try JSONSerialization.data(withJSONObject: [
+            release("0.3.0", prerelease: false, digest: "sha256:invalid"),
+            release("0.4.0", prerelease: true)
+        ])
+        #expect(try ReleaseUpdates.newestRelease(in: invalidDigestStable, after: "0.2.1", architecture: "arm64") == nil)
+
+        let nonSemverStable = try JSONSerialization.data(withJSONObject: [
+            [
+                "tag_name": "release-notes",
+                "draft": false,
+                "prerelease": false,
+                "assets": []
+            ],
+            release("0.4.0", prerelease: true)
+        ])
+        #expect(try ReleaseUpdates.newestRelease(in: nonSemverStable, after: "0.2.1", architecture: "arm64") == nil)
+    }
+
+    @Test func diskImageReleaseMarksInAppInstallUnavailable() throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            release("0.3.0", prerelease: false, format: "dmg")
+        ])
+        let selected = try ReleaseUpdates.newestRelease(in: data, after: "0.2.1", architecture: "arm64")
+        let update = try #require(selected)
+        #expect(update.version == "0.3.0")
+        #expect(!update.prerelease)
+        #expect(!update.canInstallInApp)
+    }
+
+    @MainActor
+    @Test func dismissingUpdatePersistsAcrossRelaunchesAndNotifiesAgainForNewerVersion() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+
+        let suite = "local.fileexplorer.updates.dismiss.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let initialFeed = root.appending(path: "releases-0.5.0.json")
+        try JSONSerialization.data(withJSONObject: [
+            release("0.5.0", prerelease: false, architecture: "universal")
+        ]).write(to: initialFeed)
+
+        let firstLaunch = SoftwareUpdates(
+            preferences: preferences,
+            environment: [
+                "FILE_EXPLORER_PREFERENCES_SUITE": suite,
+                "FILE_EXPLORER_RELEASES_JSON": initialFeed.path
+            ],
+            installedVersion: { "0.4.8" }
+        )
+        await firstLaunch.checkPeriodically()
+        #expect(firstLaunch.available?.version == "0.5.0")
+        #expect(firstLaunch.notifiedUpdate?.version == "0.5.0")
+
+        firstLaunch.dismissNotification()
+        #expect(firstLaunch.available?.version == "0.5.0")
+        #expect(firstLaunch.notifiedUpdate == nil)
+        #expect(preferences.string(forKey: SoftwareUpdates.dismissedVersionKey) == "0.5.0")
+
+        let relaunchedSameVersion = SoftwareUpdates(
+            preferences: preferences,
+            environment: [
+                "FILE_EXPLORER_PREFERENCES_SUITE": suite,
+                "FILE_EXPLORER_RELEASES_JSON": initialFeed.path
+            ],
+            installedVersion: { "0.4.8" }
+        )
+        await relaunchedSameVersion.checkPeriodically()
+        #expect(relaunchedSameVersion.available?.version == "0.5.0")
+        #expect(relaunchedSameVersion.notifiedUpdate == nil)
+
+        let newerFeed = root.appending(path: "releases-0.5.1.json")
+        try JSONSerialization.data(withJSONObject: [
+            release("0.5.0", prerelease: false, architecture: "universal"),
+            release("0.5.1", prerelease: false, architecture: "universal")
+        ]).write(to: newerFeed)
+
+        let relaunchedNewerVersion = SoftwareUpdates(
+            preferences: preferences,
+            environment: [
+                "FILE_EXPLORER_PREFERENCES_SUITE": suite,
+                "FILE_EXPLORER_RELEASES_JSON": newerFeed.path
+            ],
+            installedVersion: { "0.4.8" }
+        )
+        await relaunchedNewerVersion.checkPeriodically()
+        #expect(relaunchedNewerVersion.available?.version == "0.5.1")
+        #expect(relaunchedNewerVersion.notifiedUpdate?.version == "0.5.1")
+    }
+
+    @MainActor
+    @Test func mockReleaseFeedDisablesRealInstallAndExternalDiskImageDownload() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+
+        let suite = "local.fileexplorer.updates.mock.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let zipFeed = root.appending(path: "releases-zip.json")
+        try JSONSerialization.data(withJSONObject: [
+            release("0.5.0", prerelease: false, architecture: "universal", format: "zip")
+        ]).write(to: zipFeed)
+
+        let zipUpdates = SoftwareUpdates(
+            preferences: preferences,
+            environment: [
+                "FILE_EXPLORER_PREFERENCES_SUITE": suite,
+                "FILE_EXPLORER_RELEASES_JSON": zipFeed.path
+            ],
+            installedVersion: { "0.4.8" }
+        )
+        await zipUpdates.checkPeriodically()
+        #expect(zipUpdates.notifiedUpdate?.canInstallInApp == true)
+        await zipUpdates.install()
+        #expect(!zipUpdates.hasError)
+        #expect(zipUpdates.notificationNotice == "Install and relaunch is disabled for mock release feeds.")
+
+        let dmgFeed = root.appending(path: "releases-dmg.json")
+        try JSONSerialization.data(withJSONObject: [
+            release("0.5.0", prerelease: false, architecture: "universal", format: "dmg")
+        ]).write(to: dmgFeed)
+
+        var openedURLs: [URL] = []
+        let dmgUpdates = SoftwareUpdates(
+            preferences: preferences,
+            environment: [
+                "FILE_EXPLORER_PREFERENCES_SUITE": suite,
+                "FILE_EXPLORER_RELEASES_JSON": dmgFeed.path
+            ],
+            installedVersion: { "0.4.8" },
+            openExternalURL: { url in
+                openedURLs.append(url)
+                return true
+            }
+        )
+        await dmgUpdates.checkPeriodically()
+        #expect(dmgUpdates.notifiedUpdate?.canInstallInApp == false)
+        dmgUpdates.openDownload()
+        #expect(openedURLs.isEmpty)
+        #expect(!dmgUpdates.hasError)
+        #expect(dmgUpdates.notificationNotice == "Disk image download is disabled for mock release feeds.")
+    }
+
+    @MainActor
+    @Test func mockReleaseFeedRequiresIsolatedPreferencesSuite() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+
+        let suite = "local.fileexplorer.updates.guard.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let feed = root.appending(path: "releases.json")
+        try JSONSerialization.data(withJSONObject: [
+            release("0.5.0", prerelease: false, architecture: "universal")
+        ]).write(to: feed)
+
+        let missingSuite = SoftwareUpdates(
+            preferences: preferences,
+            environment: [
+                "FILE_EXPLORER_RELEASES_JSON": feed.path,
+                "XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"
+            ],
+            installedVersion: { "0.4.8" }
+        )
+        await missingSuite.checkPeriodically()
+        #expect(missingSuite.available == nil)
+        #expect(missingSuite.notifiedUpdate == nil)
     }
 
     @Test func verifiedArchiveReplacesTheBundleAndLeavesPreferencesAndThePreviousBundleIntact() throws {
@@ -81,9 +287,9 @@ struct ReleaseUpdatesTests {
 
     private func release(
         _ version: String, prerelease: Bool, draft: Bool = false, architecture: String = "arm64",
-        digest: String = "sha256:" + String(repeating: "a", count: 64)
+        format: String = "zip", digest: String = "sha256:" + String(repeating: "a", count: 64)
     ) -> [String: Any] {
-        let name = "FileExplorer-v\(version)-\(architecture).zip"
+        let name = "FileExplorer-v\(version)-\(architecture).\(format)"
         return [
             "tag_name": "v\(version)",
             "draft": draft,

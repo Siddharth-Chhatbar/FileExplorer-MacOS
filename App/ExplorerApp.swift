@@ -27,6 +27,7 @@ struct ExplorerApp: App {
                 recentHistory: recentHistory,
                 sidebarFavorites: sidebarFavorites,
                 mountedVolumes: mountedVolumes,
+                softwareUpdates: softwareUpdates,
                 preferences: Self.preferences,
                 requestAccessSetup: requestAccessSetup
             ) {
@@ -66,6 +67,7 @@ private struct ExplorerWindow: View {
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let mountedVolumes: MountedVolumes
+    let softwareUpdates: SoftwareUpdates
     let preferences: UserDefaults
     let requestAccessSetup: () -> Bool
     let acknowledgeAccessSetup: () -> Void
@@ -77,6 +79,7 @@ private struct ExplorerWindow: View {
             recentHistory: recentHistory,
             sidebarFavorites: sidebarFavorites,
             mountedVolumes: mountedVolumes,
+            softwareUpdates: softwareUpdates,
             preferences: preferences,
             closeWindow: { dismiss() }
         )

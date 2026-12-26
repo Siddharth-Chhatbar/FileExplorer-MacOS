@@ -19,6 +19,11 @@ actor ReleaseUpdates {
     private static let repository = "Siddharth-Chhatbar/FileExplorer-MacOS"
     private static let releasesURL = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=100")!
     private static let maximumDownloadSize = 256 * 1024 * 1024
+    private let loadFeed: (@Sendable () async throws -> Data)?
+
+    init(loadFeed: (@Sendable () async throws -> Data)? = nil) {
+        self.loadFeed = loadFeed
+    }
 
     private struct Release: Decodable {
         struct Asset: Decodable {
@@ -90,11 +95,17 @@ actor ReleaseUpdates {
     }
 
     func check(installedVersion: String) async throws -> ReleaseUpdate? {
-        var request = URLRequest(url: Self.releasesURL, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              http.url?.host == "api.github.com" else { throw Failure.badResponse }
+        let data: Data
+        if let loadFeed {
+            data = try await loadFeed()
+        } else {
+            var request = URLRequest(url: Self.releasesURL, timeoutInterval: 20)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let (downloaded, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url?.host == "api.github.com" else { throw Failure.badResponse }
+            data = downloaded
+        }
         #if arch(arm64)
         let architecture = "arm64"
         #else
@@ -107,10 +118,12 @@ actor ReleaseUpdates {
         guard let installed = versionComponents(installedVersion) else { throw Failure.invalidApplication }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let releases = try decoder.decode([Release].self, from: data)
+        let published = try decoder.decode([Release].self, from: data).filter { !$0.draft }
+        let hasStable = published.contains { !$0.prerelease }
+        let candidates = hasStable ? published.filter { !$0.prerelease } : published
         var newest: ReleaseUpdate?
         var newestVersion = installed
-        for release in releases where !release.draft && release.tagName.hasPrefix("v") {
+        for release in candidates where release.tagName.hasPrefix("v") {
             let version = String(release.tagName.dropFirst())
             guard let components = versionComponents(version), newestVersion.lexicographicallyPrecedes(components) else { continue }
             let names = ["zip", "dmg"].flatMap { format in
@@ -241,19 +254,76 @@ actor ReleaseUpdates {
 
 @MainActor @Observable
 final class SoftwareUpdates {
-    private let releases = ReleaseUpdates()
+    static let dismissedVersionKey = "dismissedSoftwareUpdateVersion"
+    private static let lastCheckKey = "lastSoftwareUpdateCheck"
+    #if DEBUG
+    static let mockReleasesPathKey = "FILE_EXPLORER_RELEASES_JSON"
+    #endif
+
+    private let releases: ReleaseUpdates
     private let preferences: UserDefaults
-    private let environment = ProcessInfo.processInfo.environment
+    private let environment: [String: String]
+    private let installedVersion: () -> String?
+    private let openExternalURL: (URL) -> Bool
+    private let usesMockFeed: Bool
+    private var hasCheckedMockFeed = false
+    private var dismissedVersion: String?
     private(set) var available: ReleaseUpdate?
     private(set) var isBusy = false
+    private(set) var isInstalling = false
     private(set) var hasError = false
+    private(set) var installError: String?
+    private(set) var notificationNotice: String?
     private(set) var status = "Check GitHub for a newer release."
 
-    init(preferences: UserDefaults) {
+    var notifiedUpdate: ReleaseUpdate? {
+        guard let available, available.version != dismissedVersion else { return nil }
+        return available
+    }
+
+    init(
+        preferences: UserDefaults,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        installedVersion: @escaping () -> String? = {
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        },
+        openExternalURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
+        loadFeed: (@Sendable () async throws -> Data)? = nil
+    ) {
         self.preferences = preferences
+        self.environment = environment
+        self.installedVersion = installedVersion
+        self.openExternalURL = openExternalURL
+        dismissedVersion = preferences.string(forKey: Self.dismissedVersionKey)
+        if let loadFeed {
+            usesMockFeed = true
+            releases = ReleaseUpdates(loadFeed: loadFeed)
+        } else if let mockFeedURL = Self.mockFeedURL(in: environment) {
+            usesMockFeed = true
+            releases = ReleaseUpdates(loadFeed: { try Data(contentsOf: mockFeedURL) })
+        } else {
+            usesMockFeed = false
+            releases = ReleaseUpdates()
+        }
+    }
+
+    private static func mockFeedURL(in environment: [String: String]) -> URL? {
+        #if DEBUG
+        guard let suite = environment["FILE_EXPLORER_PREFERENCES_SUITE"], !suite.isEmpty,
+              let path = environment[mockReleasesPathKey], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
+        #else
+        return nil
+        #endif
     }
 
     func checkPeriodically() async {
+        if usesMockFeed {
+            guard !hasCheckedMockFeed else { return }
+            hasCheckedMockFeed = true
+            await check(automatically: true)
+            return
+        }
         guard environment["FILE_EXPLORER_PREFERENCES_SUITE"] == nil,
               environment["XCTestConfigurationFilePath"] == nil else { return }
         while !Task.isCancelled {
@@ -263,20 +333,21 @@ final class SoftwareUpdates {
     }
 
     func check(automatically: Bool = false) async {
-        let lastCheckKey = "lastSoftwareUpdateCheck"
         guard !isBusy else { return }
-        if automatically {
-            if let lastCheck = preferences.object(forKey: lastCheckKey) as? Date,
+        if automatically, !usesMockFeed {
+            if let lastCheck = preferences.object(forKey: Self.lastCheckKey) as? Date,
                Date().timeIntervalSince(lastCheck) < 6 * 60 * 60 { return }
         }
-        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return }
+        guard let version = installedVersion() else { return }
         isBusy = true
         hasError = false
+        installError = nil
+        notificationNotice = nil
         status = "Checking for updates…"
         defer { isBusy = false }
         do {
             available = try await releases.check(installedVersion: version)
-            preferences.set(Date(), forKey: lastCheckKey)
+            preferences.set(Date(), forKey: Self.lastCheckKey)
             if let available {
                 status = available.prerelease ? "Prerelease \(available.version) is available." : "Version \(available.version) is available."
             } else {
@@ -288,13 +359,56 @@ final class SoftwareUpdates {
         }
     }
 
+    func dismissNotification() {
+        guard let available, !isBusy else { return }
+        dismissedVersion = available.version
+        installError = nil
+        notificationNotice = nil
+        preferences.set(available.version, forKey: Self.dismissedVersionKey)
+    }
+
+    func openDownload() {
+        guard !isBusy, let available, !available.canInstallInApp else { return }
+        if usesMockFeed {
+            hasError = false
+            installError = nil
+            let message = "Disk image download is disabled for mock release feeds."
+            notificationNotice = message
+            status = message
+            return
+        }
+        hasError = false
+        installError = nil
+        notificationNotice = nil
+        if !openExternalURL(available.downloadURL) {
+            hasError = true
+            let message = "Couldn’t open the disk image download link."
+            installError = message
+            status = message
+        }
+    }
+
     func install() async {
         guard !isBusy, let available, available.canInstallInApp else { return }
+        if usesMockFeed {
+            hasError = false
+            installError = nil
+            let message = "Install and relaunch is disabled for mock release feeds."
+            notificationNotice = message
+            status = message
+            return
+        }
         let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
         isBusy = true
+        isInstalling = true
         hasError = false
+        installError = nil
+        notificationNotice = nil
         status = "Downloading and verifying version \(available.version)…"
-        defer { isBusy = false }
+        defer {
+            isBusy = false
+            isInstalling = false
+        }
         do {
             let installation = try await releases.prepare(available, replacing: app)
             guard NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
@@ -336,7 +450,9 @@ final class SoftwareUpdates {
             NSApp.terminate(nil)
         } catch {
             hasError = true
-            status = "Couldn’t install the update. \(error.localizedDescription)"
+            let message = "Couldn’t install the update. \(error.localizedDescription)"
+            installError = message
+            status = message
         }
     }
 }
