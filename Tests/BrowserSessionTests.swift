@@ -191,7 +191,8 @@ struct BrowserSessionTests {
             await session.applySort(EntrySort(order: .reverse))?.value
             #expect(session.selectedURLs == Array(urls.reversed()))
             try FileManager.default.removeItem(at: urls[1])
-            await session.createFolder(named: "D")?.value
+            try FileManager.default.createDirectory(at: root.appending(path: "D"), withIntermediateDirectories: false)
+            await session.refreshCurrentFolder()?.value
             #expect(session.selectedURLs == [urls[2], urls[0]])
             #expect(session.listing.entries(matching: Set(urls)) == nil)
             #expect(session.listing.entries(matching: [urls[1]]) == nil)
@@ -515,7 +516,7 @@ struct BrowserSessionTests {
             let entry = try #require(session.rows.first)
             session.close()
 
-            let creation = session.createFolder(named: "After Close")
+            let creation = session.createNewFolder()
             let trash = session.moveToTrash([entry]) { _ in [] }
             session.reportApplicationFailure(.open, file: entry.url, scope: session.itemScope, error: CocoaError(.fileReadUnknown))
 
@@ -524,7 +525,7 @@ struct BrowserSessionTests {
             #expect(creation == nil)
             #expect(trash == nil)
             #expect(session.operationFailures.isEmpty)
-            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "After Close").path))
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "New folder").path))
         }
     }
 
@@ -1340,14 +1341,15 @@ struct BrowserSessionTests {
             defer { session.close() }
             await session.visit(root).value
             let selected = try #require(session.rows.last?.url)
-            let creation = try #require(session.createFolder(named: "D"))
+            try FileManager.default.createDirectory(at: root.appending(path: "D"), withIntermediateDirectories: false)
+            let refresh = try #require(session.refreshCurrentFolder())
             await gate.waitUntilHeld()
             let sorting = session.applySort(EntrySort(order: .reverse))
             session.selection = [selected]
             await sorting?.value
             #expect(session.selectedEntry?.url == selected)
             await gate.release()
-            await creation.value
+            await refresh.value
             #expect(session.rows.map(\.name) == ["D", "C", "B", "A"])
             #expect(session.selectedEntry?.url == selected)
         }
@@ -1375,7 +1377,7 @@ struct BrowserSessionTests {
             await scan.value
             let original: Set<URL> = [rows[0].url, rows[2].url]
             session.selection = original
-            let refresh = try #require(session.createFolder(named: "empty"))
+            let refresh = try #require(session.refreshCurrentFolder())
             await gate.waitUntilHeld()
             #expect(session.selection == [rows[0].url])
             if changeSelection { session.selection = [rows[1].url] }
@@ -2021,11 +2023,11 @@ struct BrowserSessionTests {
             await editorSession.visit(a).value
             let gatedNavigation = navigatingSession.visit(a)
             await internalGate.waitUntilHeld()
-            await editorSession.createFolder(named: "Internal")?.value
+            await editorSession.createNewFolder()?.value
             await internalGate.release()
             await gatedNavigation.value
             #expect(navigatingSession.directory == a.standardizedFileURL)
-            #expect(navigatingSession.rows.contains { $0.name == "Internal" })
+            #expect(navigatingSession.rows.contains { $0.name == "New folder" })
             #expect(aReads.withLock { $0 } >= 2)
         }
     }
@@ -2294,6 +2296,235 @@ struct BrowserSessionTests {
                     && session.folderMetadataGeneration > folderGenBeforeCancel
             }
             #expect(session.selection == [alpha.url])
+        }
+    }
+
+    @Test func creatingNewFolderSelectsItAndStartsInlineRenameWithWholeDefaultName() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(directory).value
+
+            let firstTask = try #require(session.createNewFolder())
+            await firstTask.value
+
+            let firstDraft = try #require(session.renameDraft)
+            #expect(firstDraft.text == "New folder")
+            #expect(firstDraft.initialSelection == NSRange(location: 0, length: "New folder".utf16.count))
+            #expect(firstDraft.commitsOnFocusLoss)
+            #expect(session.selectedEntry?.url == firstDraft.source)
+            #expect(session.selection == [firstDraft.source])
+            #expect(!session.canPerform(.newFolder, on: session.commandTargets))
+            #expect(try firstDraft.source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+
+            firstDraft.edit("Discard")
+            session.cancelRename()
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == "New folder")
+            #expect(session.canPerform(.newFolder, on: session.commandTargets))
+            #expect(FileManager.default.fileExists(atPath: directory.appending(path: "New folder").path))
+            #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "Discard").path))
+
+            let secondTask = try #require(session.createNewFolder())
+            await secondTask.value
+            let secondDraft = try #require(session.renameDraft)
+            #expect(secondDraft.text == "New folder (2)")
+            #expect(secondDraft.initialSelection == NSRange(location: 0, length: "New folder (2)".utf16.count))
+            #expect(secondDraft.commitsOnFocusLoss)
+            #expect(session.selectedEntry?.url == secondDraft.source)
+
+            await session.submitRename(secondDraft)?.value
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == "New folder (2)")
+            #expect(FileManager.default.fileExists(atPath: directory.appending(path: "New folder (2)").path))
+
+            let thirdTask = try #require(session.createNewFolder())
+            await thirdTask.value
+            let thirdDraft = try #require(session.renameDraft)
+            #expect(thirdDraft.text == "New folder (3)")
+            thirdDraft.edit("Project.v1")
+            await session.submitRename(thirdDraft)?.value
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == "Project.v1")
+            #expect(Set(session.rows.map(\.name)) == ["New folder", "New folder (2)", "Project.v1"])
+        }
+    }
+
+    @Test func newFolderInlineRenamePreservesValidationAndConflictProtection() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            let existing = directory.appending(path: "existing.txt")
+            let bytes = Data("keep me".utf8)
+            try bytes.write(to: existing)
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(directory).value
+
+            await session.createNewFolder()?.value
+            let draft = try #require(session.renameDraft)
+
+            for (name, expected) in [("", FileNameFailure.emptyName), ("bad/name", .invalidCharacter), (".", .reservedName), ("..", .reservedName)] {
+                draft.edit(name)
+                #expect(session.submitRename(draft) == nil)
+                #expect(draft.failure == expected)
+                #expect(session.renameDraft === draft)
+                session.dismissRenameFailure(draft, id: draft.failureID)
+                #expect(draft.failure == nil)
+            }
+
+            draft.edit("existing.txt")
+            await session.submitRename(draft)?.value
+            #expect(draft.failure == .nameCollision)
+            #expect(session.renameDraft === draft)
+            #expect(try Data(contentsOf: existing) == bytes)
+            #expect(FileManager.default.fileExists(atPath: directory.appending(path: "New folder").path))
+
+            session.dismissRenameFailure(draft, id: draft.failureID)
+            draft.edit("Corrected")
+            await session.submitRename(draft)?.value
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == "Corrected")
+            #expect(try Data(contentsOf: existing) == bytes)
+            #expect(FileManager.default.fileExists(atPath: directory.appending(path: "Corrected").path))
+            #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "New folder").path))
+        }
+    }
+
+    @Test func newFolderGuardsMissingDirectoryActiveRenameAndPendingCreation() async throws {
+        try await withFixture { root in
+            let directory = root.appending(path: "C", directoryHint: .isDirectory)
+            try Data("note".utf8).write(to: directory.appending(path: "note.txt"))
+            let session = BrowserSession()
+            defer { session.close() }
+
+            #expect(!session.canPerform(.newFolder, on: session.commandTargets))
+            #expect(session.createNewFolder() == nil)
+
+            await session.visit(directory).value
+            session.beginRename()
+            #expect(session.renameDraft != nil)
+            #expect(session.renameDraft?.commitsOnFocusLoss == false)
+            #expect(!session.canPerform(.newFolder, on: session.commandTargets))
+            #expect(session.createNewFolder() == nil)
+            session.cancelRename()
+
+            let gate = AsyncValueGate<Result<URL, FileNameFailure>>()
+            let creation = try #require(session.createNewFolder { target in
+                let result = await FileOperations.createNewFolder(in: target)
+                return await gate.hold(result)
+            })
+            await gate.waitUntilHeld()
+            #expect(session.isCreatingFolder)
+            #expect(!session.canPerform(.newFolder, on: session.commandTargets))
+            #expect(session.createNewFolder() == nil)
+
+            await gate.release()
+            await creation.value
+            #expect(!session.isCreatingFolder)
+            #expect(session.renameDraft?.text == "New folder")
+            #expect(session.selectedEntry?.name == "New folder")
+        }
+    }
+
+    @Test func staleNavigationOrCloseDuringNewFolderCreationDoesNotHijackSession() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            try Data("b".utf8).write(to: b.appending(path: "stay.txt"))
+
+            let sibling = BrowserSession()
+            let session = BrowserSession()
+            defer {
+                sibling.close()
+                session.close()
+            }
+            await sibling.visit(a).value
+            await session.visit(a).value
+            let siblingSelection = sibling.selection
+
+            let navGate = AsyncValueGate<Result<URL, FileNameFailure>>()
+            let navCreation = try #require(session.createNewFolder { target in
+                let result = await FileOperations.createNewFolder(in: target)
+                return await navGate.hold(result)
+            })
+            await navGate.waitUntilHeld()
+            await session.visit(b).value
+            #expect(!session.isCreatingFolder)
+            await navGate.release()
+            await navCreation.value
+
+            #expect(session.directory == b.standardizedFileURL)
+            #expect(session.renameDraft == nil)
+            #expect(session.selectedEntry?.name == "stay.txt")
+            #expect(session.operationFailures.isEmpty)
+            #expect(sibling.rows.contains { $0.name == "New folder" })
+            #expect(sibling.selection == siblingSelection)
+            #expect(sibling.renameDraft == nil)
+
+            let closing = BrowserSession()
+            await closing.visit(a).value
+            let closeGate = AsyncValueGate<Result<URL, FileNameFailure>>()
+            let closeCreation = try #require(closing.createNewFolder { target in
+                let result = await FileOperations.createNewFolder(in: target)
+                return await closeGate.hold(result)
+            })
+            await closeGate.waitUntilHeld()
+            closing.close()
+            await closeGate.release()
+            await closeCreation.value
+
+            #expect(closing.renameDraft == nil)
+            #expect(closing.operationFailures.isEmpty)
+            #expect(sibling.rows.contains { $0.name == "New folder (2)" })
+        }
+    }
+
+    @Test func newFolderCreationFailureReportsErrorAndDropsStaleFailureAfterNavigation() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(a).value
+
+            let denied = FileNameFailure.filesystem("Permission denied.")
+            let failing = try #require(session.createNewFolder { _ in .failure(denied) })
+            await failing.value
+            #expect(!session.isCreatingFolder)
+            #expect(session.renameDraft == nil)
+            #expect(session.operationFailures.count == 1)
+            #expect(session.operationFailures.first?.source == a.standardizedFileURL)
+            #expect(session.operationFailures.first?.kind == .createFolder(name: "New folder", reason: denied))
+
+            session.dismissOperationFailures(Set(session.operationFailures.map(\.id)))
+            let gate = AsyncValueGate<Result<URL, FileNameFailure>>()
+            let stale = try #require(session.createNewFolder { _ in
+                await gate.hold(.failure(denied))
+            })
+            await gate.waitUntilHeld()
+            await session.visit(b).value
+            await gate.release()
+            await stale.value
+            #expect(session.operationFailures.isEmpty)
+            #expect(session.renameDraft == nil)
+        }
+    }
+
+    @Test func creatingNewFolderDuringSearchExitsSearchAndStartsInlineRename() async throws {
+        try await withFixture { root in
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            session.beginSearch()
+            await session.updateSearch("Nested")?.value
+            #expect(session.search != nil)
+
+            let creation = try #require(session.createNewFolder())
+            await creation.value
+
+            #expect(session.search == nil)
+            #expect(session.selectedEntry?.name == "New folder")
+            #expect(session.renameDraft?.text == "New folder")
+            #expect(session.renameDraft?.commitsOnFocusLoss == true)
         }
     }
 

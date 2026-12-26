@@ -372,7 +372,11 @@ struct DetailsPaneTests {
             loader.update(for: afterExternalUnrelated)
             #expect(loadCount.withLock { $0 } == 1)
 
-            await session.createFolder(named: "UnrelatedFolder")?.value
+            let otherSession = BrowserSession()
+            defer { otherSession.close() }
+            await otherSession.visit(root).value
+            await otherSession.createNewFolder()?.value
+            #expect(session.rows.contains { $0.name == "New folder" })
             let afterInternalUnrelated = DetailsPaneRequest(
                 session: session,
                 subject: try #require(DetailsPaneSubject(directory: session.directory, targets: session.commandTargets))

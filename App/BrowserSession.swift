@@ -119,6 +119,7 @@ final class BrowserSession: Identifiable {
 
         let source: URL
         let initialSelection: NSRange
+        let commitsOnFocusLoss: Bool
         fileprivate let initialExtension: String?
         private(set) var text: String
         private(set) var failureID = UUID()
@@ -146,9 +147,10 @@ final class BrowserSession: Identifiable {
             }
         }
 
-        init(entry: FileEntry) {
+        init(entry: FileEntry, commitsOnFocusLoss: Bool = false) {
             source = entry.url
             text = entry.name
+            self.commitsOnFocusLoss = commitsOnFocusLoss
             let name = entry.name as NSString
             let fileExtension = name.pathExtension
             initialExtension = entry.isRegularFile ? fileExtension : nil
@@ -317,6 +319,7 @@ final class BrowserSession: Identifiable {
     private(set) var operationFailures: [OperationFailure] = []
     private(set) var transferPresentation: TransferPresentation?
     private(set) var renameDraft: RenameDraft?
+    private var pendingFolderCreationID: UUID?
     private(set) var isTrashing = false
     private(set) var showsTrashProgress = false
     private(set) var itemScope = UUID()
@@ -324,6 +327,8 @@ final class BrowserSession: Identifiable {
     private(set) var folderMetadataGeneration = 0
     private var runningTransfers = 0
     private var pendingCopyReplacements: [PendingCopyReplacement] = []
+
+    var isCreatingFolder: Bool { pendingFolderCreationID != nil }
 
     private var activeStore: ListingStore? { search?.store ?? snapshot?.store }
     var listing: FileListing { activeStore?.listing ?? FileListing() }
@@ -417,7 +422,8 @@ final class BrowserSession: Identifiable {
         case .trash: canMoveToTrash && targets.count > 0
         case .copyFiles, .cutFiles: targets.count > 0
         case .copyPath: targets.count > 0 || directory != nil
-        case .newFolder, .properties: directory != nil && renameDraft == nil
+        case .newFolder: directory != nil && !isClosed && !isCreatingFolder && renameDraft == nil
+        case .properties: directory != nil && renameDraft == nil
         case .share: directory != nil && renameDraft == nil && targets.single?.isFolder == false
         case .openInTerminal, .openInCodeEditor: directory != nil && targets.count <= 1
         case .addToFavorites: targets.single?.isFolder == true
@@ -579,9 +585,14 @@ final class BrowserSession: Identifiable {
         return navigate(to: .history(cursor + 1))
     }
 
-    func refreshCurrentFolder() {
-        guard let directory else { return }
-        _ = refresh(afterChanging: [directory.path], searchRoots: [directory], isManualRefresh: true)
+    @discardableResult
+    func refreshCurrentFolder() -> Task<Void, Never>? {
+        guard let directory else { return nil }
+        let tasks = refresh(afterChanging: [directory.path], searchRoots: [directory], isManualRefresh: true)
+        guard !tasks.isEmpty else { return nil }
+        return Task {
+            for task in tasks { await task.value }
+        }
     }
 
     func metadataGeneration(for subject: DetailsPaneSubject) -> Int {
@@ -597,16 +608,46 @@ final class BrowserSession: Identifiable {
     }
 
     @discardableResult
-    func createFolder(named name: String) -> Task<Void, Never>? {
-        guard let directory, !isClosed else { return nil }
+    func createNewFolder(
+        create: @escaping @Sendable (URL) async -> Result<URL, FileNameFailure> = {
+            await FileOperations.createNewFolder(in: $0)
+        }
+    ) -> Task<Void, Never>? {
+        guard let directory, !isClosed, !isCreatingFolder, renameDraft == nil else { return nil }
+        if search != nil { endSearch(promoteFolderSort: false) }
+        resetTypeSelect()
+        let creationID = UUID()
         let scope = itemScope
+        pendingFolderCreationID = creationID
         return Task { [weak self] in
-            switch await FileOperations.createFolder(named: name, in: directory) {
-            case .success:
+            defer {
+                if self?.pendingFolderCreationID == creationID {
+                    self?.pendingFolderCreationID = nil
+                }
+            }
+            switch await create(directory) {
+            case let .success(createdURL):
                 await Self.refreshOpenSessions(afterChanging: [directory])
+                guard let self,
+                      !isClosed,
+                      pendingFolderCreationID == creationID,
+                      itemScope == scope,
+                      self.directory == directory,
+                      search == nil,
+                      renameDraft == nil,
+                      let entry = listing.singleEntry(in: [createdURL]), entry.isFolder else { return }
+                selection = [entry.url]
+                renameDraft = RenameDraft(entry: entry, commitsOnFocusLoss: true)
             case let .failure(reason):
-                guard let self, itemScope == scope, !isClosed else { return }
-                operationFailures.append(OperationFailure(source: directory, kind: .createFolder(name: name, reason: reason)))
+                guard let self,
+                      !isClosed,
+                      pendingFolderCreationID == creationID,
+                      itemScope == scope,
+                      self.directory == directory else { return }
+                operationFailures.append(OperationFailure(
+                    source: directory,
+                    kind: .createFolder(name: FileOperations.defaultNewFolderName, reason: reason)
+                ))
             }
         }
     }
@@ -626,6 +667,7 @@ final class BrowserSession: Identifiable {
 
     func close() {
         isClosed = true
+        pendingFolderCreationID = nil
         Self.openSessions.remove(self)
         resetTypeSelect()
         folderWatcher?.cancel()
@@ -1008,6 +1050,7 @@ final class BrowserSession: Identifiable {
     ) {
         resetTypeSelect()
         itemScope = UUID()
+        pendingFolderCreationID = nil
         load = nil
         refresh?.task.cancel()
         refresh = nil

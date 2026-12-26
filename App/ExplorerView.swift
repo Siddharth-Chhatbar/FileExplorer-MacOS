@@ -798,7 +798,10 @@ struct ExplorerView: View {
         case .refresh:
             session.refreshCurrentFolder()
         case .newFolder:
-            requestNewFolder(in: window)
+            browserFocusRequest = nil
+            pathDraft = nil
+            focus = nil
+            session.createNewFolder()
         case .openInTerminal, .openInCodeEditor:
             openDevelopmentTool(action, entry: targets.single, in: window)
         case .editPath:
@@ -898,16 +901,6 @@ struct ExplorerView: View {
         let request = DetailsPaneRequest(session: command.session, subject: subject)
         let prompt = BrowserSheetPrompt.properties(id: id, request: request, initialProperties: initialProperties) {
             _ = finishPrompt(id, for: command)
-        }
-        pendingPrompt = PendingPrompt(prompt: prompt, command: command)
-    }
-
-    private func requestNewFolder(in window: NSWindow) {
-        let command = commandSnapshot(in: window)
-        let id = UUID()
-        let prompt = BrowserSheetPrompt.newFolder(id: id) { name in
-            guard finishPrompt(id, for: command), let name else { return }
-            command.session.createFolder(named: name)
         }
         pendingPrompt = PendingPrompt(prompt: prompt, command: command)
     }
@@ -1087,7 +1080,7 @@ private struct RenameSelectionObserver: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .onChange(of: session.selection) { _, selection in
-                    if session.renameDraft === draft, selection != [draft.source] {
+                    if session.renameDraft === draft, !draft.isSubmitting, selection != [draft.source] {
                         session.cancelRename()
                     }
                 }

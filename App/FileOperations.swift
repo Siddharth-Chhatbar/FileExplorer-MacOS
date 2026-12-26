@@ -252,21 +252,36 @@ enum FileOperations {
         }
     }
 
-    static func createFolder(named name: String, in directory: URL) async -> Result<Void, FileNameFailure> {
-        if let failure = invalidFileName(name) { return .failure(failure) }
+    static let defaultNewFolderName = "New folder"
+
+    static func createNewFolder(in directory: URL) async -> Result<URL, FileNameFailure> {
         guard beginWrite() else { return .failure(.filesystem(updatingMessage)) }
         defer { finishWrite() }
         return await withCheckedContinuation { continuation in
             queue.async {
-                let destination = directory.appending(component: name, directoryHint: .notDirectory)
-                let failure: FileNameFailure? = destination.withUnsafeFileSystemRepresentation { path in
-                    guard let path else { return .invalidCharacter }
-                    guard mkdir(path, 0o777) != 0 else { return nil }
-                    let code = errno
-                    return code == EEXIST ? .nameCollision : .filesystem(posixError(code).localizedDescription)
-                }
-                continuation.resume(returning: failure.map(Result.failure) ?? .success(()))
+                continuation.resume(returning: createNewFolderOnDisk(in: directory))
             }
+        }
+    }
+
+    private static func createNewFolderOnDisk(in directory: URL) -> Result<URL, FileNameFailure> {
+        let base: URL
+        do {
+            base = try resolvedDirectory(directory)
+        } catch {
+            return .failure(.filesystem(error.localizedDescription))
+        }
+        var attempt = 1
+        while true {
+            let name = attempt == 1 ? defaultNewFolderName : "\(defaultNewFolderName) (\(attempt))"
+            let destination = base.appending(component: name, directoryHint: .isDirectory)
+            let code: Int32 = destination.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return EINVAL }
+                return mkdir(path, 0o777) == 0 ? 0 : errno
+            }
+            if code == 0 { return .success(destination) }
+            guard code == EEXIST else { return .failure(.filesystem(posixError(code).localizedDescription)) }
+            attempt += 1
         }
     }
 

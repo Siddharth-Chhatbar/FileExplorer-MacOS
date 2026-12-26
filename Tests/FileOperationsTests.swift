@@ -6,17 +6,60 @@ import Testing
 
 @MainActor
 struct FileOperationsTests {
-    @Test func creatingAFolderRejectsExistingDirectoriesAndNamesOutsideTheParent() async throws {
+    @Test func creatingNewFoldersUsesUniqueNumberedDefaultsAndSkipsExistingItems() async throws {
         try await withFixture { root in
-            let parent = root.appending(path: "A")
-            let folder = parent.appending(path: "Mock Folder")
-            try await FileOperations.createFolder(named: "Mock Folder", in: parent).get()
-            #expect(try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
-            let collision = await FileOperations.createFolder(named: "Mock Folder", in: parent)
-            #expect(throws: FileNameFailure.nameCollision) { try collision.get() }
-            let invalid = await FileOperations.createFolder(named: "../Outside", in: parent)
-            #expect(throws: FileNameFailure.invalidCharacter) { try invalid.get() }
-            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "Outside").path))
+            let parent = root.appending(path: "A", directoryHint: .isDirectory)
+            let existingFile = parent.appending(path: "New folder (3)")
+            let danglingLink = parent.appending(path: "New folder (4)")
+            let missingTarget = parent.appending(path: "missing-target")
+            let fileBytes = Data("keep".utf8)
+            try fileBytes.write(to: existingFile)
+            try FileManager.default.createSymbolicLink(at: danglingLink, withDestinationURL: missingTarget)
+
+            let first = try await FileOperations.createNewFolder(in: parent).get()
+            let second = try await FileOperations.createNewFolder(in: parent).get()
+            let third = try await FileOperations.createNewFolder(in: parent).get()
+
+            #expect(first.lastPathComponent == "New folder")
+            #expect(second.lastPathComponent == "New folder (2)")
+            #expect(third.lastPathComponent == "New folder (5)")
+            for url in [first, second, third] {
+                #expect(url.hasDirectoryPath)
+                #expect(try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            }
+            #expect(try Data(contentsOf: existingFile) == fileBytes)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: danglingLink.path) == missingTarget.path)
+
+            let missingParent = root.appending(path: "MissingParent", directoryHint: .isDirectory)
+            let failure = await FileOperations.createNewFolder(in: missingParent)
+            if case .failure(.filesystem) = failure {
+            } else {
+                Issue.record("Expected filesystem failure for missing parent, got \(failure)")
+            }
+        }
+    }
+
+    @Test func concurrentNewFolderCreationsProduceDistinctDirectoriesWithoutCollisions() async throws {
+        try await withFixture { root in
+            let parent = root.appending(path: "B", directoryHint: .isDirectory)
+            let created = try await withThrowingTaskGroup(of: URL.self) { group in
+                for _ in 0..<4 {
+                    group.addTask {
+                        try await FileOperations.createNewFolder(in: parent).get()
+                    }
+                }
+                var urls: [URL] = []
+                for try await url in group {
+                    urls.append(url)
+                }
+                return urls
+            }
+
+            #expect(Set(created).count == 4)
+            #expect(Set(created.map(\.lastPathComponent)) == ["New folder", "New folder (2)", "New folder (3)", "New folder (4)"])
+            for url in created {
+                #expect(try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            }
         }
     }
 

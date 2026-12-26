@@ -150,6 +150,7 @@ struct DetailsTable: View {
                 directory: session.directory,
                 renameDraft: draft,
                 isRenameEditing: draft?.isEditing ?? false,
+                renameHasFailure: draft?.failure != nil,
                 size: size,
                 pendingCut: pendingCut,
                 previewedSelection: previewedSelection
@@ -169,6 +170,7 @@ struct DetailsTable: View {
         let directory: URL?
         let renameDraft: BrowserSession.RenameDraft?
         let isRenameEditing: Bool
+        let renameHasFailure: Bool
         let size: DetailsSize
         let pendingCut: Set<URL>
         let previewedSelection: URL?
@@ -618,19 +620,29 @@ struct DetailsTable: View {
                     if updated { updateVisibleMetadataAlphas(in: table) }
                 }
                 if previous?.renameDraft?.source != next.renameDraft?.source {
-                    if let source = next.renameDraft?.source, let row = index(of: source) { table.scrollRowToVisible(row) }
+                    if let source = next.renameDraft?.source, let row = index(of: source) {
+                        table.scrollRowToVisible(row)
+                        table.scrollColumnToVisible(0)
+                    }
                     let indices = IndexSet([previous?.renameDraft?.source, next.renameDraft?.source].compactMap { $0.flatMap(index(of:)) })
                     if !indices.isEmpty { table.reloadData(forRowIndexes: indices, columnIndexes: IndexSet(integer: 0)) }
-                } else if previous?.isRenameEditing != next.isRenameEditing,
+                } else if previous?.isRenameEditing != next.isRenameEditing || previous?.renameHasFailure != next.renameHasFailure,
                           let source = next.renameDraft?.source, let row = index(of: source),
                           let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NameCellView {
                     cell.setRenameEditable(next.isRenameEditing)
+                    if previous?.renameHasFailure == true, !next.renameHasFailure, next.isRenameEditing {
+                        cell.focusRenameEditorIfNeeded()
+                    }
                 }
             }
 
             if next.selection != lastSyncedSelection { syncSelection(next.selection, in: table) }
             if needsReload, let source = next.renameDraft?.source, source != previous?.renameDraft?.source, let row = index(of: source) {
+                pendingScroll = nil
+                table.tile()
+                table.layoutSubtreeIfNeeded()
                 table.scrollRowToVisible(row)
+                table.scrollColumnToVisible(0)
             }
             if let url = next.previewedSelection, url != previous?.previewedSelection,
                next.selection.contains(url), let row = index(of: url) {
@@ -1054,6 +1066,10 @@ private final class NameCellView: NSTableCellView {
         if let editor = renameField?.currentEditor() as? NSTextView { editor.isEditable = editable }
     }
 
+    func focusRenameEditorIfNeeded() {
+        renameField?.focusIfNeeded()
+    }
+
     private func clearRenameEditor() {
         renameField?.removeFromSuperview()
         renameField = nil
@@ -1120,6 +1136,8 @@ private final class TextCellView: NSTableCellView {
 struct RenameField: NSViewRepresentable {
     let draft: BrowserSession.RenameDraft
     var fontSize: CGFloat?
+    var isEditing: Bool
+    var hasFailure: Bool
     let submit: () -> Void
     let cancel: () -> Void
 
@@ -1147,7 +1165,11 @@ struct RenameField: NSViewRepresentable {
     func makeNSView(context: Context) -> Field { Self.makeField(draft: draft, fontSize: fontSize, delegate: context.coordinator) }
 
     func updateNSView(_ field: Field, context: Context) {
-        if let editor = field.currentEditor() as? NSTextView { editor.isEditable = draft.isEditing }
+        if let editor = field.currentEditor() as? NSTextView { editor.isEditable = isEditing }
+        if context.coordinator.hadFailure, !hasFailure, isEditing {
+            field.focusIfNeeded()
+        }
+        context.coordinator.hadFailure = hasFailure
     }
 
     final class Field: NSTextField {
@@ -1164,12 +1186,22 @@ struct RenameField: NSViewRepresentable {
                 self.initialSelection = nil
             }
         }
+
+        func focusIfNeeded() {
+            guard let window else { return }
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.window === window, window.attachedSheet == nil else { return }
+                if let editor = currentEditor(), window.firstResponder === editor { return }
+                window.makeFirstResponder(self)
+            }
+        }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         let draft: BrowserSession.RenameDraft
         let submit: () -> Void
         let cancel: () -> Void
+        var hadFailure = false
 
         init(draft: BrowserSession.RenameDraft, submit: @escaping () -> Void, cancel: @escaping () -> Void) {
             self.draft = draft
@@ -1179,6 +1211,12 @@ struct RenameField: NSViewRepresentable {
 
         func controlTextDidChange(_ notification: Notification) {
             if let field = notification.object as? NSTextField { draft.edit(field.stringValue) }
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard draft.isEditing, draft.failure == nil, draft.commitsOnFocusLoss else { return }
+            if let field = notification.object as? NSTextField { draft.edit(field.stringValue) }
+            submit()
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {

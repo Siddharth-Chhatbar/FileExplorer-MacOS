@@ -85,7 +85,17 @@ struct IconGrid: View {
                     }
                 }
                 .onChange(of: session.renameDraft?.source) { _, source in
-                    if let url = source ?? session.selectedEntry?.url { scroll.scrollTo(url) }
+                    if let url = source ?? session.selectedEntry?.url {
+                        anchor = url
+                        lead = url
+                        scroll.scrollTo(url)
+                    }
+                }
+                .task(id: session.renameDraft?.source) {
+                    guard let source = session.renameDraft?.source else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, session.renameDraft?.source == source else { return }
+                    scroll.scrollTo(source)
                 }
                 .onChange(of: columnCount, initial: true) { columnsChanged(columnCount) }
                 .onChange(of: previewedSelection) { _, url in
@@ -141,7 +151,13 @@ struct IconGrid: View {
                 }
                 .accessibilityHidden(true)
             if let draft = session.renameDraft, draft.source == entry.url {
-                RenameField(draft: draft, submit: { session.submitRename(draft) }, cancel: session.cancelRename)
+                RenameField(
+                    draft: draft,
+                    isEditing: draft.isEditing,
+                    hasFailure: draft.failure != nil,
+                    submit: { session.submitRename(draft) },
+                    cancel: session.cancelRename
+                )
                     .id(ObjectIdentifier(draft))
                     .frame(height: 20)
                     .padding(.horizontal, 4)

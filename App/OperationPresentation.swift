@@ -309,16 +309,6 @@ struct BrowserSheetPrompt {
         }, dismiss: dismiss))
     }
 
-    static func newFolder(id: UUID, respond: @escaping (String?) -> Void) -> Self {
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
-        field.placeholderString = "Folder Name"
-        field.setAccessibilityLabel("Folder Name")
-        return Self(id: id, style: .warning, title: "New Folder", messages: [],
-            buttons: [.init(title: "Create"), .init(title: "Cancel", key: "\u{1b}")], accessory: field) { accepted in
-            respond(accepted ? field.stringValue : nil)
-        }
-    }
-
     static func selectDefaultApp(id: UUID, file: URL, applications: [URL], respond: @escaping (URL?) -> Void) -> Self {
         let picker = NSPopUpButton()
         picker.setAccessibilityLabel("Default app")

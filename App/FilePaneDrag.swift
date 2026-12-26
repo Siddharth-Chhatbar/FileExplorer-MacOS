@@ -177,6 +177,16 @@ struct FilePaneDrag: NSViewRepresentable {
                   !isHiddenOrHasHiddenAncestor, let session, scope == session.itemScope else { return false }
             let point = convert(event.locationInWindow, from: nil)
             if let draft = session.renameDraft {
+                if draft.commitsOnFocusLoss {
+                    guard draft.isEditing, draft.failure == nil, event.type == .leftMouseDown,
+                          window.isKeyWindow, !event.modifierFlags.contains(.control),
+                          !isInsideRenameEditor(at: event.locationInWindow, in: window) else { return false }
+                    if let editor = window.firstResponder as? NSTextView, editor.delegate is RenameField.Field {
+                        draft.edit(editor.string)
+                    }
+                    session.submitRename(draft)
+                    return isFileArea(at: point)
+                }
                 guard grid != nil, draft.isEditing, event.type == .leftMouseDown, window.isKeyWindow,
                       !event.modifierFlags.contains(.control), isFileArea(at: point),
                       let item = item(at: point), item.url != draft.source else { return false }
@@ -295,6 +305,16 @@ struct FilePaneDrag: NSViewRepresentable {
             guard let header = table.headerView, header.window != nil else { return area }
             let top = convert(header.bounds, from: header).maxY
             return area.divided(atDistance: max(0, top - area.minY), from: .minYEdge).remainder
+        }
+
+        private func isInsideRenameEditor(at windowPoint: NSPoint, in window: NSWindow) -> Bool {
+            guard let content = window.contentView else { return false }
+            var hit = content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
+            while let view = hit {
+                if view is RenameField.Field { return true }
+                hit = view.superview
+            }
+            return false
         }
 
         private func isFileArea(at point: CGPoint) -> Bool {
