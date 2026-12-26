@@ -181,7 +181,7 @@ struct FilePaneDrag: NSViewRepresentable {
                     guard draft.isEditing, draft.failure == nil, event.type == .leftMouseDown,
                           window.isKeyWindow, !event.modifierFlags.contains(.control),
                           !isInsideRenameEditor(at: event.locationInWindow, in: window) else { return false }
-                    if let editor = window.firstResponder as? NSTextView, editor.delegate is RenameField.Field {
+                    if let editor = window.firstResponder as? NSTextView, isInsideRenameEditor(editor) {
                         draft.edit(editor.string)
                     }
                     session.submitRename(draft)
@@ -309,7 +309,12 @@ struct FilePaneDrag: NSViewRepresentable {
 
         private func isInsideRenameEditor(at windowPoint: NSPoint, in window: NSWindow) -> Bool {
             guard let content = window.contentView else { return false }
-            var hit = content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
+            let hit = content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
+            return isInsideRenameEditor(hit)
+        }
+
+        private func isInsideRenameEditor(_ descendant: NSView?) -> Bool {
+            var hit = descendant
             while let view = hit {
                 if view is RenameField.Field { return true }
                 hit = view.superview
