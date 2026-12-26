@@ -92,6 +92,7 @@ struct ExplorerView: View {
 
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
+    let mountedVolumes: MountedVolumes
     let closeWindow: () -> Void
     private let preferences: UserDefaults
 
@@ -134,9 +135,16 @@ struct ExplorerView: View {
         } ?? home
     }
 
-    init(recentHistory: RecentHistory, sidebarFavorites: SidebarFavorites, preferences: UserDefaults, closeWindow: @escaping () -> Void) {
+    init(
+        recentHistory: RecentHistory,
+        sidebarFavorites: SidebarFavorites,
+        mountedVolumes: MountedVolumes,
+        preferences: UserDefaults,
+        closeWindow: @escaping () -> Void
+    ) {
         self.recentHistory = recentHistory
         self.sidebarFavorites = sidebarFavorites
+        self.mountedVolumes = mountedVolumes
         self.preferences = preferences
         self.closeWindow = closeWindow
         let tabs = BrowserTabs { BrowserSession(recentHistory: recentHistory) }
@@ -302,9 +310,19 @@ struct ExplorerView: View {
         let width = limitedSidebarWidth(sidebarWidth)
         return HStack(spacing: 0) {
             if sidebarIsVisible {
-                BrowserSidebar(sidebarFavorites: sidebarFavorites, directory: session.directory) { url in
-                    follow(session.visit(url))
-                }
+                BrowserSidebar(
+                    sidebarFavorites: sidebarFavorites,
+                    mountedVolumes: mountedVolumes,
+                    directory: session.directory,
+                    canonicalDirectoryPath: session.canonicalDirectoryPath,
+                    isUnavailable: session.isUnavailable,
+                    visit: { url in
+                        follow(session.visit(url))
+                    },
+                    eject: { volume in
+                        ejectVolume(volume)
+                    }
+                )
                     .frame(width: visibleSidebarWidth)
                     .transition(.move(edge: .leading))
                     .overlay(alignment: .trailing) {
@@ -362,7 +380,13 @@ struct ExplorerView: View {
                 folderContents(for: session)
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .environment(\.filePaneExclusion, transferCardFrame)
-                    .overlay { emptyState?.disabled(!available(.newFolder)) }
+                    .overlay {
+                        if let unavailable = session.unavailableVolume {
+                            UnavailableLocationView(unavailable: unavailable)
+                        } else {
+                            emptyState?.disabled(!available(.newFolder))
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         OperationOverlay(session: session, pathCopyConfirmation: $pathCopyConfirmation) {
                             restoreFocus(afterPromptFor: session)
@@ -989,6 +1013,17 @@ struct ExplorerView: View {
         browserFocusRequest = UUID()
     }
 
+    private func ejectVolume(_ volume: MountedVolume) {
+        let targetSession = session
+        Task {
+            if case let .failure(error) = await mountedVolumes.eject(volume) {
+                let receiver = targetSession.isClosed ? tabs.active : targetSession
+                guard !receiver.isClosed else { return }
+                receiver.reportEjectFailure(volume: volume, reason: error.localizedDescription)
+            }
+        }
+    }
+
     private func follow(_ request: Task<Void, Never>?) {
         guard let request else { return }
         let session = self.session
@@ -1122,7 +1157,7 @@ private struct FileActionBar: View {
             Divider().frame(height: 14).padding(.horizontal, 3)
             actionButton(.trash)
             Spacer(minLength: 0)
-            if session.search == nil, session.directory != nil {
+            if session.search == nil, session.directory != nil, !session.isUnavailable {
                 ViewThatFits(in: .horizontal) {
                     Text(session.selection.isEmpty
                          ? (session.rows.count == 1 ? "1 item" : "\(session.rows.count.formatted()) items")
@@ -1207,7 +1242,7 @@ private struct FileActionBar: View {
         .modifier(HoverHighlight())
         .help("View")
         .accessibilityIdentifier("browse-layout")
-        .disabled(session.search != nil || session.renameDraft != nil)
+        .disabled(session.search != nil || session.renameDraft != nil || session.isUnavailable)
     }
 }
 
@@ -1216,7 +1251,7 @@ private struct EmptyFolderView: View {
     let newFolder: () -> Void
 
     init?(session: BrowserSession, newFolder: @escaping () -> Void) {
-        guard session.directory != nil, session.error == nil, session.rows.isEmpty else { return nil }
+        guard session.directory != nil, !session.isUnavailable, session.error == nil, session.rows.isEmpty else { return nil }
         if let search = session.search {
             guard !search.query.isEmpty, !search.isSearching, search.skippedFolders.isEmpty else { return nil }
         }
@@ -1247,6 +1282,33 @@ private struct EmptyFolderView: View {
             }
         }
         .multilineTextAlignment(.center)
+    }
+}
+
+private struct UnavailableLocationView: View {
+    let unavailable: BrowserSession.UnavailableVolume
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "externaldrive.badge.xmark")
+                .font(.system(size: 48, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+                .padding(.bottom, 6)
+            Text(unavailable.title)
+                .font(.title3.weight(.semibold))
+                .accessibilityIdentifier("unavailable-volume-title")
+            Text(unavailable.message)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 360)
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(unavailable.title)
+        .accessibilityIdentifier("unavailable-volume")
     }
 }
 

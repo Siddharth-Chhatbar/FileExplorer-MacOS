@@ -70,10 +70,22 @@ final class BrowserSession: Identifiable {
     @MainActor
     struct Snapshot {
         let directory: URL
+        let canonicalPath: String
         let store: ListingStore
 
         var listing: FileListing { store.listing }
         var rows: [FileEntry] { store.rows }
+    }
+
+    struct UnavailableVolume: Equatable, Sendable {
+        let volumeURL: URL
+        let volumeName: String
+        let directory: URL
+
+        var title: String { "“\(volumeName)” is unavailable" }
+        var message: String {
+            "This location was disconnected or ejected. Choose another location or reconnect “\(volumeName)” to browse it again."
+        }
     }
 
     @MainActor
@@ -92,6 +104,7 @@ final class BrowserSession: Identifiable {
             case application(FileApplicationAction, reason: String)
             case clipboard(operation: TransferOperation)
             case createFolder(name: String, reason: FileNameFailure)
+            case eject(name: String, reason: String)
             case paste(operation: TransferOperation, destination: URL, reason: TransferFailure)
             case renameRefresh(destination: URL, reason: String)
             case refresh(reason: String)
@@ -227,6 +240,7 @@ final class BrowserSession: Identifiable {
     private struct NavigationLoad {
         let directory: URL
         let task: Task<Void, Never>
+        var canonicalPath: String?
         var watcher: FolderWatcher?
         var needsReload = false
         var hasExternalChange = false
@@ -307,6 +321,7 @@ final class BrowserSession: Identifiable {
     @ObservationIgnored private var trashReveal = DelayedReveal()
     private(set) var isClosed = false
     private(set) var snapshot: Snapshot?
+    private(set) var unavailableVolume: UnavailableVolume?
     private(set) var search: Search?
     private(set) var error: NavigationError?
     private(set) var sort = EntrySort()
@@ -388,7 +403,10 @@ final class BrowserSession: Identifiable {
     var copyReplacement: CopyReplacement? {
         runningTransfers == 0 ? pendingCopyReplacements.first?.request : nil
     }
-    var directory: URL? { snapshot?.directory }
+    var directory: URL? { snapshot?.directory ?? unavailableVolume?.directory }
+    var canonicalDirectoryPath: String? { snapshot?.canonicalPath }
+    var isUnavailable: Bool { unavailableVolume != nil }
+    private var hasAvailableDirectory: Bool { directory != nil && !isUnavailable }
     var rows: [FileEntry] { activeStore?.rows ?? [] }
     var rowsRevision: UUID? { activeStore?.rowsRevision }
     var visibleLayout: BrowseLayout { search == nil ? browseLayout : .details }
@@ -415,19 +433,20 @@ final class BrowserSession: Identifiable {
         case .forward: canGoForward
         case .parent: parent != nil
         case .editPath, .newTab, .closeTab, .toggleSidebar, .toggleDetailsPane: true
-        case .find, .pasteFiles, .copyCurrentFolderPath, .refresh: directory != nil
+        case .refresh: directory != nil
+        case .find, .pasteFiles, .copyCurrentFolderPath: hasAvailableDirectory
         case .clearSearch: search != nil
-        case .open, .rename: renameDraft == nil && targets.single != nil
-        case .quickLook: renameDraft == nil && targets.single?.isFolder == false
-        case .trash: canMoveToTrash && targets.count > 0
-        case .copyFiles, .cutFiles: targets.count > 0
-        case .copyPath: targets.count > 0 || directory != nil
-        case .newFolder: directory != nil && !isClosed && !isCreatingFolder && renameDraft == nil
-        case .properties: directory != nil && renameDraft == nil
-        case .share: directory != nil && renameDraft == nil && targets.single?.isFolder == false
-        case .openInTerminal, .openInCodeEditor: directory != nil && targets.count <= 1
-        case .addToFavorites: targets.single?.isFolder == true
-        case .increaseDetailsSize, .decreaseDetailsSize: visibleLayout == .details && renameDraft == nil
+        case .open, .rename: !isUnavailable && renameDraft == nil && targets.single != nil
+        case .quickLook: !isUnavailable && renameDraft == nil && targets.single?.isFolder == false
+        case .trash: !isUnavailable && canMoveToTrash && targets.count > 0
+        case .copyFiles, .cutFiles: !isUnavailable && targets.count > 0
+        case .copyPath: !isUnavailable && (targets.count > 0 || directory != nil)
+        case .newFolder: hasAvailableDirectory && !isClosed && !isCreatingFolder && renameDraft == nil
+        case .properties: hasAvailableDirectory && renameDraft == nil
+        case .share: hasAvailableDirectory && renameDraft == nil && targets.single?.isFolder == false
+        case .openInTerminal, .openInCodeEditor: hasAvailableDirectory && targets.count <= 1
+        case .addToFavorites: !isUnavailable && targets.single?.isFolder == true
+        case .increaseDetailsSize, .decreaseDetailsSize: !isUnavailable && visibleLayout == .details && renameDraft == nil
         }
     }
 
@@ -457,7 +476,7 @@ final class BrowserSession: Identifiable {
     }
 
     func beginSearch() {
-        guard directory != nil, search == nil else { return }
+        guard hasAvailableDirectory, search == nil else { return }
         resetTypeSelect()
         clearRenameDraft()
         itemScope = UUID()
@@ -588,6 +607,9 @@ final class BrowserSession: Identifiable {
     @discardableResult
     func refreshCurrentFolder() -> Task<Void, Never>? {
         guard let directory else { return nil }
+        if isUnavailable {
+            return visit(directory)
+        }
         let tasks = refresh(afterChanging: [directory.path], searchRoots: [directory], isManualRefresh: true)
         guard !tasks.isEmpty else { return nil }
         return Task {
@@ -613,7 +635,7 @@ final class BrowserSession: Identifiable {
             await FileOperations.createNewFolder(in: $0)
         }
     ) -> Task<Void, Never>? {
-        guard let directory, !isClosed, !isCreatingFolder, renameDraft == nil else { return nil }
+        guard hasAvailableDirectory, let directory, !isClosed, !isCreatingFolder, renameDraft == nil else { return nil }
         if search != nil { endSearch(promoteFolderSort: false) }
         resetTypeSelect()
         let creationID = UUID()
@@ -686,7 +708,7 @@ final class BrowserSession: Identifiable {
     }
 
     func beginRename() {
-        guard renameDraft == nil, let entry = selectedEntry else { return }
+        guard !isUnavailable, renameDraft == nil, let entry = selectedEntry else { return }
         resetTypeSelect()
         renameDraft = RenameDraft(entry: entry)
     }
@@ -758,6 +780,74 @@ final class BrowserSession: Identifiable {
         operationFailures.append(OperationFailure(source: file, kind: .application(action, reason: error.localizedDescription)))
     }
 
+    func reportEjectFailure(volume: MountedVolume, reason: String) {
+        guard !isClosed else { return }
+        operationFailures.append(OperationFailure(source: volume.url, kind: .eject(name: volume.displayName, reason: reason)))
+    }
+
+    static func handleVolumeRemoval(volumeURL: URL, volumeName: String, canonicalVolumePath: String) {
+        for session in openSessions.allObjects {
+            session.markUnavailableIfAffected(
+                volumeURL: volumeURL,
+                volumeName: volumeName,
+                canonicalVolumePath: canonicalVolumePath
+            )
+        }
+    }
+
+    func markUnavailableIfAffected(volumeURL: URL, volumeName: String, canonicalVolumePath: String) {
+        guard !isClosed else { return }
+        let snapshotAffected = snapshot.map {
+            MountedVolumes.isPath($0.canonicalPath, insideVolume: canonicalVolumePath)
+        } ?? false
+        let loadAffected: Bool
+        if let load {
+            let loadPath = load.canonicalPath ?? load.directory.standardizedFileURL.path
+            loadAffected = MountedVolumes.isPath(loadPath, insideVolume: canonicalVolumePath)
+                || MountedVolumes.isPath(load.directory.standardizedFileURL.path, insideVolume: volumeURL.standardizedFileURL.path)
+        } else {
+            loadAffected = false
+        }
+        guard snapshotAffected || loadAffected else { return }
+
+        if loadAffected {
+            let pendingDirectory = load?.directory
+            cancelPendingLoad()
+            if !snapshotAffected {
+                if snapshot == nil, let pendingDirectory {
+                    applyUnavailable(volumeURL: volumeURL, volumeName: volumeName, directory: pendingDirectory)
+                } else {
+                    error = .message("“\(volumeName)” is unavailable.")
+                }
+                return
+            }
+        }
+
+        if let currentDirectory = snapshot?.directory {
+            applyUnavailable(volumeURL: volumeURL, volumeName: volumeName, directory: currentDirectory)
+        }
+    }
+
+    private func applyUnavailable(volumeURL: URL, volumeName: String, directory: URL) {
+        let next = UnavailableVolume(volumeURL: volumeURL, volumeName: volumeName, directory: directory)
+        if unavailableVolume == next, rows.isEmpty, selection.isEmpty { return }
+        resetTypeSelect()
+        pendingFolderCreationID = nil
+        folderWatcher?.cancel()
+        folderWatcher = nil
+        hasPendingFolderChange = false
+        refresh?.task.cancel()
+        refresh = nil
+        for task in sorts.values { task.cancel() }
+        sorts.removeAll()
+        endSearch(promoteFolderSort: false)
+        clearRenameDraft()
+        snapshot?.store.replaceRows([], restoring: [])
+        error = nil
+        unavailableVolume = next
+        itemScope = UUID()
+    }
+
     @discardableResult
     func moveSelectionToTrash(
         runTrash: @escaping RunTrash = { await FileOperations.trash($0) }
@@ -771,7 +861,7 @@ final class BrowserSession: Identifiable {
         _ entries: [FileEntry],
         runTrash: @escaping RunTrash = { await FileOperations.trash($0) }
     ) -> Task<Void, Never>? {
-        guard canMoveToTrash, !entries.isEmpty else { return nil }
+        guard !isUnavailable, canMoveToTrash, !entries.isEmpty else { return nil }
         let sources = entries.map(\.url)
         isTrashing = true
         scheduleTrashPresentation(for: entries)
@@ -813,7 +903,7 @@ final class BrowserSession: Identifiable {
         from clipboard: FileClipboard,
         runTransfer: @escaping RunTransfer = { FileOperations.transfer($0) }
     ) -> Task<Void, Never>? {
-        guard let directory, !isClosed else { return nil }
+        guard hasAvailableDirectory, let directory, !isClosed else { return nil }
         let batch: TransferBatch
         let finishMove: (FileClipboard, FileClipboard.Move)?
         switch clipboard.beginPaste() {
@@ -830,7 +920,7 @@ final class BrowserSession: Identifiable {
 
     @discardableResult
     func moveFiles(_ sources: [URL], into directory: URL) -> Task<Void, Never>? {
-        guard !isClosed, !sources.isEmpty, renameDraft == nil else { return nil }
+        guard !isUnavailable, !isClosed, !sources.isEmpty, renameDraft == nil else { return nil }
         let batch = TransferBatch(operation: .move, sources: sources, destination: directory)
         return performTransfer(TransferJob(batch), runTransfer: { FileOperations.transfer($0) })
     }
@@ -996,13 +1086,16 @@ final class BrowserSession: Identifiable {
         }
 
         let request = Task { [weak self] in
+            async let resolvedPath = Self.resolveCanonicalPath(for: url)
             let watcher = await FolderWatcher.start(directory: url) { [weak self] in
                 self?.handleExternalChange(in: url)
             }
+            let canonicalPath = await resolvedPath
             guard let self, !Task.isCancelled, !isClosed else {
                 watcher.cancel()
                 return
             }
+            load?.canonicalPath = canonicalPath
             load?.watcher = watcher
             while !Task.isCancelled {
                 load?.needsReload = false
@@ -1019,7 +1112,14 @@ final class BrowserSession: Identifiable {
                         continue
                     }
                     let needsFollowupRefresh = load?.hasExternalChange == true
-                    completeNavigation(to: destination, url: url, rows: sorted, folderMetadata: metadata, watcher: watcher)
+                    completeNavigation(
+                        to: destination,
+                        url: url,
+                        canonicalPath: canonicalPath,
+                        rows: sorted,
+                        folderMetadata: metadata,
+                        watcher: watcher
+                    )
                     if let historyGeneration {
                         recentHistory?.recordLocation(url, after: historyGeneration)
                     }
@@ -1030,7 +1130,9 @@ final class BrowserSession: Identifiable {
                     watcher.cancel()
                     guard !Task.isCancelled else { return }
                     load = nil
-                    self.error = NavigationError(readError: error, directory: url)
+                    if unavailableVolume?.directory != url {
+                        self.error = NavigationError(readError: error, directory: url)
+                    }
                     flushPendingFolderChange()
                 }
                 return
@@ -1044,6 +1146,7 @@ final class BrowserSession: Identifiable {
     private func completeNavigation(
         to destination: Destination,
         url: URL,
+        canonicalPath: String,
         rows: [FileEntry],
         folderMetadata: FolderMetadata?,
         watcher: FolderWatcher
@@ -1070,9 +1173,17 @@ final class BrowserSession: Identifiable {
 
         sorts.removeValue(forKey: .folder)?.cancel()
         self.folderMetadata = folderMetadata
-        snapshot = Snapshot(directory: url, store: ListingStore(FileListing(rows: rows)))
+        unavailableVolume = nil
+        error = nil
+        snapshot = Snapshot(directory: url, canonicalPath: canonicalPath, store: ListingStore(FileListing(rows: rows)))
         folderWatcher?.cancel()
         folderWatcher = watcher
+    }
+
+    private static func resolveCanonicalPath(for directory: URL) async -> String {
+        await Task.detached(priority: Task.currentPriority) {
+            MountedVolumes.canonicalPath(for: directory)
+        }.value
     }
 
     private func handleExternalChange(in watchedDirectory: URL) {
@@ -1081,7 +1192,7 @@ final class BrowserSession: Identifiable {
             load?.hasExternalChange = true
             return
         }
-        guard directory == watchedDirectory else { return }
+        guard !isUnavailable, directory == watchedDirectory else { return }
         if renameDraft != nil || search != nil {
             hasPendingFolderChange = true
             return
@@ -1091,7 +1202,7 @@ final class BrowserSession: Identifiable {
 
     @discardableResult
     private func flushPendingFolderChange() -> Task<Void, Never>? {
-        guard hasPendingFolderChange, !isClosed, search == nil, renameDraft == nil, load == nil, let directory else {
+        guard hasPendingFolderChange, !isClosed, !isUnavailable, search == nil, renameDraft == nil, load == nil, let directory else {
             return nil
         }
         hasPendingFolderChange = false
@@ -1107,7 +1218,7 @@ final class BrowserSession: Identifiable {
         if let pendingDirectory = load?.directory, affectedPaths.contains(pendingDirectory.path) {
             load?.needsReload = true
         }
-        guard let destination = directory else { return [] }
+        guard !isUnavailable, let destination = directory else { return [] }
 
         var requests: [Task<Void, Never>] = []
         if affectedPaths.contains(destination.path) {

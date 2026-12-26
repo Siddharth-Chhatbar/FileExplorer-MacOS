@@ -2693,6 +2693,7 @@ final class ExplorerUITests: XCTestCase {
             try Data(count: offset + 1).write(to: url)
             try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(offset) * 3600)], ofItemAtPath: url.path)
         }
+        app.launchEnvironment["FILE_EXPLORER_VOLUMES_ROOT"] = ""
         app.launchEnvironment["FILE_EXPLORER_INITIAL_DIRECTORY"] = root.path
         app.launchEnvironment["FILE_EXPLORER_SIDEBAR_DIRECTORY"] = root.appending(path: "A").path
         app.launchEnvironment["FILE_EXPLORER_PREFERENCES_SUITE"] = preferencesSuite

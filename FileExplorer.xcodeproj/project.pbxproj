@@ -43,6 +43,8 @@
 		0000000000000000000000D7 /* TestHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000D6 /* TestHelpers.swift */; };
 		0000000000000000000000D9 /* UITestHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000D8 /* UITestHelpers.swift */; };
 		0000000000000000000000F2 /* FileEntryIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F1 /* FileEntryIcon.swift */; };
+		0000000000000000000000F4 /* MountedVolumes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F3 /* MountedVolumes.swift */; };
+		0000000000000000000000F6 /* MountedVolumesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000000000000000000000F5 /* MountedVolumesTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -102,6 +104,8 @@
 		0000000000000000000000D6 /* TestHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestHelpers.swift; sourceTree = "<group>"; };
 		0000000000000000000000D8 /* UITestHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestHelpers.swift; sourceTree = "<group>"; };
 		0000000000000000000000F1 /* FileEntryIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileEntryIcon.swift; sourceTree = "<group>"; };
+		0000000000000000000000F3 /* MountedVolumes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedVolumes.swift; sourceTree = "<group>"; };
+		0000000000000000000000F5 /* MountedVolumesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedVolumesTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -154,6 +158,7 @@
 				0000000000000000000000A0 /* FilePaneDrag.swift */,
 				0000000000000000000000A2 /* SidebarFavorites.swift */,
 				0000000000000000000000A4 /* SidebarFavoriteDrag.swift */,
+				0000000000000000000000F3 /* MountedVolumes.swift */,
 				0000000000000000000000A6 /* ReleaseUpdates.swift */,
 			);
 			path = App;
@@ -167,6 +172,7 @@
 				000000000000000000000036 /* SearchReaderTests.swift */,
 				0000000000000000000000A8 /* ReleaseUpdatesTests.swift */,
 				0000000000000000000000CE /* DetailsPaneTests.swift */,
+				0000000000000000000000F5 /* MountedVolumesTests.swift */,
 				0000000000000000000000D6 /* TestHelpers.swift */,
 			);
 			path = Tests;
@@ -311,6 +317,7 @@
 				0000000000000000000000A1 /* FilePaneDrag.swift in Sources */,
 				0000000000000000000000A3 /* SidebarFavorites.swift in Sources */,
 				0000000000000000000000A5 /* SidebarFavoriteDrag.swift in Sources */,
+				0000000000000000000000F4 /* MountedVolumes.swift in Sources */,
 				0000000000000000000000A7 /* ReleaseUpdates.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -324,6 +331,7 @@
 				000000000000000000000037 /* SearchReaderTests.swift in Sources */,
 				0000000000000000000000A9 /* ReleaseUpdatesTests.swift in Sources */,
 				0000000000000000000000CF /* DetailsPaneTests.swift in Sources */,
+				0000000000000000000000F6 /* MountedVolumesTests.swift in Sources */,
 				0000000000000000000000D7 /* TestHelpers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

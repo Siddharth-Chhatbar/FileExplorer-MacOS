@@ -8,6 +8,7 @@ struct ExplorerApp: App {
     @State private var hasOfferedAccessSetup = false
     @State private var recentHistory = RecentHistory(preferences: ExplorerApp.preferences)
     @State private var sidebarFavorites = SidebarFavorites(preferences: ExplorerApp.preferences)
+    @State private var mountedVolumes = MountedVolumes()
     @State private var softwareUpdates = SoftwareUpdates(preferences: ExplorerApp.preferences)
 
     private static let preferences: UserDefaults = {
@@ -22,10 +23,19 @@ struct ExplorerApp: App {
 
     var body: some Scene {
         WindowGroup("File Explorer", id: "browser") {
-            ExplorerWindow(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, preferences: Self.preferences, requestAccessSetup: requestAccessSetup) {
+            ExplorerWindow(
+                recentHistory: recentHistory,
+                sidebarFavorites: sidebarFavorites,
+                mountedVolumes: mountedVolumes,
+                preferences: Self.preferences,
+                requestAccessSetup: requestAccessSetup
+            ) {
                 hasAcknowledgedAccessSetup = true
             }
-            .task { await softwareUpdates.checkPeriodically() }
+            .task {
+                mountedVolumes.start()
+                await softwareUpdates.checkPeriodically()
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 960, height: 580)
@@ -55,6 +65,7 @@ struct ExplorerApp: App {
 private struct ExplorerWindow: View {
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
+    let mountedVolumes: MountedVolumes
     let preferences: UserDefaults
     let requestAccessSetup: () -> Bool
     let acknowledgeAccessSetup: () -> Void
@@ -62,7 +73,13 @@ private struct ExplorerWindow: View {
     @State private var presentsAccessSetup = false
 
     var body: some View {
-        ExplorerView(recentHistory: recentHistory, sidebarFavorites: sidebarFavorites, preferences: preferences, closeWindow: { dismiss() })
+        ExplorerView(
+            recentHistory: recentHistory,
+            sidebarFavorites: sidebarFavorites,
+            mountedVolumes: mountedVolumes,
+            preferences: preferences,
+            closeWindow: { dismiss() }
+        )
             .frame(minWidth: 720, minHeight: 360)
             .onAppear {
                 if requestAccessSetup() { presentsAccessSetup = true }

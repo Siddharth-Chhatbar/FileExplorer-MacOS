@@ -561,7 +561,7 @@ struct DetailsPane: View {
     }
 
     var body: some View {
-        let subject = DetailsPaneSubject(directory: session.directory, targets: session.commandTargets)
+        let subject = session.isUnavailable ? nil : DetailsPaneSubject(directory: session.directory, targets: session.commandTargets)
         let request = subject.map { DetailsPaneRequest(session: session, subject: $0) }
         return ScrollView {
             if let subject {

@@ -25,7 +25,7 @@ final class BrowserTabs {
 
     @discardableResult
     func open(at fallback: URL) -> Task<Void, Never> {
-        let directory = active.directory ?? fallback
+        let directory = active.isUnavailable ? fallback : (active.directory ?? fallback)
         active.resetTypeSelect()
         let session = makeSession()
         sessions.append(session)

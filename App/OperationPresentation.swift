@@ -198,6 +198,8 @@ struct OperationSheet: View {
             return "Couldn’t \(verb) \(name) to the clipboard. The clipboard rejected the file."
         case let .createFolder(folderName, reason):
             return "Couldn’t create folder “\(folderName)” in “\(name)”. \(reason.description)"
+        case let .eject(volumeName, reason):
+            return "Couldn’t eject “\(volumeName)”. \(reason)"
         case let .paste(_, destination, .nameCollision):
             return "Skipped \(name). That name already exists in \(destination.lastPathComponent)."
         case let .paste(_, destination, .destinationInsideSource):

@@ -338,7 +338,7 @@ struct BrowserTitleBar<NewTab: View>: View {
             let title = tab.directory.map { url in
                 if url.path == FolderSymbols.home { return "Home" }
                 return url.path == "/" ? "/" : url.lastPathComponent
-            }
+            } ?? tab.unavailableVolume?.volumeName
             return (tab: tab, label: title ?? "New Tab")
         }
         let paths = Dictionary(grouping: items, by: \.label).mapValues { group in
@@ -353,13 +353,13 @@ struct BrowserTitleBar<NewTab: View>: View {
 
     private func tabButton(_ tab: BrowserSession, title: String, width: CGFloat) -> some View {
         BrowserTabButton(id: tab.id, title: title, help: tab.directory?.path ?? title, width: width, isSelected: tab === session,
-            hover: hoveredTab, select: { selectTab(tab) }, close: { closeTab(tab) })
+            isUnavailable: tab.isUnavailable, hover: hoveredTab, select: { selectTab(tab) }, close: { closeTab(tab) })
     }
 
     private func draggedTabPreview(_ tab: BrowserSession, title: String, width: CGFloat) -> some View {
         let isSelected = tab === session
         return ZStack(alignment: .trailing) {
-            BrowserTabLabel(title: title, width: width, isSelected: isSelected, isHovered: false, isDragged: true)
+            BrowserTabLabel(title: title, width: width, isSelected: isSelected, isUnavailable: tab.isUnavailable, isHovered: false, isDragged: true)
             if isSelected {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
@@ -380,13 +380,14 @@ private struct BrowserTabLabel: View {
     let title: String
     let width: CGFloat
     let isSelected: Bool
+    let isUnavailable: Bool
     let isHovered: Bool
     let isDragged: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "folder.fill")
-                .foregroundStyle(BrowserChrome.icon.opacity(isSelected || isDragged ? 1 : 0.65))
+            Image(systemName: isUnavailable ? "exclamationmark.triangle.fill" : "folder.fill")
+                .foregroundStyle(isUnavailable ? Color.secondary : BrowserChrome.icon.opacity(isSelected || isDragged ? 1 : 0.65))
                 .accessibilityHidden(true)
             Text(title)
                 .fontWeight(isSelected ? .semibold : .regular)
@@ -428,6 +429,7 @@ private struct BrowserTabButton: View {
     let help: String
     let width: CGFloat
     let isSelected: Bool
+    let isUnavailable: Bool
     let hover: TabHover?
     let select: () -> Void
     let close: () -> Void
@@ -438,11 +440,12 @@ private struct BrowserTabButton: View {
         let showsClose = isSelected || isHovered
         ZStack(alignment: .trailing) {
             Button(action: select) {
-                BrowserTabLabel(title: title, width: width, isSelected: isSelected, isHovered: isHovered, isDragged: false)
+                BrowserTabLabel(title: title, width: width, isSelected: isSelected, isUnavailable: isUnavailable, isHovered: isHovered, isDragged: false)
             }
             .buttonStyle(.plain)
             .help(help)
             .accessibilityLabel(title)
+            .accessibilityValue(isUnavailable ? "Unavailable" : "")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("browser-tab")
             .accessibilityAction(named: Text("Close Tab"), close)
