@@ -4,15 +4,17 @@ File Explorer is a macOS file manager. Keep folders open in separate tabs, find 
 
 ![File Explorer showing a sample project folder in Details view](docs/file-explorer.png)
 
-## Install v0.4.8
+## Install v0.5.0
 
-The test build requires an Apple silicon Mac and macOS 15 Sequoia or later. Open the DMG, then drag **File Explorer** to **Applications**. This build uses an ad hoc signature and may trigger a Gatekeeper prompt. [Download the v0.4.8 prerelease](https://github.com/Siddharth-Chhatbar/FileExplorer-MacOS/releases/tag/v0.4.8) · [Apple’s guidance on opening an unnotarized app](https://support.apple.com/en-us/102445)
+File Explorer requires an Apple silicon Mac and macOS 15 Sequoia or later. Open the DMG, then drag **File Explorer** to **Applications**. This build uses an ad hoc signature and may trigger a Gatekeeper prompt. [Download v0.5.0](https://github.com/Siddharth-Chhatbar/FileExplorer-MacOS/releases/tag/v0.5.0) · [Apple’s guidance on opening an unnotarized app](https://support.apple.com/en-us/102445)
 
 To build from source, open `FileExplorer.xcodeproj` in Xcode and run the `FileExplorer` scheme on **My Mac**.
 
 ## Update File Explorer
 
-Starting with v0.3.0, File Explorer checks GitHub for newer releases and prereleases when it starts and periodically while it runs. Open **File Explorer → Settings → Updates**, click **Check for Updates**, then choose **Install and Relaunch**. For versions before v0.3.0, install the DMG above. Updating replaces the app bundle and preserves your Favorites, layout, and display sizes.
+File Explorer checks GitHub at launch and periodically while it runs. Starting with v0.5.0, a notice in the browser lets you install an update or dismiss it for that version. Once a stable release is published, File Explorer checks only stable releases.
+
+To check manually on v0.3.0 or later, open **File Explorer → Settings → Updates**, click **Check for Updates**, then choose **Install and Relaunch**. For versions before v0.3.0, install the DMG above. Updating replaces the app bundle and preserves your Favorites, layout, and display sizes.
 
 For in-app updates, attach a ZIP containing the signed `FileExplorer.app` at the archive root to the GitHub release tagged `vX.Y.Z`. Name it `FileExplorer-vX.Y.Z-arm64.zip`, `FileExplorer-vX.Y.Z-x86_64.zip`, or `FileExplorer-vX.Y.Z-universal.zip`. You can create the ZIP with `ditto -c -k --keepParent FileExplorer.app FileExplorer-vX.Y.Z-arm64.zip`. Keep the same bundle identifier and match the app’s version to the tag. File Explorer verifies the GitHub asset’s SHA-256 digest and the app bundle’s code signature before installation. For releases with only a matching DMG, Settings offers the disk image for manual installation.
 
