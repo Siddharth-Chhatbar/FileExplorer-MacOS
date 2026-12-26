@@ -43,6 +43,18 @@ final class BrowserTabs {
         }
     }
 
+    @discardableResult
+    func move(_ session: BrowserSession, to destination: Int) -> Bool {
+        guard let source = sessions.firstIndex(where: { $0 === session }),
+              sessions.indices.contains(destination),
+              source != destination else { return false }
+        let activeSession = active
+        sessions.remove(at: source)
+        sessions.insert(session, at: destination)
+        activeIndex = sessions.firstIndex(where: { $0 === activeSession }) ?? 0
+        return true
+    }
+
     func close(_ session: BrowserSession) -> Bool {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return true }
         guard sessions.count > 1 else { return false }

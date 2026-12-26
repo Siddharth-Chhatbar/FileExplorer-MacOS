@@ -832,6 +832,140 @@ struct BrowserSessionTests {
         }
     }
 
+    @Test func reorderingTabsPreservesSessionIdentityActiveScopeHistoryAndSelection() async throws {
+        try await withFixture { root in
+            let (a, b, c) = fixtureDirectories(in: root)
+            for name in ["B/one.txt", "B/two.txt", "C/alpha.txt", "C/beta.txt"] {
+                try Data().write(to: root.appending(path: name))
+            }
+            let tabs = BrowserTabs()
+            defer { tabs.closeAll() }
+            let first = tabs.active
+            await first.visit(a).value
+            await first.visit(b).value
+            let firstSelection = try #require(first.rows.last?.url)
+            first.selection = [firstSelection]
+
+            await tabs.open(at: a).value
+            let second = tabs.active
+            await second.visit(c).value
+            let secondSelection = try #require(second.rows.last?.url)
+            second.selection = [secondSelection]
+            await second.applySort(EntrySort(order: .reverse))?.value
+
+            await tabs.open(at: a).value
+            let third = tabs.active
+            await third.visit(a).value
+            tabs.select(second)
+            let scope = tabs.commandScope
+
+            #expect(tabs.move(first, to: 2))
+            #expect(tabs.sessions.elementsEqual([second, third, first], by: ===))
+            #expect(tabs.active === second)
+            #expect(tabs.commandScope == scope)
+            #expect(first.canGoBack)
+            #expect(first.selection == [firstSelection])
+            #expect(second.selection == [secondSelection])
+            #expect(second.rows.map(\.name) == ["beta.txt", "alpha.txt"])
+
+            #expect(tabs.move(first, to: 0))
+            #expect(tabs.sessions.elementsEqual([first, second, third], by: ===))
+            #expect(tabs.active === second)
+            #expect(tabs.commandScope == scope)
+
+            #expect(tabs.move(second, to: 2))
+            #expect(tabs.sessions.elementsEqual([first, third, second], by: ===))
+            #expect(tabs.active === second)
+            #expect(tabs.commandScope == scope)
+
+            #expect(tabs.move(second, to: 0))
+            #expect(tabs.sessions.elementsEqual([second, first, third], by: ===))
+            #expect(tabs.active === second)
+            #expect(tabs.commandScope == scope)
+            #expect(second.directory == c)
+            #expect(second.selection == [secondSelection])
+            #expect(second.canGoBack)
+
+            #expect(tabs.closeActive())
+            #expect(tabs.active === first)
+            #expect(tabs.sessions.elementsEqual([first, third], by: ===))
+        }
+    }
+
+    @Test func reorderingTabsRejectsNoOpsOutOfBoundsAndForeignSessions() async throws {
+        try await withFixture { root in
+            let (a, b, _) = fixtureDirectories(in: root)
+            let tabs = BrowserTabs()
+            let foreign = BrowserSession()
+            defer {
+                tabs.closeAll()
+                foreign.close()
+            }
+            let first = tabs.active
+            await first.visit(a).value
+            let singleScope = tabs.commandScope
+            #expect(!tabs.move(first, to: 0))
+            #expect(tabs.commandScope == singleScope)
+
+            await tabs.open(at: b).value
+            let second = tabs.active
+            let scope = tabs.commandScope
+
+            #expect(!tabs.move(first, to: 0))
+            #expect(!tabs.move(first, to: -1))
+            #expect(!tabs.move(first, to: 2))
+            #expect(!tabs.move(foreign, to: 0))
+            #expect(tabs.sessions.elementsEqual([first, second], by: ===))
+            #expect(tabs.active === second)
+            #expect(tabs.commandScope == scope)
+        }
+    }
+
+    @Test func tabDragCalculationResolvesTargetsOffsetsAndOverflowEdgeScroll() {
+        let id = BrowserSession().id
+        let width: CGFloat = 156
+        let stride: CGFloat = 160
+        let viewport: CGFloat = 476
+        var drag = TabDrag(id: id, sourceIndex: 0, grabOffset: 78, localPointerX: 78, targetIndex: 0)
+
+        drag.localPointerX = -40
+        #expect(drag.leadingX(viewportWidth: viewport, tabWidth: width) == 0)
+        drag.localPointerX = viewport + 60
+        #expect(drag.leadingX(viewportWidth: viewport, tabWidth: width) == viewport - width)
+
+        drag.localPointerX = 420
+        let forwardTarget = drag.resolvedTargetIndex(
+            viewportWidth: viewport, tabWidth: width, stride: stride, scrollOffset: 0, count: 3
+        )
+        #expect(forwardTarget == 2)
+        drag.targetIndex = forwardTarget
+        #expect(drag.siblingOffset(for: 0, stride: stride) == 0)
+        #expect(drag.siblingOffset(for: 1, stride: stride) == -stride)
+        #expect(drag.siblingOffset(for: 2, stride: stride) == -stride)
+
+        var backwardDrag = TabDrag(id: id, sourceIndex: 6, grabOffset: 78, localPointerX: 6, targetIndex: 6)
+        #expect(backwardDrag.scrollDirection(viewportWidth: viewport, scrollOffset: 640, maxScrollOffset: 640) == .leading)
+        #expect(backwardDrag.scrollDirection(viewportWidth: viewport, scrollOffset: 0, maxScrollOffset: 640) == nil)
+        #expect(backwardDrag.scrollDirection(viewportWidth: viewport, scrollOffset: 0, maxScrollOffset: 0) == nil)
+        #expect(backwardDrag.resolvedTargetIndex(
+            viewportWidth: viewport, tabWidth: width, stride: stride, scrollOffset: 640, count: 7
+        ) == 4)
+        #expect(backwardDrag.resolvedTargetIndex(
+            viewportWidth: viewport, tabWidth: width, stride: stride, scrollOffset: 0, count: 7
+        ) == 0)
+        backwardDrag.targetIndex = 2
+        #expect(backwardDrag.siblingOffset(for: 1, stride: stride) == 0)
+        #expect(backwardDrag.siblingOffset(for: 2, stride: stride) == stride)
+        #expect(backwardDrag.siblingOffset(for: 5, stride: stride) == stride)
+        #expect(backwardDrag.siblingOffset(for: 6, stride: stride) == 0)
+
+        backwardDrag.localPointerX = viewport - 10
+        #expect(backwardDrag.scrollDirection(viewportWidth: viewport, scrollOffset: 0, maxScrollOffset: 640) == .trailing)
+        #expect(backwardDrag.scrollDirection(viewportWidth: viewport, scrollOffset: 640, maxScrollOffset: 640) == nil)
+        backwardDrag.localPointerX = viewport / 2
+        #expect(backwardDrag.scrollDirection(viewportWidth: viewport, scrollOffset: 320, maxScrollOffset: 640) == nil)
+    }
+
     @Test func anInactiveTabCompletesItsReadWithoutChangingTheActiveTab() async throws {
         try await withFixture { root in
             let (a, b, c) = fixtureDirectories(in: root)

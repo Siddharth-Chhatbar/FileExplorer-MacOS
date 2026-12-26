@@ -1901,6 +1901,86 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testDraggingActiveAndInactiveTabsPreservesFolderAndSelection() throws {
+        try withExplorer { app, root in
+            let window = app.windows.firstMatch
+            assertCommittedPath(root, in: app)
+            if window.frame.width < 960 { resize(window, to: 960) }
+            for name in ["A", "B", "C"] {
+                if name != "A" { app.typeKey("t", modifierFlags: .command) }
+                let folder = root.appending(path: name)
+                submit(folder, in: app)
+                assertCommittedPath(folder, in: app)
+            }
+            nameCell("3.txt", in: app).click()
+            let tabs = app.buttons.matching(identifier: "browser-tab")
+            @MainActor func drag(_ source: Int, to destination: Int, expecting order: [String]) {
+                let target = tabs.element(boundBy: destination).coordinate(
+                    withNormalizedOffset: CGVector(dx: source < destination ? 0.7 : 0.3, dy: 0.5)
+                )
+                tabs.element(boundBy: source).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    .click(forDuration: 0.15, thenDragTo: target)
+                XCTAssertEqual(tabs.allElementsBoundByIndex.map(\.label), order)
+                assertCommittedPath(root.appending(path: "C"), in: app)
+                XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+            }
+            let closeButtons = app.buttons.matching(identifier: "browser-tab-close")
+            drag(0, to: 2, expecting: ["B", "C", "A"])
+            XCTAssertEqual(Set(closeButtons.allElementsBoundByIndex.map(\.label)), ["Close A Tab", "Close C Tab"])
+            drag(1, to: 0, expecting: ["C", "B", "A"])
+            XCTAssertEqual(closeButtons.allElementsBoundByIndex.map(\.label), ["Close C Tab"])
+            drag(0, to: 1, expecting: ["B", "C", "A"])
+            tabs.element(boundBy: 2).hover()
+            app.buttons.matching(identifier: "browser-tab-close")
+                .matching(NSPredicate(format: "label == %@", "Close A Tab")).firstMatch.click()
+            XCTAssertEqual(tabs.allElementsBoundByIndex.map(\.label), ["B", "C"])
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+            tabs.firstMatch.click()
+            assertCommittedPath(root.appending(path: "B"), in: app)
+            app.typeKey("w", modifierFlags: .command)
+            assertCommittedPath(root.appending(path: "C"), in: app)
+            XCTAssertEqual(selectedNames(in: app), ["3.txt"])
+        }
+    }
+
+    func testDraggingTabAcrossOverflowUpdatesShowAllTabs() throws {
+        try withExplorer { app, root in
+            assertCommittedPath(root, in: app)
+            resize(app.windows.firstMatch, to: 680)
+            submit(root.appending(path: "A"), in: app)
+            for _ in 0..<6 { app.typeKey("t", modifierFlags: .command) }
+            let c = root.appending(path: "C")
+            submit(c, in: app)
+            assertCommittedPath(c, in: app)
+            let strip = app.descendants(matching: .any)["browser-tabs"].firstMatch
+            let tabs = strip.buttons.matching(identifier: "browser-tab")
+            let edge = strip.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                .withOffset(CGVector(dx: 6, dy: 0))
+            tabs.element(boundBy: 6).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click(
+                forDuration: 0.15, thenDragTo: edge, withVelocity: .slow, thenHoldForDuration: 2
+            )
+            assertCommittedPath(c, in: app)
+            XCTAssertEqual(tabs.firstMatch.label, "C")
+            XCTAssertTrue(tabs.firstMatch.isHittable)
+            XCTAssertTrue(strip.buttons["New Tab"].isHittable)
+            let overflow = strip.descendants(matching: .any)["tab-overflow"].firstMatch
+            overflow.click()
+            let cItem = app.menuItems["C"].firstMatch
+            XCTAssertTrue(cItem.waitForExistence(timeout: 3))
+            XCTAssertLessThan(cItem.frame.midY, app.menuItems["A (Tab 2)"].firstMatch.frame.midY)
+            app.typeKey(.escape, modifierFlags: [])
+
+            let rightEdge = overflow.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            tabs.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click(
+                forDuration: 0.15, thenDragTo: rightEdge, withVelocity: .slow, thenHoldForDuration: 2
+            )
+            assertCommittedPath(c, in: app)
+            XCTAssertEqual(tabs.element(boundBy: 6).label, "C")
+            XCTAssertTrue(tabs.element(boundBy: 6).isHittable)
+            XCTAssertTrue(strip.buttons["New Tab"].isHittable)
+        }
+    }
+
     func testTitlebarTabsKeepTheActiveTabAndActionsVisibleThroughResizeAndSidebarChanges() throws {
         try withExplorer { app, root in
             let window = app.windows.firstMatch
