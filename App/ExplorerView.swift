@@ -690,7 +690,6 @@ struct ExplorerView: View {
         let context = CommandTargets(entries: entries, clickedURL: clickedURL)
         let file = context.single.flatMap { $0.isFolder ? nil : $0.url }
         let applications = file.map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
-        let menuLocation = initial.window.mouseLocationOutsideOfEventStream
         return FileContextActions(context: context, applications: applications, available: {
             available($0, targets: $1, inContext: true)
         }) { action in
@@ -715,34 +714,9 @@ struct ExplorerView: View {
             case .share:
                 let targets = CommandTargets(entries: entries, clickedURL: clickedURL).forAction(.share)
                 guard available(.share, targets: targets, inContext: true) else { return }
-                Self.share(
-                    targets,
-                    in: command.window,
-                    at: command.window.mouseLocationOutsideOfEventStream,
-                    fallbackPoint: menuLocation
-                )
+                ShareDialog.present(targets, in: command.window)
             }
         }
-    }
-
-    static func share(
-        _ targets: CommandTargets,
-        in window: NSWindow,
-        at windowPoint: NSPoint? = nil,
-        fallbackPoint: NSPoint? = nil,
-        present: ([URL], NSRect, NSView, NSRectEdge) -> Void = { files, anchor, view, edge in
-            NSSharingServicePicker(items: files).show(relativeTo: anchor, of: view, preferredEdge: edge)
-        }
-    ) {
-        let files = targets.shareableURLs
-        guard !files.isEmpty, let view = window.contentView else { return }
-        let candidates = [windowPoint ?? window.mouseLocationOutsideOfEventStream, fallbackPoint]
-            .compactMap { $0 }
-            .map { view.convert($0, from: nil) }
-        let origin = candidates.first(where: { view.bounds.contains($0) })
-            ?? NSPoint(x: view.bounds.midX, y: view.bounds.midY)
-        let anchor = NSRect(origin: origin, size: NSSize(width: 1, height: 1))
-        present(files, anchor, view, windowPoint == nil ? .minY : .maxX)
     }
 
     private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: BrowserTabs.CommandScope) {
@@ -920,7 +894,7 @@ struct ExplorerView: View {
                 presentProperties(for: subject, initialProperties: nil, in: window)
             }
         case .share:
-            Self.share(targets, in: window)
+            ShareDialog.present(targets, in: window)
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)

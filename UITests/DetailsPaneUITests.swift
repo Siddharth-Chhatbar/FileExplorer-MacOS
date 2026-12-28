@@ -39,9 +39,9 @@ final class DetailsPaneUITests: XCTestCase {
             let multiShare = pane.buttons["details-pane-share"]
             XCTAssertTrue(multiShare.waitForExistence(timeout: 5))
             multiShare.click()
-            let picker = app.popovers.firstMatch
+            let picker = app.dialogs["Share"]
             XCTAssertTrue(picker.waitForExistence(timeout: 5))
-            app.typeKey(.escape, modifierFlags: [])
+            picker.buttons["Cancel"].click()
             XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
             waitForText("2 items selected", in: multiTitle)
 

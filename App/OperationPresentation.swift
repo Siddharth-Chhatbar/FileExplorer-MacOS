@@ -633,3 +633,83 @@ private final class SheetWindow: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
 }
+
+struct ShareDialog: View {
+    let files: [URL]
+    let services: [NSSharingService]
+    let choose: (NSSharingService?) -> Void
+
+    static func present(_ targets: CommandTargets, in window: NSWindow) {
+        let files = targets.shareableURLs
+        guard !files.isEmpty else { return }
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                guard window.isKeyWindow else { return }
+                show(files, in: window)
+            }
+        }
+    }
+
+    private static func show(_ files: [URL], in window: NSWindow) {
+        let services = NSSharingService.sharingServices(forItems: files)
+        var selected: NSSharingService?
+        let dialog = ShareDialog(files: files, services: services) { service in
+            selected = service
+            NSApp.stopModal()
+        }
+        let host = NSHostingView(rootView: dialog)
+        let panel = SheetWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        panel.cancel = { NSApp.stopModal() }
+        panel.title = "Share"
+        panel.contentView = host
+        panel.setFrameOrigin(NSPoint(x: window.frame.midX - panel.frame.width / 2,
+                                     y: window.frame.midY - panel.frame.height / 2))
+        window.addChildWindow(panel, ordered: .above)
+        NSApp.runModal(for: panel)
+        window.removeChildWindow(panel)
+        panel.orderOut(nil)
+        selected?.perform(withItems: files)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(files.count == 1 ? files[0].lastPathComponent : "\(files.count) files",
+                  systemImage: files.count == 1 ? "doc" : "doc.on.doc")
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if services.isEmpty {
+                Text("No sharing services are available for these files.")
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(services, id: \.self) { service in
+                            Button { choose(service) } label: {
+                                HStack(spacing: 10) {
+                                    Image(nsImage: service.image).resizable().frame(width: 24, height: 24)
+                                    Text(service.title)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: 40)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(height: CGFloat(min(services.count, 6)) * 40)
+                .background(.background, in: RoundedRectangle(cornerRadius: 10))
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { choose(nil) }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
+}

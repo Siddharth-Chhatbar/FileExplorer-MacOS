@@ -1117,9 +1117,10 @@ final class ExplorerUITests: XCTestCase {
                 }
 
                 let selection = ["2.txt", "3.txt"]
+                item("1.txt").click()
+                item("2.txt").click()
+                XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                 for (clicked, targets) in [("4.txt", ["4.txt"]), ("2.txt", selection), ("3.txt", selection)] {
-                    item("2.txt").click()
-                    XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                     let generation = clipboard.changeCount
                     item(clicked).rightClick()
                     for title in ["Open in Terminal", "Open in Code Editor"] {
@@ -1148,9 +1149,13 @@ final class ExplorerUITests: XCTestCase {
                     }
                     let share = try XCTUnwrap(app.menuItems.matching(identifier: "Share")
                         .allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }))
+                    let browser = app.windows.firstMatch.frame
                     share.click()
-                    let picker = app.popovers.firstMatch
+                    let picker = app.dialogs["Share"]
                     XCTAssertTrue(picker.waitForExistence(timeout: 5))
+                    XCTAssertEqual(picker.frame.midX, browser.midX, accuracy: 2)
+                    XCTAssertEqual(picker.frame.midY, browser.midY, accuracy: 2)
+                    XCTAssertTrue(picker.buttons["Cancel"].exists)
                     app.typeKey(.escape, modifierFlags: [])
                     XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
                     if icons {
