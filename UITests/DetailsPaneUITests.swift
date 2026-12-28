@@ -31,6 +31,17 @@ final class DetailsPaneUITests: XCTestCase {
             XCTAssertTrue(pane.buttons["details-pane-share"].waitForExistence(timeout: 5))
             XCTAssertTrue(pane.buttons["details-pane-properties"].exists)
 
+            pane.buttons["details-pane-share"].click()
+            let photoShare = app.sheets.firstMatch
+            XCTAssertTrue(photoShare.waitForExistence(timeout: 5))
+            XCTAssertEqual(photoShare.buttons["WhatsApp"].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.whatsapp.WhatsApp") != nil)
+            let photoCapture = XCTAttachment(screenshot: photoShare.screenshot())
+            photoCapture.name = "Share media"
+            photoCapture.lifetime = .keepAlways
+            add(photoCapture)
+            photoShare.buttons["Cancel"].click()
+            XCTAssertTrue(photoShare.waitForNonExistence(timeout: 5))
+
             app.typeKey(.downArrow, modifierFlags: .shift)
             let multiTitle = pane.descendants(matching: .any)["details-pane-title"].firstMatch
             waitForText("2 items selected", in: multiTitle)
@@ -42,6 +53,7 @@ final class DetailsPaneUITests: XCTestCase {
             let picker = app.sheets.firstMatch
             XCTAssertTrue(picker.waitForExistence(timeout: 5))
             XCTAssertTrue(picker.buttons["More…"].exists)
+            XCTAssertFalse(picker.buttons["WhatsApp"].exists)
             for (title, identifier) in [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos")] {
                 XCTAssertEqual(picker.buttons[title].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) != nil)
             }

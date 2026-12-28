@@ -646,17 +646,17 @@ struct ShareDialog: View {
     static func destinations(
         for files: [URL], preferences: UserDefaults, open: @escaping (URL, [URL]) -> Void
     ) -> [NSSharingService] {
-        ShareDestination.allCases
-            .filter { preferences.object(forKey: $0.preferenceKey) as? Bool != false }
-            .compactMap { destination -> NSSharingService? in
-                if let application = destination.applicationURL {
-                    let icon = NSWorkspace.shared.icon(forFile: application.path)
-                    return NSSharingService(title: destination.rawValue, image: icon, alternateImage: nil) {
+        ShareDestination.available()
+            .filter { preferences.object(forKey: $0.preferenceKey) as? Bool != false && $0.accepts(files) }
+            .map { destination in
+                switch destination.target {
+                case .service(let service):
+                    return service
+                case .application(let application, _):
+                    return NSSharingService(title: destination.id, image: destination.icon, alternateImage: nil) {
                         open(application, files)
                     }
                 }
-                guard let service = destination.service, service.canPerform(withItems: files) else { return nil }
-                return service
             }
     }
 

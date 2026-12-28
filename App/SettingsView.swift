@@ -1,76 +1,81 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-enum ShareDestination: String, CaseIterable {
-    case airDrop = "AirDrop"
-    case mail = "Mail"
-    case messages = "Messages"
-    case localSend = "LocalSend"
-    case blip = "Blip"
+@MainActor
+struct ShareDestination: Identifiable {
+    enum Target {
+        case service(NSSharingService)
+        case application(URL, types: [UTType])
+    }
 
-    var preferenceKey: String { "showShare" + rawValue }
+    let id: String
+    let target: Target
 
-    @MainActor
-    var applicationURL: URL? {
-        switch self {
-        case .localSend: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.localsend.localsendApp")
-        case .blip: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.blip.macos")
-        default: nil
+    var preferenceKey: String { "showShare" + id }
+
+    var icon: NSImage {
+        switch target {
+        case .service(let service): service.image
+        case .application(let url, _): NSWorkspace.shared.icon(forFile: url.path)
         }
     }
 
-    @MainActor
-    var icon: NSImage? {
-        applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? service?.image
+    static let applications: [(name: String, bundleID: String, types: [UTType])] = [
+        ("LocalSend", "org.localsend.localsendApp", []),
+        ("Blip", "net.blip.macos", []),
+        ("WhatsApp", "net.whatsapp.WhatsApp", [.image, .movie, .mp3, .mpeg4Audio, .aiff])
+    ]
+
+    static func available(
+        resolve: (String) -> URL? = NSWorkspace.shared.urlForApplication(withBundleIdentifier:)
+    ) -> [Self] {
+        let system: [(String, NSSharingService.Name)] = [
+            ("AirDrop", .sendViaAirDrop), ("Mail", .composeEmail), ("Messages", .composeMessage)
+        ]
+        let services = system.compactMap { name, service in
+            NSSharingService(named: service).map { Self(id: name, target: .service($0)) }
+        }
+        return services + applications.compactMap { app in
+            resolve(app.bundleID).map { Self(id: app.name, target: .application($0, types: app.types)) }
+        }
     }
 
-    @MainActor
-    var service: NSSharingService? {
-        switch self {
-        case .airDrop: NSSharingService(named: .sendViaAirDrop)
-        case .mail: NSSharingService(named: .composeEmail)
-        case .messages: NSSharingService(named: .composeMessage)
-        case .localSend, .blip: nil
+    func accepts(_ files: [URL]) -> Bool {
+        switch target {
+        case .service(let service):
+            return service.canPerform(withItems: files)
+        case .application(_, let types):
+            return types.isEmpty || files.allSatisfy { file in
+                guard let type = UTType(filenameExtension: file.pathExtension) else { return false }
+                return types.contains { type.conforms(to: $0) }
+            }
         }
     }
 }
 
-struct ShareDestinationToggle: View {
-    let icon: NSImage?
+private struct ShareDestinationToggle: View {
     let destination: ShareDestination
     @AppStorage private var enabled: Bool
 
-    init(_ destination: ShareDestination, icon: NSImage?) {
-        self.icon = icon
+    init(_ destination: ShareDestination) {
         self.destination = destination
         _enabled = AppStorage(wrappedValue: true, destination.preferenceKey)
     }
 
     var body: some View {
         VStack(spacing: 6) {
-            if let icon {
-                Button { enabled.toggle() } label: {
-                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .accessibilityHidden(true)
-            } else {
-                Text("Not installed")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(height: 32)
-                    .accessibilityHidden(true)
+            Button { enabled.toggle() } label: {
+                Image(nsImage: destination.icon).resizable().scaledToFit().frame(width: 32, height: 32)
             }
-            Toggle(destination.rawValue, isOn: icon == nil ? .constant(false) : $enabled)
+            .buttonStyle(.plain)
+            .focusable(false)
+            .accessibilityHidden(true)
+            Toggle(destination.id, isOn: $enabled)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
-                .disabled(icon == nil)
-                .accessibilityLabel(icon == nil ? "\(destination.rawValue), not installed" : destination.rawValue)
-                .accessibilityIdentifier(destination.rawValue)
         }
         .fixedSize()
-        .help(icon == nil ? "Install \(destination.rawValue) to use this shortcut." : destination.rawValue)
     }
 }
 
@@ -129,13 +134,14 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
                     ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "None")
                     Divider().padding(.vertical, 8)
                     Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
+                    let shortcuts = ShareDestination.available()
                     HStack(spacing: 4) {
-                        ForEach(ShareDestination.allCases, id: \.self) { destination in
-                            if destination != ShareDestination.allCases.first { Spacer(minLength: 0) }
-                            ShareDestinationToggle(destination, icon: destination.icon)
+                        ForEach(shortcuts) { destination in
+                            if destination.id != shortcuts.first?.id { Spacer(minLength: 0) }
+                            ShareDestinationToggle(destination)
                         }
                     }
-                    Text("In the Share dialog, choose More… to see other apps.")
+                    Text("Share shows compatible shortcuts. Choose More… for other apps.")
                         .font(.caption).foregroundStyle(.secondary)
                 case .access:
                     FilesystemAccessView()

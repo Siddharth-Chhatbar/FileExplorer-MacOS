@@ -633,18 +633,21 @@ struct DetailsPaneTests {
         }
     }
 
-    @Test func missingShareAppExplainsWhyItsCheckboxIsDisabled() throws {
-        let preferences = try #require(UserDefaults(suiteName: UUID().uuidString))
-        let host = NSHostingView(rootView: ShareDestinationToggle(.blip, icon: nil).defaultAppStorage(preferences))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 140, height: 90),
-                              styleMask: .titled, backing: .buffered, defer: false)
-        window.contentView = host
-        window.orderFront(nil)
-        defer { window.orderOut(nil) }
-        host.layoutSubtreeIfNeeded()
-        let checkbox = try #require(accessibilityElement(identifier: "Blip", in: host))
-        #expect(!isAccessibilityEnabled(checkbox))
-        #expect(accessibilityText(of: checkbox) == "Blip, not installed")
+    @Test func shareShortcutsShowOnlyInstalledAppsAndRequireEveryFileToBeCompatible() async throws {
+        try await withTempFolder { root in
+            let app = root.appending(path: "Mock.app")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+            let available = ShareDestination.available { $0 == "net.whatsapp.WhatsApp" ? app : nil }
+            #expect(!available.contains { $0.id == "Blip" || $0.id == "LocalSend" })
+            let whatsApp = try #require(available.first { $0.id == "WhatsApp" })
+            let images = ["first.png", "second.png"].map { root.appending(path: $0) }
+            for url in images { try writePNG(width: 32, height: 32, to: url) }
+            let text = root.appending(path: "report.txt")
+            try Data().write(to: text)
+            #expect(whatsApp.accepts(images))
+            #expect(!whatsApp.accepts(images + [text]))
+            #expect(!ShareDestination.available { _ in nil }.contains { $0.id == "WhatsApp" })
+        }
     }
 
     @Test func installedShareAppsReceiveBothSelectedFilesInOneRequest() async throws {

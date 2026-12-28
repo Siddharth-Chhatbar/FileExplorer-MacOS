@@ -452,11 +452,13 @@ final class ExplorerUITests: XCTestCase {
             capture.name = "Share settings"
             capture.lifetime = .keepAlways
             add(capture)
-            for title in ["AirDrop", "Mail", "Messages", "LocalSend", "Blip"] {
-                let toggle = app.checkBoxes[title]
-                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-                XCTAssertEqual((toggle.value as? NSNumber)?.intValue, toggle.isEnabled ? 1 : 0)
-                if toggle.isEnabled { toggle.click() }
+            let apps = [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos"), ("WhatsApp", "net.whatsapp.WhatsApp")]
+            for (title, bundleID) in apps {
+                XCTAssertEqual(app.checkBoxes[title].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil)
+            }
+            for toggle in app.checkBoxes.allElementsBoundByIndex where toggle.isHittable {
+                XCTAssertEqual((toggle.value as? NSNumber)?.intValue, 1)
+                toggle.click()
             }
             app.terminate()
             app.launch()
@@ -466,7 +468,7 @@ final class ExplorerUITests: XCTestCase {
             app.menuItems["Share"].firstMatch.click()
             let sheet = app.sheets.firstMatch
             XCTAssertTrue(sheet.buttons["More…"].waitForExistence(timeout: 5))
-            for title in ["AirDrop", "Mail", "Messages", "LocalSend", "Blip"] {
+            for title in ["AirDrop", "Mail", "Messages"] + apps.map(\.0) {
                 XCTAssertFalse(sheet.buttons[title].exists)
             }
             sheet.buttons["Cancel"].click()
