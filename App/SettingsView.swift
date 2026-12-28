@@ -41,6 +41,10 @@ struct ShareDestination: Identifiable {
         }
     }
 
+    func isEnabled(in preferences: UserDefaults) -> Bool {
+        preferences.object(forKey: preferenceKey) as? Bool != false
+    }
+
     func accepts(_ files: [URL]) -> Bool {
         switch target {
         case .service(let service):
@@ -54,28 +58,76 @@ struct ShareDestination: Identifiable {
     }
 }
 
-private struct ShareDestinationToggle: View {
-    let destination: ShareDestination
-    @AppStorage private var enabled: Bool
-
-    init(_ destination: ShareDestination) {
-        self.destination = destination
-        _enabled = AppStorage(wrappedValue: true, destination.preferenceKey)
-    }
+private struct ShareShortcutPicker: View {
+    let preferences: UserDefaults
+    @State private var isPresented = false
+    @FocusState private var focusedShortcut: String?
+    @State private var shortcuts: [ShareDestination] = []
+    @State private var enabled: Set<String> = []
 
     var body: some View {
-        VStack(spacing: 6) {
-            Button { enabled.toggle() } label: {
-                Image(nsImage: destination.icon).resizable().scaledToFit().frame(width: 32, height: 32)
+        HStack {
+            Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button {
+                refresh()
+                isPresented = true
+            } label: {
+                HStack(spacing: 8) {
+                    Text("\(enabled.count) selected")
+                    Image(systemName: "chevron.down").font(.caption)
+                }
             }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .accessibilityHidden(true)
-            Toggle(destination.id, isOn: $enabled)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
+            .accessibilityIdentifier("share-shortcuts")
+            .accessibilityLabel("Share shortcuts")
+            .accessibilityValue("\(enabled.count) selected")
+            .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(shortcuts) { destination in
+                            Toggle(isOn: selection(for: destination)) {
+                                HStack(spacing: 8) {
+                                    Image(nsImage: destination.icon).resizable().frame(width: 22, height: 22)
+                                        .accessibilityHidden(true)
+                                    Text(destination.id)
+                                    Spacer()
+                                }
+                                .frame(height: 34)
+                                .contentShape(Rectangle())
+                            }
+                            .toggleStyle(.checkbox)
+                            .focusable()
+                            .focused($focusedShortcut, equals: destination.id)
+                            .accessibilityLabel(destination.id)
+                        }
+                    }
+                    .padding(12)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: 210, height: min(296, CGFloat(shortcuts.count) * 34 + 24))
+                .onAppear { focusedShortcut = shortcuts.first?.id }
+                .onKeyPress(.escape) {
+                    isPresented = false
+                    return .handled
+                }
+            }
         }
-        .fixedSize()
+        .onAppear(perform: refresh)
+    }
+
+    private func refresh() {
+        shortcuts = ShareDestination.available()
+        enabled = Set(shortcuts.filter { $0.isEnabled(in: preferences) }.map(\.id))
+    }
+
+    private func selection(for destination: ShareDestination) -> Binding<Bool> {
+        Binding {
+            enabled.contains(destination.id)
+        } set: { selected in
+            if selected { enabled.insert(destination.id) }
+            else { enabled.remove(destination.id) }
+            preferences.set(selected, forKey: destination.preferenceKey)
+        }
     }
 }
 
@@ -108,6 +160,7 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
     @MainActor
     @ViewBuilder
     func content(
+        preferences: UserDefaults,
         recentHistory: RecentHistory,
         sidebarFavorites: SidebarFavorites,
         softwareUpdates: SoftwareUpdates,
@@ -133,15 +186,8 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
                     ApplicationSettingRow(application: .terminal, path: terminalPath, defaultLabel: "Terminal (Default)")
                     ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "None")
                     Divider().padding(.vertical, 8)
-                    Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
-                    let shortcuts = ShareDestination.available()
-                    HStack(spacing: 4) {
-                        ForEach(shortcuts) { destination in
-                            if destination.id != shortcuts.first?.id { Spacer(minLength: 0) }
-                            ShareDestinationToggle(destination)
-                        }
-                    }
-                    Text("Share shows compatible shortcuts. Choose More… for other apps.")
+                    ShareShortcutPicker(preferences: preferences)
+                    Text("Choose which apps appear in Share. More… opens the macOS share menu.")
                         .font(.caption).foregroundStyle(.secondary)
                 case .access:
                     FilesystemAccessView()
@@ -191,13 +237,13 @@ struct SettingsView: View {
                 .accessibilityLabel("Settings sections")
             Divider()
             selection.content(
+                preferences: preferences,
                 recentHistory: recentHistory,
                 sidebarFavorites: sidebarFavorites,
                 softwareUpdates: softwareUpdates,
                 terminalPath: $terminalPath,
                 codeEditorPath: $codeEditorPath
             )
-            .defaultAppStorage(preferences)
             .id(selection)
             .frame(height: 244)
         }

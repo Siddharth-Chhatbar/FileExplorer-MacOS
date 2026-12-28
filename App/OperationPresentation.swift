@@ -647,7 +647,7 @@ struct ShareDialog: View {
         for files: [URL], preferences: UserDefaults, open: @escaping (URL, [URL]) -> Void
     ) -> [NSSharingService] {
         ShareDestination.available()
-            .filter { preferences.object(forKey: $0.preferenceKey) as? Bool != false && $0.accepts(files) }
+            .filter { $0.isEnabled(in: preferences) && $0.accepts(files) }
             .map { destination in
                 switch destination.target {
                 case .service(let service):

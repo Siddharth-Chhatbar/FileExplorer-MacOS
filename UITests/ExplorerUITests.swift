@@ -452,14 +452,29 @@ final class ExplorerUITests: XCTestCase {
             capture.name = "Share settings"
             capture.lifetime = .keepAlways
             add(capture)
+            let picker = app.buttons["share-shortcuts"]
+            picker.click()
+            let list = app.popovers.firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            let expanded = XCTAttachment(screenshot: list.screenshot())
+            expanded.name = "Share shortcuts"
+            expanded.lifetime = .keepAlways
+            add(expanded)
             let apps = [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos"), ("WhatsApp", "net.whatsapp.WhatsApp")]
             for (title, bundleID) in apps {
                 XCTAssertEqual(app.checkBoxes[title].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil)
             }
-            for toggle in app.checkBoxes.allElementsBoundByIndex where toggle.isHittable {
+            let toggles = list.checkBoxes.allElementsBoundByIndex
+            XCTAssertGreaterThan(toggles.count, 0)
+            XCTAssertEqual(picker.value as? String, "\(toggles.count) selected")
+            for toggle in toggles {
                 XCTAssertEqual((toggle.value as? NSNumber)?.intValue, 1)
                 toggle.click()
+                XCTAssertTrue(list.exists)
             }
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(list.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(picker.value as? String, "0 selected")
             app.terminate()
             app.launch()
             let directory = submitFilesFolder(under: root, in: app)
