@@ -1,5 +1,144 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+struct ShareDestination: Identifiable {
+    enum Target {
+        case service(NSSharingService)
+        case application(URL, types: [UTType])
+    }
+
+    let id: String
+    let target: Target
+
+    var preferenceKey: String { "showShare" + id }
+
+    let icon: NSImage
+
+    init(id: String, target: Target) {
+        self.id = id
+        self.target = target
+        switch target {
+        case .service(let service): icon = service.image
+        case .application(let url, _): icon = NSWorkspace.shared.icon(forFile: url.path)
+        }
+    }
+
+    static let applications: [(name: String, bundleID: String, types: [UTType])] = [
+        ("LocalSend", "org.localsend.localsendApp", []),
+        ("Blip", "net.blip.macos", []),
+        ("WhatsApp", "net.whatsapp.WhatsApp", [.image, .movie, .mp3, .mpeg4Audio, .aiff])
+    ]
+
+    static func available(
+        resolve: (String) -> URL? = NSWorkspace.shared.urlForApplication(withBundleIdentifier:)
+    ) -> [Self] {
+        let system: [(String, NSSharingService.Name)] = [
+            ("AirDrop", .sendViaAirDrop), ("Mail", .composeEmail), ("Messages", .composeMessage)
+        ]
+        let services = system.compactMap { name, service in
+            NSSharingService(named: service).map { Self(id: name, target: .service($0)) }
+        }
+        return services + applications.compactMap { app in
+            resolve(app.bundleID).map { Self(id: app.name, target: .application($0, types: app.types)) }
+        }
+    }
+
+    func isEnabled(in preferences: UserDefaults) -> Bool {
+        preferences.object(forKey: preferenceKey) as? Bool != false
+    }
+
+    func accepts(_ files: [URL]) -> Bool {
+        switch target {
+        case .service(let service):
+            return service.canPerform(withItems: files)
+        case .application(_, let types):
+            return types.isEmpty || files.allSatisfy { file in
+                guard let type = UTType(filenameExtension: file.pathExtension) else { return false }
+                return types.contains { type.conforms(to: $0) }
+            }
+        }
+    }
+}
+
+private struct ShareShortcutPicker: View {
+    let preferences: UserDefaults
+    @State private var isPresented = false
+    @FocusState private var focusedShortcut: String?
+    @State private var shortcuts: [ShareDestination] = []
+    @State private var enabled: Set<String> = []
+
+    var body: some View {
+        HStack {
+            Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button {
+                if !isPresented { refresh() }
+                isPresented.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Text("\(enabled.count) selected")
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+            }
+            .accessibilityIdentifier("share-shortcuts")
+            .accessibilityLabel("Share shortcuts")
+            .accessibilityValue("\(enabled.count) selected")
+            .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(shortcuts) { destination in
+                            Toggle(isOn: selection(for: destination)) {
+                                HStack(spacing: 8) {
+                                    Image(nsImage: destination.icon).resizable().frame(width: 22, height: 22)
+                                        .accessibilityHidden(true)
+                                    Text(destination.id)
+                                    Spacer()
+                                }
+                                .frame(height: 34)
+                                .contentShape(Rectangle())
+                            }
+                            .toggleStyle(.checkbox)
+                            .focusable()
+                            .focused($focusedShortcut, equals: destination.id)
+                            .onKeyPress(.space) {
+                                selection(for: destination).wrappedValue.toggle()
+                                return .handled
+                            }
+                            .accessibilityLabel(destination.id)
+                        }
+                    }
+                    .padding(12)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: 210, height: min(296, CGFloat(shortcuts.count) * 34 + 24))
+                .onAppear { focusedShortcut = shortcuts.first?.id }
+                .onKeyPress(.escape) {
+                    isPresented = false
+                    return .handled
+                }
+            }
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private func refresh() {
+        shortcuts = ShareDestination.available()
+        enabled = Set(shortcuts.filter { $0.isEnabled(in: preferences) }.map(\.id))
+    }
+
+    private func selection(for destination: ShareDestination) -> Binding<Bool> {
+        Binding {
+            enabled.contains(destination.id)
+        } set: { selected in
+            focusedShortcut = destination.id
+            if selected { enabled.insert(destination.id) }
+            else { enabled.remove(destination.id) }
+            preferences.set(selected, forKey: destination.preferenceKey)
+        }
+    }
+}
 
 enum SettingsSection: CaseIterable, Hashable, Identifiable {
     case general
@@ -30,6 +169,7 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
     @MainActor
     @ViewBuilder
     func content(
+        preferences: UserDefaults,
         recentHistory: RecentHistory,
         sidebarFavorites: SidebarFavorites,
         softwareUpdates: SoftwareUpdates,
@@ -51,10 +191,13 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
                             .accessibilityIdentifier("clear-history")
                     }
                 case .apps:
-                    Text("External Applications").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("External applications").font(.headline).accessibilityAddTraits(.isHeader)
                     ApplicationSettingRow(application: .terminal, path: terminalPath, defaultLabel: "Terminal (Default)")
+                    ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "None")
                     Divider().padding(.vertical, 8)
-                    ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "Choose…")
+                    ShareShortcutPicker(preferences: preferences)
+                    Text("Choose which apps appear in Share. More… opens the macOS share menu.")
+                        .font(.caption).foregroundStyle(.secondary)
                 case .access:
                     FilesystemAccessView()
                 case .updates:
@@ -69,6 +212,7 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
 }
 
 struct SettingsView: View {
+    let preferences: UserDefaults
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let softwareUpdates: SoftwareUpdates
@@ -85,6 +229,7 @@ struct SettingsView: View {
         softwareUpdates: SoftwareUpdates,
         preferences: UserDefaults
     ) {
+        self.preferences = preferences
         self.recentHistory = recentHistory
         self.sidebarFavorites = sidebarFavorites
         self.softwareUpdates = softwareUpdates
@@ -101,6 +246,7 @@ struct SettingsView: View {
                 .accessibilityLabel("Settings sections")
             Divider()
             selection.content(
+                preferences: preferences,
                 recentHistory: recentHistory,
                 sidebarFavorites: sidebarFavorites,
                 softwareUpdates: softwareUpdates,
@@ -189,21 +335,28 @@ private struct ApplicationSettingRow: View {
     var body: some View {
         let name = path.isEmpty ? defaultLabel : URL(filePath: path).applicationDisplayName
         HStack {
-            Text(application.title).fixedSize()
-            Spacer()
+            Text(application.title).frame(width: 100, alignment: .leading)
+            Text(name)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(name)
+            Spacer(minLength: 4)
             if application == .terminal, !path.isEmpty {
-                Button("Use Default") { path = "" }.fixedSize()
+                Button("Use Default") { path = "" }
+                    .fixedSize()
+                    .accessibilityLabel("Use Default Terminal")
             }
-            Button(name) {
+            Button {
                 guard let window = NSApp.keyWindow else { return }
                 Task {
                     if let url = await application.choose(in: window) { path = url.path }
                 }
+            } label: {
+                Text(path.isEmpty ? "Choose…" : "Change…").frame(width: 72)
             }
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(name)
-            .accessibilityHint("Choose an application for \(application.title)")
+            .accessibilityLabel("Choose \(application.title)")
+            .accessibilityValue(name)
             .accessibilityIdentifier(application.pathKey)
         }
     }

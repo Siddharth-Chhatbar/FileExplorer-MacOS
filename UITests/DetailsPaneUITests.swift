@@ -31,11 +31,52 @@ final class DetailsPaneUITests: XCTestCase {
             XCTAssertTrue(pane.buttons["details-pane-share"].waitForExistence(timeout: 5))
             XCTAssertTrue(pane.buttons["details-pane-properties"].exists)
 
+            pane.buttons["details-pane-share"].click()
+            let photoShare = app.sheets.firstMatch
+            XCTAssertTrue(photoShare.waitForExistence(timeout: 5))
+            XCTAssertEqual(photoShare.buttons["WhatsApp"].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.whatsapp.WhatsApp") != nil)
+            let photoCapture = XCTAttachment(screenshot: photoShare.screenshot())
+            photoCapture.name = "Share media"
+            photoCapture.lifetime = .keepAlways
+            add(photoCapture)
+            photoShare.buttons["Cancel"].click()
+            XCTAssertTrue(photoShare.waitForNonExistence(timeout: 5))
+
             app.typeKey(.downArrow, modifierFlags: .shift)
             let multiTitle = pane.descendants(matching: .any)["details-pane-title"].firstMatch
             waitForText("2 items selected", in: multiTitle)
             let combinedSize = pane.descendants(matching: .any)["details-pane-size"].firstMatch
             XCTAssertTrue(combinedSize.waitForExistence(timeout: 5))
+            let multiShare = pane.buttons["details-pane-share"]
+            XCTAssertTrue(multiShare.waitForExistence(timeout: 5))
+            multiShare.click()
+            let picker = app.sheets.firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            XCTAssertTrue(picker.buttons["More…"].exists)
+            XCTAssertFalse(picker.buttons["WhatsApp"].exists)
+            for (title, identifier) in [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos")] {
+                XCTAssertEqual(picker.buttons[title].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) != nil)
+            }
+            let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            capture.name = "Share dialog"
+            capture.lifetime = .keepAlways
+            add(capture)
+            picker.buttons["Cancel"].click()
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+            waitForText("2 items selected", in: multiTitle)
+
+            multiShare.click()
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.buttons["More…"].click()
+            let systemPicker = app.popovers.firstMatch
+            XCTAssertTrue(systemPicker.waitForExistence(timeout: 5))
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(systemPicker.waitForNonExistence(timeout: 5))
+            waitForText("2 items selected", in: multiTitle)
+
+            XCUIElement.perform(withKeyModifiers: .command) { nameCell("Subfolder", in: app).click() }
+            waitForText("3 items selected", in: multiTitle)
+            XCTAssertTrue(multiShare.waitForNonExistence(timeout: 5))
 
             let details = app.outlines["folder-contents"]
             details.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).click()

@@ -207,17 +207,19 @@ struct FileContextActions {
             entries += actions.map { .button(.explorer($0)) }
         }
         guard !entries.isEmpty else { return nil }
-        if context.single?.isFolder == false {
+        var secondary: [Entry] = []
+        if context.single?.isFolder == false, !applications.isEmpty {
+            var choices = applications.map { Entry.button(.openWith($0)) }
+            choices.append(.separator)
+            choices.append(.button(.selectDefaultApplication))
+            secondary.append(.submenu("Open With", choices))
+        }
+        if available(.share, context.forAction(.share)) {
+            secondary.append(.button(.share))
+        }
+        if !secondary.isEmpty {
             entries.append(.separator)
-            if !applications.isEmpty {
-                var choices = applications.map { Entry.button(.openWith($0)) }
-                choices.append(.separator)
-                choices.append(.button(.selectDefaultApplication))
-                entries.append(.submenu("Open With", choices))
-            }
-            if available(.share, context.forAction(.share)) {
-                entries.append(.button(.share))
-            }
+            entries += secondary
         }
         if available(.properties, context.forAction(.properties)) {
             entries.append(.separator)

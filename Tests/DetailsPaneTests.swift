@@ -543,7 +543,7 @@ struct DetailsPaneTests {
             session.cancelRename()
 
             var isEditingText = false
-            var sharedURLs: [URL] = []
+            var sharedURLs: [[URL]] = []
             var propertiesCalls: [(DetailsPaneSubject, ItemProperties?)] = []
 
             let window = NSWindow(
@@ -595,7 +595,7 @@ struct DetailsPaneTests {
 
             performAccessibilityPress(on: shareButton)
             performAccessibilityPress(on: propertiesButton)
-            #expect(sharedURLs == [fileEntry.url])
+            #expect(sharedURLs == [[fileEntry.url]])
             #expect(propertiesCalls.count == 1)
             #expect(propertiesCalls.first?.0 == .single(fileEntry))
             #expect(propertiesCalls.first?.1?.name == "note.txt")
@@ -630,6 +630,153 @@ struct DetailsPaneTests {
             performAccessibilityPress(on: try #require(accessibilityElement(identifier: "details-pane-properties", in: contentView)))
             #expect(sharedURLs.count == 1)
             #expect(propertiesCalls.count == 1)
+        }
+    }
+
+    @Test func shareShortcutsShowOnlyInstalledAppsAndRequireEveryFileToBeCompatible() async throws {
+        try await withTempFolder { root in
+            let app = root.appending(path: "Mock.app")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+            let available = ShareDestination.available { $0 == "net.whatsapp.WhatsApp" ? app : nil }
+            #expect(!available.contains { $0.id == "Blip" || $0.id == "LocalSend" })
+            let whatsApp = try #require(available.first { $0.id == "WhatsApp" })
+            let images = ["first.png", "second.png"].map { root.appending(path: $0) }
+            for url in images { try writePNG(width: 32, height: 32, to: url) }
+            let text = root.appending(path: "report.txt")
+            try Data().write(to: text)
+            #expect(whatsApp.accepts(images))
+            #expect(!whatsApp.accepts(images + [text]))
+            #expect(!ShareDestination.available { _ in nil }.contains { $0.id == "WhatsApp" })
+        }
+    }
+
+    @Test func shareDoesNotHandOffFilesAfterTheFolderBecomesUnavailable() async throws {
+        try await withTempFolder { root in
+            let file = root.appending(path: "image.png")
+            try writePNG(width: 32, height: 32, to: file)
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let scope = session.itemScope
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+            defer { window.orderOut(nil) }
+            var performed = false
+            let service = NSSharingService(title: "Mock Share", image: NSImage(), alternateImage: nil) {
+                performed = true
+            }
+            let prompt = ShareDialog.prompt(id: UUID(), files: [file], services: [service], window: window) {
+                session.itemScope == scope
+            }
+            guard case let .sheet(_, makeView, dismiss) = prompt.content else {
+                Issue.record("Expected a Share sheet")
+                return
+            }
+            var closing = false
+            let host = NSHostingView(rootView: makeView(480) { closing = true })
+            window.contentView = host
+            window.orderFront(nil)
+            host.layoutSubtreeIfNeeded()
+            performAccessibilityPress(on: try #require(accessibilityElement(identifier: "Mock Share", in: host)))
+            try await waitUntil { closing }
+            let volumePath = try #require(session.canonicalDirectoryPath)
+            session.markUnavailableIfAffected(volumeURL: root, volumeName: "Mock Disk", canonicalVolumePath: volumePath)
+            #expect(session.itemScope != scope)
+            dismiss()
+            #expect(!performed)
+        }
+    }
+
+    @Test func installedShareAppsReceiveBothSelectedFilesInOneRequest() async throws {
+        try await withTempFolder { root in
+            let files = ["first file.txt", "second.txt"].map { root.appending(path: $0) }
+            for file in files { try Data().write(to: file) }
+            let preferences = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let available = ShareDestination.available { root.appending(path: "\($0).app") }
+            var requests: [(URL, [URL])] = []
+            let services = ShareDialog.destinations(for: files, preferences: preferences, available: available) {
+                requests.append(($0, $1))
+            }
+            #expect(!services.contains { $0.title == "WhatsApp" })
+            for (name, id) in [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos")] {
+                let shortcut = try #require(services.first { $0.title == name })
+                requests.removeAll()
+                shortcut.perform(withItems: files)
+                #expect(requests.count == 1)
+                #expect(requests.first?.0 == root.appending(path: "\(id).app"))
+                #expect(requests.first?.1 == files)
+            }
+        }
+    }
+
+    @Test func detailsPaneOffersShareForMultipleFilesOnlyAndPassesAllSelectedURLs() async throws {
+        try await withTempFolder { root in
+            let folder = root.appending(path: "Subfolder", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("first".utf8).write(to: root.appending(path: "a.txt"))
+            try Data("second".utf8).write(to: root.appending(path: "b.txt"))
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let folderEntry = try #require(session.rows.first { $0.name == "Subfolder" })
+            let first = try #require(session.rows.first { $0.name == "a.txt" })
+            let second = try #require(session.rows.first { $0.name == "b.txt" })
+
+            #expect(DetailsPaneSubject.folder(root).shareableURLs.isEmpty)
+            #expect(DetailsPaneSubject.single(folderEntry).shareableURLs.isEmpty)
+            #expect(DetailsPaneSubject.single(first).shareableURLs == [first.url])
+            #expect(DetailsPaneSubject.multiple([first, second]).shareableURLs == [first.url, second.url])
+            #expect(DetailsPaneSubject.multiple([first, folderEntry]).shareableURLs.isEmpty)
+
+            var sharedRequests: [[URL]] = []
+            let window = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 280, height: 500),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer {
+                window.orderOut(nil)
+                window.contentViewController = nil
+            }
+
+            session.selection = [first.url, second.url]
+            let hosting = NSHostingController(rootView: DetailsPane(
+                session: session,
+                width: 260,
+                canPerform: { action in
+                    ExplorerView.isActionAvailable(
+                        action,
+                        session: session,
+                        targets: session.commandTargets,
+                        isEditingText: false,
+                        browserIsFocused: true
+                    )
+                },
+                onShare: { sharedRequests.append($0) },
+                onProperties: { _, _ in }
+            ))
+            window.contentViewController = hosting
+            window.orderFront(nil)
+
+            try await waitUntil {
+                guard let contentView = window.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                return accessibilityElement(identifier: "details-pane-share", in: contentView) != nil
+            }
+            let contentView = try #require(window.contentView)
+            let shareButton = try #require(accessibilityElement(identifier: "details-pane-share", in: contentView))
+            #expect(isAccessibilityEnabled(shareButton))
+            performAccessibilityPress(on: shareButton)
+            #expect(sharedRequests == [[first.url, second.url]])
+
+            session.selection = [first.url, folderEntry.url]
+            try await waitUntil {
+                contentView.layoutSubtreeIfNeeded()
+                return accessibilityElement(identifier: "details-pane-share", in: contentView) == nil
+            }
         }
     }
 

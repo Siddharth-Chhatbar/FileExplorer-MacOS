@@ -79,11 +79,12 @@ struct BrowserSessionTests {
         }
     }
 
-    @Test func contextMenusGroupCommandsAndOfferSharingOnlyForOneFile() async throws {
+    @Test func contextMenusGroupCommandsAndOfferSharingForFilesOnly() async throws {
         try await withFixture { root in
             let session = BrowserSession()
             defer { session.close() }
             try Data().write(to: root.appending(path: "note.txt"))
+            try Data().write(to: root.appending(path: "second.txt"))
             let app = root.appending(path: "Reader.app", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
             await session.visit(root).value
@@ -110,11 +111,32 @@ struct BrowserSessionTests {
             #expect(try titles(menu([folder])) == ["Open", "Rename", "Add to Favorites", "|"] + tools + transfers + properties)
             #expect(try titles(menu([file, folder])) == tools + transfers + properties)
             #expect(try titles(menu([file])) == fileCommands + ["|", "Share"] + properties)
+            let second = try #require(session.rows.first { $0.name == "second.txt" })
+            #expect(try titles(menu([file, second])) == tools + transfers + ["|", "Share"] + properties)
             let compatible = try menu([file], applications: [app])
             #expect(titles(compatible) == fileCommands + ["|", "Open With", "Share"] + properties)
             let submenu = try #require(compatible.item(withTitle: "Open With")?.submenu)
             #expect(titles(submenu) == ["Reader", "|", "Select Default App…"])
             #expect(submenu.items.first?.image != nil)
+        }
+    }
+
+    @Test func sharingFromEitherSelectedFileTargetsOnlyTheSelectedURLs() async throws {
+        try await withFixture { root in
+            for name in ["a.txt", "b.txt", "c.txt"] { try Data().write(to: root.appending(path: name)) }
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let first = try #require(session.rows.first { $0.name == "a.txt" }?.url)
+            let last = try #require(session.rows.first { $0.name == "c.txt" }?.url)
+            for selection in [[first], [first, last]] {
+                session.selection = Set(selection)
+                for clicked in selection {
+                    let context = CommandTargets(entries: session.commandTargets.entries, clickedURL: clicked)
+                    #expect(context.forAction(.share).shareableURLs == selection)
+                    #expect(session.selection == Set(selection))
+                }
+            }
         }
     }
 

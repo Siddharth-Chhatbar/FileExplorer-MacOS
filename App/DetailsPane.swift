@@ -23,9 +23,13 @@ enum DetailsPaneSubject: Equatable, Hashable, Sendable {
         }
     }
 
-    var shareableURL: URL? {
-        guard case let .single(entry) = self, !entry.isFolder else { return nil }
-        return entry.url
+    var shareableURLs: [URL] {
+        let entries: [FileEntry] = switch self {
+        case .folder: []
+        case let .single(entry): [entry]
+        case let .multiple(entries): entries
+        }
+        return CommandTargets(entries: entries).shareableURLs
     }
 
     var fallbackTitle: String {
@@ -549,7 +553,7 @@ struct DetailsPane: View {
     let session: BrowserSession
     let width: CGFloat
     let canPerform: (ExplorerAction) -> Bool
-    let onShare: (URL) -> Void
+    let onShare: ([URL]) -> Void
     let onProperties: (DetailsPaneSubject, ItemProperties?) -> Void
 
     @State private var loader = ItemPropertiesLoader { subject in
@@ -626,12 +630,13 @@ struct DetailsPane: View {
 
     @ViewBuilder
     private func quickActions(for subject: DetailsPaneSubject) -> some View {
-        if let url = subject.shareableURL {
+        let shareableURLs = subject.shareableURLs
+        if !shareableURLs.isEmpty {
             let enabled = canPerform(.share)
             HStack(spacing: 8) {
                 Button {
                     guard canPerform(.share) else { return }
-                    onShare(url)
+                    onShare(shareableURLs)
                 } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }

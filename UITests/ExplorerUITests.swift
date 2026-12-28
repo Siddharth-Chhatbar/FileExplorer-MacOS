@@ -396,6 +396,110 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testShareKeepsLongFilenameInsideNarrowBrowserAndHighlightsDestination() throws {
+        try withExplorer { app, root in
+            let name = String(repeating: "Long file name ", count: 8) + "end.txt"
+            try Data().write(to: root.appending(path: name))
+            let window = app.windows.firstMatch
+            assertCommittedPath(root, in: app)
+            resize(window, to: 724)
+            nameCell(name, in: app).rightClick()
+            app.menuItems["Share"].firstMatch.click()
+            let sheet = app.sheets.firstMatch
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            XCTAssertLessThan(sheet.frame.width, window.frame.width)
+            let more = sheet.buttons["More…"]
+            app.typeKey(.tab, modifierFlags: [])
+            let focus = XCTAttachment(screenshot: sheet.screenshot())
+            focus.name = "Share focus"
+            focus.lifetime = .keepAlways
+            add(focus)
+            more.hover()
+            let capture = XCTAttachment(screenshot: sheet.screenshot())
+            capture.name = "Share hover"
+            capture.lifetime = .keepAlways
+            add(capture)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    func testShareSheetAllowsNavigationInAnotherBrowserWindow() throws {
+        try withExplorer { app, root in
+            let directory = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(directory, in: app)
+            nameCell("2.txt", in: app).rightClick()
+            app.menuItems["Share"].firstMatch.click()
+            let sheet = app.sheets.firstMatch
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            app.typeKey("n", modifierFlags: .command)
+            XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 5))
+            let next = root.appending(path: "B")
+            submit(next, in: app)
+            assertCommittedPath(next, in: app)
+            XCTAssertTrue(sheet.exists)
+            app.typeKey("w", modifierFlags: .command)
+            sheet.buttons["Cancel"].click()
+        }
+    }
+
+    func testShareShortcutsPersistAndMoreRemainsAvailable() throws {
+        try withExplorer { app, root in
+            assertCommittedPath(root, in: app)
+            app.typeKey(",", modifierFlags: .command)
+            selectSettingsSection("Apps", in: app)
+            let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            capture.name = "Share settings"
+            capture.lifetime = .keepAlways
+            add(capture)
+            let picker = app.buttons["share-shortcuts"]
+            picker.click()
+            let list = app.popovers.firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            picker.click()
+            XCTAssertTrue(list.waitForNonExistence(timeout: 5))
+            picker.click()
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            let expanded = XCTAttachment(screenshot: list.screenshot())
+            expanded.name = "Share shortcuts"
+            expanded.lifetime = .keepAlways
+            add(expanded)
+            let apps = [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos"), ("WhatsApp", "net.whatsapp.WhatsApp")]
+            for (title, bundleID) in apps {
+                XCTAssertEqual(app.checkBoxes[title].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil)
+            }
+            let toggles = list.checkBoxes.allElementsBoundByIndex
+            XCTAssertGreaterThan(toggles.count, 0)
+            XCTAssertEqual(picker.value as? String, "\(toggles.count) selected")
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertEqual((toggles[0].value as? NSNumber)?.intValue, 0)
+            app.typeKey(.space, modifierFlags: [])
+            for toggle in toggles {
+                XCTAssertEqual((toggle.value as? NSNumber)?.intValue, 1)
+                toggle.click()
+                XCTAssertTrue(list.exists)
+            }
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(list.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(picker.value as? String, "0 selected")
+            app.terminate()
+            app.launch()
+            let directory = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(directory, in: app)
+            nameCell("2.txt", in: app).rightClick()
+            app.menuItems["Share"].firstMatch.click()
+            let sheet = app.sheets.firstMatch
+            XCTAssertTrue(sheet.buttons["More…"].waitForExistence(timeout: 5))
+            for title in ["AirDrop", "Mail", "Messages"] + apps.map(\.0) {
+                XCTAssertFalse(sheet.buttons[title].exists)
+            }
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertTrue(app.popovers.firstMatch.waitForExistence(timeout: 5))
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5))
+        }
+    }
+
     func testSettingsOpensFromMenuBarAndPathErrorAndSwitchesAcrossEverySection() throws {
         try withExplorer { app, root in
             let locked = root.appending(path: "Locked")
@@ -423,11 +527,13 @@ final class ExplorerUITests: XCTestCase {
             selectSettingsSection("Apps", in: app)
             let terminal = app.buttons["terminalPath"]
             let editor = app.buttons["codeEditorPath"]
-            let useDefault = app.buttons["Use Default"]
+            let useDefault = app.buttons["Use Default Terminal"]
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            XCTAssertEqual(terminal.label, "Choose Terminal")
+            XCTAssertEqual(editor.label, "Choose Code Editor")
+            XCTAssertEqual(terminal.value as? String, "Terminal (Default)")
             XCTAssertTrue(editor.exists)
-            XCTAssertEqual(editor.label, "Choose…")
+            XCTAssertEqual(editor.value as? String, "None")
             XCTAssertFalse(useDefault.exists)
 
             selectSettingsSection("Access", in: app)
@@ -455,9 +561,15 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
             chooseApplication(mockTerm, from: terminal, in: app)
             XCTAssertTrue(useDefault.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "MockTerm")
+            XCTAssertEqual(terminal.value as? String, "MockTerm")
             chooseApplication(mockEditor, from: editor, in: app)
-            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(editor.value as? String, "MockEditor")
+            XCTAssertEqual(terminal.frame.minX, editor.frame.minX, accuracy: 1)
+            XCTAssertEqual(terminal.frame.maxX, editor.frame.maxX, accuracy: 1)
+            let configured = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            configured.name = "Share configured"
+            configured.lifetime = .keepAlways
+            add(configured)
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
 
@@ -469,12 +581,12 @@ final class ExplorerUITests: XCTestCase {
             openSettings.click()
             selectSettingsSection("Apps", in: app)
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "MockTerm")
-            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(terminal.value as? String, "MockTerm")
+            XCTAssertEqual(editor.value as? String, "MockEditor")
             XCTAssertTrue(useDefault.exists)
             useDefault.click()
             XCTAssertTrue(useDefault.waitForNonExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            XCTAssertEqual(terminal.value as? String, "Terminal (Default)")
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
 
@@ -486,8 +598,8 @@ final class ExplorerUITests: XCTestCase {
             openSettings.click()
             selectSettingsSection("Apps", in: app)
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "Terminal (Default)")
-            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(terminal.value as? String, "Terminal (Default)")
+            XCTAssertEqual(editor.value as? String, "MockEditor")
             XCTAssertFalse(useDefault.exists)
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
@@ -1116,21 +1228,21 @@ final class ExplorerUITests: XCTestCase {
                     return nameCell(name, in: app)
                 }
 
-                for (clicked, expected) in [("4.txt", ["4.txt"]), ("2.txt", ["2.txt", "3.txt"])] {
-                    item("2.txt").click()
-                    XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
+                let selection = ["2.txt", "3.txt"]
+                item("1.txt").click()
+                item("2.txt").click()
+                XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
+                for (clicked, targets) in [("4.txt", ["4.txt"]), ("2.txt", selection), ("3.txt", selection)] {
                     let generation = clipboard.changeCount
                     item(clicked).rightClick()
                     for title in ["Open in Terminal", "Open in Code Editor"] {
                         XCTAssertTrue(app.menuItems.matching(identifier: title).allElementsBoundByIndex
                             .contains(where: { $0.isHittable && $0.isEnabled }), title)
                     }
-                    for title in ["Open With", "Share"] {
-                        XCTAssertEqual(app.menuItems.matching(identifier: title).allElementsBoundByIndex
-                            .contains(where: { $0.isHittable && $0.isEnabled }), expected.count == 1, title)
-                    }
+                    XCTAssertEqual(app.menuItems.matching(identifier: "Open With").allElementsBoundByIndex
+                        .contains(where: { $0.isHittable && $0.isEnabled }), targets.count == 1)
                     XCTAssertFalse(app.menuItems["Set Default App"].exists)
-                    if expected.count == 1 {
+                    if targets.count == 1 {
                         let openWith = try XCTUnwrap(app.menuItems.matching(identifier: "Open With")
                             .allElementsBoundByIndex.first(where: { $0.isHittable }))
                         openWith.hover()
@@ -1146,17 +1258,35 @@ final class ExplorerUITests: XCTestCase {
                         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
 
                         item(clicked).rightClick()
-                        let share = try XCTUnwrap(app.menuItems.matching(identifier: "Share")
-                            .allElementsBoundByIndex.first(where: { $0.isHittable }))
-                        share.click()
-                        app.typeKey(.escape, modifierFlags: [])
-                        item(clicked).rightClick()
                     }
+                    let share = try XCTUnwrap(app.menuItems.matching(identifier: "Share")
+                        .allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }))
+                    let browser = app.windows.firstMatch.frame
+                    share.click()
+                    let picker = app.sheets.firstMatch
+                    XCTAssertTrue(picker.waitForExistence(timeout: 5))
+                    let title = targets.count == 1 ? "Share “\(clicked)”" : "Share 2 files"
+                    XCTAssertTrue(picker.staticTexts[title].exists)
+                    XCTAssertEqual(picker.frame.midX, browser.midX, accuracy: 2)
+                    XCTAssertEqual(picker.frame.midY, browser.midY, accuracy: 2)
+                    XCTAssertTrue(picker.buttons["Cancel"].exists)
+                    app.typeKey(.escape, modifierFlags: [])
+                    XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+                    if icons {
+                        let selected = files.filter { name in
+                            let tile = grid.descendants(matching: .any)[name].firstMatch
+                            return tile.isSelected || tile.value as? String == "Selected"
+                        }
+                        XCTAssertEqual(selected, selection)
+                    } else {
+                        XCTAssertEqual(selectedNames(in: app), Set(selection))
+                    }
+                    item(clicked).rightClick()
                     let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
                         .allElementsBoundByIndex.first(where: { $0.isHittable }))
                     copy.click()
                     XCTAssertGreaterThan(clipboard.changeCount, generation)
-                    assertClipboardURLs(expected.map { directory.appending(path: $0) })
+                    assertClipboardURLs(targets.map { directory.appending(path: $0) })
                 }
             }
         }
