@@ -1116,7 +1116,8 @@ final class ExplorerUITests: XCTestCase {
                     return nameCell(name, in: app)
                 }
 
-                for (clicked, expected) in [("4.txt", ["4.txt"]), ("2.txt", ["2.txt", "3.txt"])] {
+                let selection = ["2.txt", "3.txt"]
+                for (clicked, targets) in [("4.txt", ["4.txt"]), ("2.txt", selection)] {
                     item("2.txt").click()
                     XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                     let generation = clipboard.changeCount
@@ -1125,12 +1126,10 @@ final class ExplorerUITests: XCTestCase {
                         XCTAssertTrue(app.menuItems.matching(identifier: title).allElementsBoundByIndex
                             .contains(where: { $0.isHittable && $0.isEnabled }), title)
                     }
-                    for title in ["Open With", "Share"] {
-                        XCTAssertEqual(app.menuItems.matching(identifier: title).allElementsBoundByIndex
-                            .contains(where: { $0.isHittable && $0.isEnabled }), expected.count == 1, title)
-                    }
+                    XCTAssertEqual(app.menuItems.matching(identifier: "Open With").allElementsBoundByIndex
+                        .contains(where: { $0.isHittable && $0.isEnabled }), targets.count == 1)
                     XCTAssertFalse(app.menuItems["Set Default App"].exists)
-                    if expected.count == 1 {
+                    if targets.count == 1 {
                         let openWith = try XCTUnwrap(app.menuItems.matching(identifier: "Open With")
                             .allElementsBoundByIndex.first(where: { $0.isHittable }))
                         openWith.hover()
@@ -1146,17 +1145,29 @@ final class ExplorerUITests: XCTestCase {
                         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
 
                         item(clicked).rightClick()
-                        let share = try XCTUnwrap(app.menuItems.matching(identifier: "Share")
-                            .allElementsBoundByIndex.first(where: { $0.isHittable }))
-                        share.click()
-                        app.typeKey(.escape, modifierFlags: [])
-                        item(clicked).rightClick()
                     }
+                    let share = try XCTUnwrap(app.menuItems.matching(identifier: "Share")
+                        .allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }))
+                    share.click()
+                    let picker = app.popovers.firstMatch
+                    XCTAssertTrue(picker.waitForExistence(timeout: 5))
+                    app.typeKey(.escape, modifierFlags: [])
+                    XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+                    if icons {
+                        let selected = files.filter { name in
+                            let tile = grid.descendants(matching: .any)[name].firstMatch
+                            return tile.isSelected || tile.value as? String == "Selected"
+                        }
+                        XCTAssertEqual(selected, selection)
+                    } else {
+                        XCTAssertEqual(selectedNames(in: app), Set(selection))
+                    }
+                    item(clicked).rightClick()
                     let copy = try XCTUnwrap(app.menuItems.matching(identifier: "Copy Files")
                         .allElementsBoundByIndex.first(where: { $0.isHittable }))
                     copy.click()
                     XCTAssertGreaterThan(clipboard.changeCount, generation)
-                    assertClipboardURLs(expected.map { directory.appending(path: $0) })
+                    assertClipboardURLs(targets.map { directory.appending(path: $0) })
                 }
             }
         }
