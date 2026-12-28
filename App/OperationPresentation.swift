@@ -635,6 +635,9 @@ private final class SheetWindow: NSPanel {
 }
 
 struct ShareDialog: View {
+    @FocusState private var focusedDestination: String?
+    private let tileSize: CGFloat = 76
+    private let spacing: CGFloat = 8
     let files: [URL]
     let services: [NSSharingService]
     let choose: (NSSharingService?) -> Void
@@ -699,28 +702,59 @@ struct ShareDialog: View {
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            HStack(spacing: 8) {
+            HStack(spacing: spacing) {
                 ForEach(services, id: \.self) { service in
-                    destination(service.title, image: Image(nsImage: service.image)) { choose(service) }
+                    destination(service.title, action: { choose(service) }) {
+                        Image(nsImage: service.image).resizable().scaledToFit()
+                    }
                 }
-                destination("More…", image: Image(systemName: "ellipsis.circle.fill")) { choose(nil) }
+                destination("More…", action: { choose(nil) }) {
+                    Image(systemName: "ellipsis.circle.fill")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                }
             }
             Divider()
             Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
         }
+        .frame(width: max(256, tileSize + CGFloat(services.count) * (tileSize + spacing)))
         .padding(22)
-        .frame(minWidth: 300)
     }
 
-    private func destination(_ title: String, image: Image, action: @escaping () -> Void) -> some View {
+    private func destination(_ title: String, action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
-                image.resizable().scaledToFit().frame(width: 40, height: 40)
+                icon().frame(width: 40, height: 40)
                 Text(title).font(.callout)
             }
-            .frame(width: 76, height: 76)
+            .frame(width: tileSize, height: tileSize)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ShareDestinationStyle())
+        .focusable()
+        .focused($focusedDestination, equals: title)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.space, .return]) { _ in
+            action()
+            return .handled
+        }
+        .overlay {
+            if focusedDestination == title {
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct ShareDestinationStyle: ButtonStyle {
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        configuration.label
+            .background(Color.primary.opacity(configuration.isPressed ? 0.16 : hovered ? 0.08 : 0), in: shape)
+            .onHover { hovered = $0 }
     }
 }

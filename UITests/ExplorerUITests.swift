@@ -396,6 +396,34 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testShareKeepsLongFilenameInsideNarrowBrowserAndHighlightsDestination() throws {
+        try withExplorer { app, root in
+            let name = String(repeating: "Long file name ", count: 8) + "end.txt"
+            try Data().write(to: root.appending(path: name))
+            let window = app.windows.firstMatch
+            assertCommittedPath(root, in: app)
+            resize(window, to: 724)
+            nameCell(name, in: app).rightClick()
+            app.menuItems["Share"].firstMatch.click()
+            let sheet = app.sheets.firstMatch
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            XCTAssertLessThan(sheet.frame.width, window.frame.width)
+            let more = sheet.buttons["More…"]
+            app.typeKey(.tab, modifierFlags: [])
+            let focus = XCTAttachment(screenshot: sheet.screenshot())
+            focus.name = "Share focus"
+            focus.lifetime = .keepAlways
+            add(focus)
+            more.hover()
+            let capture = XCTAttachment(screenshot: sheet.screenshot())
+            capture.name = "Share hover"
+            capture.lifetime = .keepAlways
+            add(capture)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        }
+    }
+
     func testShareSheetAllowsNavigationInAnotherBrowserWindow() throws {
         try withExplorer { app, root in
             let directory = submitFilesFolder(under: root, in: app)
@@ -472,11 +500,13 @@ final class ExplorerUITests: XCTestCase {
             selectSettingsSection("Apps", in: app)
             let terminal = app.buttons["terminalPath"]
             let editor = app.buttons["codeEditorPath"]
-            let useDefault = app.buttons["Use Default"]
+            let useDefault = app.buttons["Use Default Terminal"]
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            XCTAssertEqual(terminal.label, "Choose Terminal")
+            XCTAssertEqual(editor.label, "Choose Code Editor")
+            XCTAssertEqual(terminal.value as? String, "Terminal (Default)")
             XCTAssertTrue(editor.exists)
-            XCTAssertEqual(editor.label, "Choose…")
+            XCTAssertEqual(editor.value as? String, "None")
             XCTAssertFalse(useDefault.exists)
 
             selectSettingsSection("Access", in: app)
@@ -504,9 +534,9 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
             chooseApplication(mockTerm, from: terminal, in: app)
             XCTAssertTrue(useDefault.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "MockTerm")
+            XCTAssertEqual(terminal.value as? String, "MockTerm")
             chooseApplication(mockEditor, from: editor, in: app)
-            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(editor.value as? String, "MockEditor")
             XCTAssertEqual(terminal.frame.minX, editor.frame.minX, accuracy: 1)
             XCTAssertEqual(terminal.frame.maxX, editor.frame.maxX, accuracy: 1)
             let configured = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
@@ -524,12 +554,12 @@ final class ExplorerUITests: XCTestCase {
             openSettings.click()
             selectSettingsSection("Apps", in: app)
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "MockTerm")
-            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(terminal.value as? String, "MockTerm")
+            XCTAssertEqual(editor.value as? String, "MockEditor")
             XCTAssertTrue(useDefault.exists)
             useDefault.click()
             XCTAssertTrue(useDefault.waitForNonExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "Terminal (Default)")
+            XCTAssertEqual(terminal.value as? String, "Terminal (Default)")
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
 
@@ -541,8 +571,8 @@ final class ExplorerUITests: XCTestCase {
             openSettings.click()
             selectSettingsSection("Apps", in: app)
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
-            XCTAssertEqual(terminal.label, "Terminal (Default)")
-            XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(terminal.value as? String, "Terminal (Default)")
+            XCTAssertEqual(editor.value as? String, "MockEditor")
             XCTAssertFalse(useDefault.exists)
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))

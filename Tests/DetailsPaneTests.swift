@@ -633,6 +633,20 @@ struct DetailsPaneTests {
         }
     }
 
+    @Test func missingShareAppExplainsWhyItsCheckboxIsDisabled() throws {
+        let preferences = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let host = NSHostingView(rootView: ShareDestinationToggle(.blip, icon: nil).defaultAppStorage(preferences))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 140, height: 90),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        let checkbox = try #require(accessibilityElement(identifier: "Blip", in: host))
+        #expect(!isAccessibilityEnabled(checkbox))
+        #expect(accessibilityText(of: checkbox) == "Blip, not installed")
+    }
+
     @Test func installedShareAppsReceiveBothSelectedFilesInOneRequest() async throws {
         try await withTempFolder { root in
             let files = ["first file.txt", "second.txt"].map { root.appending(path: $0) }

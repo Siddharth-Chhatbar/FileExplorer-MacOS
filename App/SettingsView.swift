@@ -20,6 +20,11 @@ enum ShareDestination: String, CaseIterable {
     }
 
     @MainActor
+    var icon: NSImage? {
+        applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? service?.image
+    }
+
+    @MainActor
     var service: NSSharingService? {
         switch self {
         case .airDrop: NSSharingService(named: .sendViaAirDrop)
@@ -30,18 +35,18 @@ enum ShareDestination: String, CaseIterable {
     }
 }
 
-private struct ShareDestinationToggle: View {
+struct ShareDestinationToggle: View {
+    let icon: NSImage?
     let destination: ShareDestination
     @AppStorage private var enabled: Bool
 
-    init(_ destination: ShareDestination) {
+    init(_ destination: ShareDestination, icon: NSImage?) {
+        self.icon = icon
         self.destination = destination
         _enabled = AppStorage(wrappedValue: true, destination.preferenceKey)
     }
 
     var body: some View {
-        let icon = destination.applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            ?? destination.service?.image
         VStack(spacing: 6) {
             if let icon {
                 Button { enabled.toggle() } label: {
@@ -51,15 +56,20 @@ private struct ShareDestinationToggle: View {
                 .focusable(false)
                 .accessibilityHidden(true)
             } else {
-                Image(systemName: "app.dashed").font(.title).frame(width: 32, height: 32)
+                Text("Not installed")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .frame(height: 32)
+                    .accessibilityHidden(true)
             }
             Toggle(destination.rawValue, isOn: icon == nil ? .constant(false) : $enabled)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 .disabled(icon == nil)
+                .accessibilityLabel(icon == nil ? "\(destination.rawValue), not installed" : destination.rawValue)
+                .accessibilityIdentifier(destination.rawValue)
         }
-        .frame(maxWidth: .infinity)
+        .fixedSize()
         .help(icon == nil ? "Install \(destination.rawValue) to use this shortcut." : destination.rawValue)
     }
 }
@@ -116,11 +126,14 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
                 case .apps:
                     Text("External applications").font(.headline).accessibilityAddTraits(.isHeader)
                     ApplicationSettingRow(application: .terminal, path: terminalPath, defaultLabel: "Terminal (Default)")
-                    ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "Choose…")
+                    ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "None")
                     Divider().padding(.vertical, 8)
                     Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
                     HStack(spacing: 4) {
-                        ForEach(ShareDestination.allCases, id: \.self) { ShareDestinationToggle($0) }
+                        ForEach(ShareDestination.allCases, id: \.self) { destination in
+                            if destination != ShareDestination.allCases.first { Spacer(minLength: 0) }
+                            ShareDestinationToggle(destination, icon: destination.icon)
+                        }
                     }
                     Text("In the Share dialog, choose More… to see other apps.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -261,10 +274,17 @@ private struct ApplicationSettingRow: View {
     var body: some View {
         let name = path.isEmpty ? defaultLabel : URL(filePath: path).applicationDisplayName
         HStack {
-            Text(application.title).fixedSize()
-            Spacer()
+            Text(application.title).frame(width: 100, alignment: .leading)
+            Text(name)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(name)
+            Spacer(minLength: 4)
             if application == .terminal, !path.isEmpty {
-                Button("Use Default") { path = "" }.fixedSize()
+                Button("Use Default") { path = "" }
+                    .fixedSize()
+                    .accessibilityLabel("Use Default Terminal")
             }
             Button {
                 guard let window = NSApp.keyWindow else { return }
@@ -272,16 +292,10 @@ private struct ApplicationSettingRow: View {
                     if let url = await application.choose(in: window) { path = url.path }
                 }
             } label: {
-                HStack {
-                    Text(name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption)
-                }
-                .frame(width: 168)
+                Text(path.isEmpty ? "Choose…" : "Change…").frame(width: 72)
             }
-            .accessibilityLabel(name)
-            .help(name)
-            .accessibilityHint("Choose an application for \(application.title)")
+            .accessibilityLabel("Choose \(application.title)")
+            .accessibilityValue(name)
             .accessibilityIdentifier(application.pathKey)
         }
     }
