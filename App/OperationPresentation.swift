@@ -640,13 +640,30 @@ struct ShareDialog: View {
     let choose: (NSSharingService?) -> Void
     let cancel: () -> Void
 
-    static func present(_ targets: CommandTargets, in window: NSWindow, preferences: UserDefaults) {
+    static func destinations(
+        for files: [URL], preferences: UserDefaults, open: @escaping (URL, [URL]) -> Void
+    ) -> [NSSharingService] {
+        ShareDestination.allCases
+            .filter { preferences.object(forKey: $0.preferenceKey) as? Bool != false }
+            .compactMap { destination -> NSSharingService? in
+                if let application = destination.applicationURL {
+                    let icon = NSWorkspace.shared.icon(forFile: application.path)
+                    return NSSharingService(title: destination.rawValue, image: icon, alternateImage: nil) {
+                        open(application, files)
+                    }
+                }
+                guard let service = destination.service, service.canPerform(withItems: files) else { return nil }
+                return service
+            }
+    }
+
+    static func present(
+        _ targets: CommandTargets, in window: NSWindow, preferences: UserDefaults,
+        open: @escaping (URL, [URL]) -> Void
+    ) {
         let files = targets.shareableURLs
         guard !files.isEmpty, window.attachedSheet == nil else { return }
-        let services = ShareDestination.allCases
-            .filter { preferences.object(forKey: $0.preferenceKey) as? Bool != false }
-            .compactMap { NSSharingService(named: $0.serviceName) }
-            .filter { $0.canPerform(withItems: files) }
+        let services = destinations(for: files, preferences: preferences, open: open)
         let panel = SheetWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = "Share"
         let cancel = { [weak window, weak panel] in
@@ -701,7 +718,7 @@ struct ShareDialog: View {
                 image.resizable().scaledToFit().frame(width: 40, height: 40)
                 Text(title).font(.callout)
             }
-            .frame(width: 78, height: 76)
+            .frame(width: 76, height: 76)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

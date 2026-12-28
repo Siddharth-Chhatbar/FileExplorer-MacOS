@@ -42,6 +42,9 @@ final class DetailsPaneUITests: XCTestCase {
             let picker = app.sheets.firstMatch
             XCTAssertTrue(picker.waitForExistence(timeout: 5))
             XCTAssertTrue(picker.buttons["More…"].exists)
+            for (title, identifier) in [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos")] {
+                XCTAssertEqual(picker.buttons[title].exists, NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) != nil)
+            }
             let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
             capture.name = "Share dialog"
             capture.lifetime = .keepAlways

@@ -633,6 +633,28 @@ struct DetailsPaneTests {
         }
     }
 
+    @Test func installedShareAppsReceiveBothSelectedFilesInOneRequest() async throws {
+        try await withTempFolder { root in
+            let files = ["first file.txt", "second.txt"].map { root.appending(path: $0) }
+            for file in files { try Data().write(to: file) }
+            let preferences = try #require(UserDefaults(suiteName: UUID().uuidString))
+            var requests: [(URL, [URL])] = []
+            let services = ShareDialog.destinations(for: files, preferences: preferences) { requests.append(($0, $1)) }
+            for (name, id) in [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos")] {
+                let shortcut = services.first { $0.title == name }
+                guard let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+                    #expect(shortcut == nil)
+                    continue
+                }
+                requests.removeAll()
+                try #require(shortcut).perform(withItems: files)
+                #expect(requests.count == 1)
+                #expect(requests.first?.0 == application)
+                #expect(requests.first?.1 == files)
+            }
+        }
+    }
+
     @Test func detailsPaneOffersShareForMultipleFilesOnlyAndPassesAllSelectedURLs() async throws {
         try await withTempFolder { root in
             let folder = root.appending(path: "Subfolder", directoryHint: .isDirectory)

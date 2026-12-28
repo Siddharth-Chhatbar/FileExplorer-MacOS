@@ -5,14 +5,27 @@ enum ShareDestination: String, CaseIterable {
     case airDrop = "AirDrop"
     case mail = "Mail"
     case messages = "Messages"
+    case localSend = "LocalSend"
+    case blip = "Blip"
 
     var preferenceKey: String { "showShare" + rawValue }
 
-    var serviceName: NSSharingService.Name {
+    @MainActor
+    var applicationURL: URL? {
         switch self {
-        case .airDrop: .sendViaAirDrop
-        case .mail: .composeEmail
-        case .messages: .composeMessage
+        case .localSend: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.localsend.localsendApp")
+        case .blip: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.blip.macos")
+        default: nil
+        }
+    }
+
+    @MainActor
+    var service: NSSharingService? {
+        switch self {
+        case .airDrop: NSSharingService(named: .sendViaAirDrop)
+        case .mail: NSSharingService(named: .composeEmail)
+        case .messages: NSSharingService(named: .composeMessage)
+        case .localSend, .blip: nil
         }
     }
 }
@@ -27,7 +40,27 @@ private struct ShareDestinationToggle: View {
     }
 
     var body: some View {
-        Toggle(destination.rawValue, isOn: $enabled).toggleStyle(.checkbox)
+        let icon = destination.applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? destination.service?.image
+        VStack(spacing: 6) {
+            if let icon {
+                Button { enabled.toggle() } label: {
+                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityHidden(true)
+            } else {
+                Image(systemName: "app.dashed").font(.title).frame(width: 32, height: 32)
+                    .foregroundStyle(.secondary)
+            }
+            Toggle(destination.rawValue, isOn: icon == nil ? .constant(false) : $enabled)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .disabled(icon == nil)
+        }
+        .frame(maxWidth: .infinity)
+        .help(icon == nil ? "Install \(destination.rawValue) to use this shortcut." : destination.rawValue)
     }
 }
 
@@ -81,16 +114,15 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
                             .accessibilityIdentifier("clear-history")
                     }
                 case .apps:
-                    Text("External Applications").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("External applications").font(.headline).accessibilityAddTraits(.isHeader)
                     ApplicationSettingRow(application: .terminal, path: terminalPath, defaultLabel: "Terminal (Default)")
-                    Divider().padding(.vertical, 8)
                     ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "Choose…")
                     Divider().padding(.vertical, 8)
                     Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
-                    HStack(spacing: 18) {
+                    HStack(spacing: 4) {
                         ForEach(ShareDestination.allCases, id: \.self) { ShareDestinationToggle($0) }
                     }
-                    Text("More… always opens the macOS share menu.")
+                    Text("In the Share dialog, choose More… to see other apps.")
                         .font(.caption).foregroundStyle(.secondary)
                 case .access:
                     FilesystemAccessView()
@@ -234,14 +266,20 @@ private struct ApplicationSettingRow: View {
             if application == .terminal, !path.isEmpty {
                 Button("Use Default") { path = "" }.fixedSize()
             }
-            Button(name) {
+            Button {
                 guard let window = NSApp.keyWindow else { return }
                 Task {
                     if let url = await application.choose(in: window) { path = url.path }
                 }
+            } label: {
+                HStack {
+                    Text(name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .frame(width: 168)
             }
-            .lineLimit(1)
-            .truncationMode(.middle)
+            .accessibilityLabel(name)
             .help(name)
             .accessibilityHint("Choose an application for \(application.title)")
             .accessibilityIdentifier(application.pathKey)

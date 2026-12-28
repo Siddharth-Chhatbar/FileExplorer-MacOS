@@ -714,7 +714,24 @@ struct ExplorerView: View {
             case .share:
                 let targets = CommandTargets(entries: entries, clickedURL: clickedURL).forAction(.share)
                 guard available(.share, targets: targets, inContext: true) else { return }
-                ShareDialog.present(targets, in: command.window, preferences: preferences)
+                presentShare(targets, in: command.window)
+            }
+        }
+    }
+
+    private func presentShare(_ targets: CommandTargets, in window: NSWindow) {
+        let scope = tabs.commandScope
+        ShareDialog.present(targets, in: window, preferences: preferences) { [weak session, tabs] application, files in
+            guard let session, tabs.commandScope == scope else { return }
+            Task {
+                do {
+                    _ = try await NSWorkspace.shared.open(files, withApplicationAt: application, configuration: .init())
+                } catch {
+                    guard tabs.commandScope == scope else { return }
+                    for file in files {
+                        session.reportApplicationFailure(.openWith(application), file: file, scope: scope.items, error: error)
+                    }
+                }
             }
         }
     }
@@ -894,7 +911,7 @@ struct ExplorerView: View {
                 presentProperties(for: subject, initialProperties: nil, in: window)
             }
         case .share:
-            ShareDialog.present(targets, in: window, preferences: preferences)
+            presentShare(targets, in: window)
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)

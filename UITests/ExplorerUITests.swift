@@ -420,16 +420,16 @@ final class ExplorerUITests: XCTestCase {
             assertCommittedPath(root, in: app)
             app.typeKey(",", modifierFlags: .command)
             selectSettingsSection("Apps", in: app)
-            for title in ["AirDrop", "Mail", "Messages"] {
-                let toggle = app.checkBoxes[title]
-                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-                XCTAssertEqual((toggle.value as? NSNumber)?.intValue, 1)
-                toggle.click()
-            }
             let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
             capture.name = "Share settings"
             capture.lifetime = .keepAlways
             add(capture)
+            for title in ["AirDrop", "Mail", "Messages", "LocalSend", "Blip"] {
+                let toggle = app.checkBoxes[title]
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+                XCTAssertEqual((toggle.value as? NSNumber)?.intValue, toggle.isEnabled ? 1 : 0)
+                if toggle.isEnabled { toggle.click() }
+            }
             app.terminate()
             app.launch()
             let directory = submitFilesFolder(under: root, in: app)
@@ -438,7 +438,7 @@ final class ExplorerUITests: XCTestCase {
             app.menuItems["Share"].firstMatch.click()
             let sheet = app.sheets.firstMatch
             XCTAssertTrue(sheet.buttons["More…"].waitForExistence(timeout: 5))
-            for title in ["AirDrop", "Mail", "Messages"] {
+            for title in ["AirDrop", "Mail", "Messages", "LocalSend", "Blip"] {
                 XCTAssertFalse(sheet.buttons[title].exists)
             }
             sheet.buttons["Cancel"].click()
@@ -507,6 +507,12 @@ final class ExplorerUITests: XCTestCase {
             XCTAssertEqual(terminal.label, "MockTerm")
             chooseApplication(mockEditor, from: editor, in: app)
             XCTAssertEqual(editor.label, "MockEditor")
+            XCTAssertEqual(terminal.frame.minX, editor.frame.minX, accuracy: 1)
+            XCTAssertEqual(terminal.frame.maxX, editor.frame.maxX, accuracy: 1)
+            let configured = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            configured.name = "Share configured"
+            configured.lifetime = .keepAlways
+            add(configured)
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
 
