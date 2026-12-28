@@ -714,7 +714,7 @@ struct ExplorerView: View {
             case .share:
                 let targets = CommandTargets(entries: entries, clickedURL: clickedURL).forAction(.share)
                 guard available(.share, targets: targets, inContext: true) else { return }
-                ShareDialog.present(targets, in: command.window)
+                ShareDialog.present(targets, in: command.window, preferences: preferences)
             }
         }
     }
@@ -894,7 +894,7 @@ struct ExplorerView: View {
                 presentProperties(for: subject, initialProperties: nil, in: window)
             }
         case .share:
-            ShareDialog.present(targets, in: window)
+            ShareDialog.present(targets, in: window, preferences: preferences)
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)

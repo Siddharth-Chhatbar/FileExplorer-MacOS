@@ -638,78 +638,72 @@ struct ShareDialog: View {
     let files: [URL]
     let services: [NSSharingService]
     let choose: (NSSharingService?) -> Void
+    let cancel: () -> Void
 
-    static func present(_ targets: CommandTargets, in window: NSWindow) {
+    static func present(_ targets: CommandTargets, in window: NSWindow, preferences: UserDefaults) {
         let files = targets.shareableURLs
-        guard !files.isEmpty else { return }
-        RunLoop.main.perform {
-            MainActor.assumeIsolated {
-                guard window.isKeyWindow else { return }
-                show(files, in: window)
+        guard !files.isEmpty, window.attachedSheet == nil else { return }
+        let services = ShareDestination.allCases
+            .filter { preferences.object(forKey: $0.preferenceKey) as? Bool != false }
+            .compactMap { NSSharingService(named: $0.serviceName) }
+            .filter { $0.canPerform(withItems: files) }
+        let panel = SheetWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = "Share"
+        let cancel = { [weak window, weak panel] in
+            guard let window, let panel else { return }
+            window.endSheet(panel, returnCode: .cancel)
+        }
+        panel.cancel = cancel
+        var selected: NSSharingService?
+        let dialog = ShareDialog(files: files, services: services, choose: { [weak window, weak panel] service in
+            guard let window, let panel else { return }
+            selected = service
+            window.endSheet(panel, returnCode: .OK)
+        }, cancel: cancel)
+        let host = NSHostingView(rootView: dialog)
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        window.beginSheet(panel) { [weak window] response in
+            guard response == .OK, let view = window?.contentView else { return }
+            if let selected {
+                selected.perform(withItems: files)
+            } else {
+                let center = NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+                NSSharingServicePicker(items: files).show(relativeTo: center, of: view, preferredEdge: .minY)
             }
         }
-    }
-
-    private static func show(_ files: [URL], in window: NSWindow) {
-        let services = NSSharingService.sharingServices(forItems: files)
-        var selected: NSSharingService?
-        let dialog = ShareDialog(files: files, services: services) { service in
-            selected = service
-            NSApp.stopModal()
-        }
-        let host = NSHostingView(rootView: dialog)
-        let panel = SheetWindow(
-            contentRect: NSRect(origin: .zero, size: host.fittingSize),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
-        panel.cancel = { NSApp.stopModal() }
-        panel.title = "Share"
-        panel.contentView = host
         panel.setFrameOrigin(NSPoint(x: window.frame.midX - panel.frame.width / 2,
                                      y: window.frame.midY - panel.frame.height / 2))
-        window.addChildWindow(panel, ordered: .above)
-        NSApp.runModal(for: panel)
-        window.removeChildWindow(panel)
-        panel.orderOut(nil)
-        selected?.perform(withItems: files)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(files.count == 1 ? files[0].lastPathComponent : "\(files.count) files",
-                  systemImage: files.count == 1 ? "doc" : "doc.on.doc")
+        VStack(spacing: 18) {
+            Text(files.count == 1 ? "Share “\(files[0].lastPathComponent)”" : "Share \(files.count) files")
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if services.isEmpty {
-                Text("No sharing services are available for these files.")
-            } else {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(services, id: \.self) { service in
-                            Button { choose(service) } label: {
-                                HStack(spacing: 10) {
-                                    Image(nsImage: service.image).resizable().frame(width: 24, height: 24)
-                                    Text(service.title)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .frame(height: 40)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+            HStack(spacing: 8) {
+                ForEach(services, id: \.self) { service in
+                    destination(service.title, image: Image(nsImage: service.image)) { choose(service) }
                 }
-                .frame(height: CGFloat(min(services.count, 6)) * 40)
-                .background(.background, in: RoundedRectangle(cornerRadius: 10))
+                destination("More…", image: Image(systemName: "ellipsis.circle.fill")) { choose(nil) }
             }
-            HStack {
-                Spacer()
-                Button("Cancel") { choose(nil) }.keyboardShortcut(.cancelAction)
-            }
+            Divider()
+            Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
         }
-        .padding(20)
-        .frame(width: 340)
+        .padding(22)
+        .frame(minWidth: 300)
+    }
+
+    private func destination(_ title: String, image: Image, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                image.resizable().scaledToFit().frame(width: 40, height: 40)
+                Text(title).font(.callout)
+            }
+            .frame(width: 78, height: 76)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

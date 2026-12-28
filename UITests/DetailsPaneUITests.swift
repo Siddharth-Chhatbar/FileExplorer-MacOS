@@ -39,10 +39,24 @@ final class DetailsPaneUITests: XCTestCase {
             let multiShare = pane.buttons["details-pane-share"]
             XCTAssertTrue(multiShare.waitForExistence(timeout: 5))
             multiShare.click()
-            let picker = app.dialogs["Share"]
+            let picker = app.sheets.firstMatch
             XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            XCTAssertTrue(picker.buttons["More…"].exists)
+            let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            capture.name = "Share dialog"
+            capture.lifetime = .keepAlways
+            add(capture)
             picker.buttons["Cancel"].click()
             XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+            waitForText("2 items selected", in: multiTitle)
+
+            multiShare.click()
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.buttons["More…"].click()
+            let systemPicker = app.popovers.firstMatch
+            XCTAssertTrue(systemPicker.waitForExistence(timeout: 5))
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(systemPicker.waitForNonExistence(timeout: 5))
             waitForText("2 items selected", in: multiTitle)
 
             XCUIElement.perform(withKeyModifiers: .command) { nameCell("Subfolder", in: app).click() }

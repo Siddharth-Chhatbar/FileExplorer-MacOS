@@ -396,6 +396,55 @@ final class ExplorerUITests: XCTestCase {
         }
     }
 
+    func testShareSheetAllowsNavigationInAnotherBrowserWindow() throws {
+        try withExplorer { app, root in
+            let directory = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(directory, in: app)
+            nameCell("2.txt", in: app).rightClick()
+            app.menuItems["Share"].firstMatch.click()
+            let sheet = app.sheets.firstMatch
+            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            app.typeKey("n", modifierFlags: .command)
+            XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 5))
+            let next = root.appending(path: "B")
+            submit(next, in: app)
+            assertCommittedPath(next, in: app)
+            XCTAssertTrue(sheet.exists)
+            app.typeKey("w", modifierFlags: .command)
+            sheet.buttons["Cancel"].click()
+        }
+    }
+
+    func testShareShortcutsPersistAndMoreRemainsAvailable() throws {
+        try withExplorer { app, root in
+            assertCommittedPath(root, in: app)
+            app.typeKey(",", modifierFlags: .command)
+            selectSettingsSection("Apps", in: app)
+            for title in ["AirDrop", "Mail", "Messages"] {
+                let toggle = app.checkBoxes[title]
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+                XCTAssertEqual((toggle.value as? NSNumber)?.intValue, 1)
+                toggle.click()
+            }
+            let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            capture.name = "Share settings"
+            capture.lifetime = .keepAlways
+            add(capture)
+            app.terminate()
+            app.launch()
+            let directory = submitFilesFolder(under: root, in: app)
+            assertCommittedPath(directory, in: app)
+            nameCell("2.txt", in: app).rightClick()
+            app.menuItems["Share"].firstMatch.click()
+            let sheet = app.sheets.firstMatch
+            XCTAssertTrue(sheet.buttons["More…"].waitForExistence(timeout: 5))
+            for title in ["AirDrop", "Mail", "Messages"] {
+                XCTAssertFalse(sheet.buttons[title].exists)
+            }
+            sheet.buttons["Cancel"].click()
+        }
+    }
+
     func testSettingsOpensFromMenuBarAndPathErrorAndSwitchesAcrossEverySection() throws {
         try withExplorer { app, root in
             let locked = root.appending(path: "Locked")
@@ -1151,7 +1200,7 @@ final class ExplorerUITests: XCTestCase {
                         .allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }))
                     let browser = app.windows.firstMatch.frame
                     share.click()
-                    let picker = app.dialogs["Share"]
+                    let picker = app.sheets.firstMatch
                     XCTAssertTrue(picker.waitForExistence(timeout: 5))
                     XCTAssertEqual(picker.frame.midX, browser.midX, accuracy: 2)
                     XCTAssertEqual(picker.frame.midY, browser.midY, accuracy: 2)

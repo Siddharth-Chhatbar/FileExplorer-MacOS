@@ -1,6 +1,36 @@
 import AppKit
 import SwiftUI
 
+enum ShareDestination: String, CaseIterable {
+    case airDrop = "AirDrop"
+    case mail = "Mail"
+    case messages = "Messages"
+
+    var preferenceKey: String { "showShare" + rawValue }
+
+    var serviceName: NSSharingService.Name {
+        switch self {
+        case .airDrop: .sendViaAirDrop
+        case .mail: .composeEmail
+        case .messages: .composeMessage
+        }
+    }
+}
+
+private struct ShareDestinationToggle: View {
+    let destination: ShareDestination
+    @AppStorage private var enabled: Bool
+
+    init(_ destination: ShareDestination) {
+        self.destination = destination
+        _enabled = AppStorage(wrappedValue: true, destination.preferenceKey)
+    }
+
+    var body: some View {
+        Toggle(destination.rawValue, isOn: $enabled).toggleStyle(.checkbox)
+    }
+}
+
 enum SettingsSection: CaseIterable, Hashable, Identifiable {
     case general
     case apps
@@ -55,6 +85,13 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
                     ApplicationSettingRow(application: .terminal, path: terminalPath, defaultLabel: "Terminal (Default)")
                     Divider().padding(.vertical, 8)
                     ApplicationSettingRow(application: .codeEditor, path: codeEditorPath, defaultLabel: "Choose…")
+                    Divider().padding(.vertical, 8)
+                    Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 18) {
+                        ForEach(ShareDestination.allCases, id: \.self) { ShareDestinationToggle($0) }
+                    }
+                    Text("More… always opens the macOS share menu.")
+                        .font(.caption).foregroundStyle(.secondary)
                 case .access:
                     FilesystemAccessView()
                 case .updates:
@@ -69,6 +106,7 @@ enum SettingsSection: CaseIterable, Hashable, Identifiable {
 }
 
 struct SettingsView: View {
+    let preferences: UserDefaults
     let recentHistory: RecentHistory
     let sidebarFavorites: SidebarFavorites
     let softwareUpdates: SoftwareUpdates
@@ -85,6 +123,7 @@ struct SettingsView: View {
         softwareUpdates: SoftwareUpdates,
         preferences: UserDefaults
     ) {
+        self.preferences = preferences
         self.recentHistory = recentHistory
         self.sidebarFavorites = sidebarFavorites
         self.softwareUpdates = softwareUpdates
@@ -107,6 +146,7 @@ struct SettingsView: View {
                 terminalPath: $terminalPath,
                 codeEditorPath: $codeEditorPath
             )
+            .defaultAppStorage(preferences)
             .id(selection)
             .frame(height: 244)
         }
