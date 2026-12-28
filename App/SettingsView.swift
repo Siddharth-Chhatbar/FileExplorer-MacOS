@@ -14,10 +14,14 @@ struct ShareDestination: Identifiable {
 
     var preferenceKey: String { "showShare" + id }
 
-    var icon: NSImage {
+    let icon: NSImage
+
+    init(id: String, target: Target) {
+        self.id = id
+        self.target = target
         switch target {
-        case .service(let service): service.image
-        case .application(let url, _): NSWorkspace.shared.icon(forFile: url.path)
+        case .service(let service): icon = service.image
+        case .application(let url, _): icon = NSWorkspace.shared.icon(forFile: url.path)
         }
     }
 
@@ -70,8 +74,8 @@ private struct ShareShortcutPicker: View {
             Text("Share shortcuts").font(.headline).accessibilityAddTraits(.isHeader)
             Spacer()
             Button {
-                refresh()
-                isPresented = true
+                if !isPresented { refresh() }
+                isPresented.toggle()
             } label: {
                 HStack(spacing: 8) {
                     Text("\(enabled.count) selected")
@@ -98,6 +102,10 @@ private struct ShareShortcutPicker: View {
                             .toggleStyle(.checkbox)
                             .focusable()
                             .focused($focusedShortcut, equals: destination.id)
+                            .onKeyPress(.space) {
+                                selection(for: destination).wrappedValue.toggle()
+                                return .handled
+                            }
                             .accessibilityLabel(destination.id)
                         }
                     }
@@ -124,6 +132,7 @@ private struct ShareShortcutPicker: View {
         Binding {
             enabled.contains(destination.id)
         } set: { selected in
+            focusedShortcut = destination.id
             if selected { enabled.insert(destination.id) }
             else { enabled.remove(destination.id) }
             preferences.set(selected, forKey: destination.preferenceKey)

@@ -395,7 +395,7 @@ struct BrowserSheetPrompt {
 
     enum Content {
         case alert(Alert)
-        case sheet(makeView: (_ maxHeight: CGFloat, _ close: @escaping () -> Void) -> AnyView, dismiss: () -> Void)
+        case sheet(centered: Bool = false, makeView: (_ maxHeight: CGFloat, _ close: @escaping () -> Void) -> AnyView, dismiss: () -> Void)
     }
 
     let id: UUID
@@ -495,8 +495,8 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
             switch prompt.content {
             case let .alert(spec):
                 presentAlert(spec, id: prompt.id, in: window)
-            case let .sheet(makeView, dismiss):
-                presentSheet(makeView: makeView, id: prompt.id, in: window, dismiss: dismiss)
+            case let .sheet(centered, makeView, dismiss):
+                presentSheet(centered: centered, makeView: makeView, id: prompt.id, in: window, dismiss: dismiss)
             }
         }
 
@@ -528,6 +528,7 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
         }
 
         private func presentSheet(
+            centered: Bool,
             makeView: (_ maxHeight: CGFloat, _ close: @escaping () -> Void) -> AnyView,
             id: UUID,
             in window: NSWindow,
@@ -565,6 +566,10 @@ private struct BrowserSheetPresenter: NSViewRepresentable {
                 presentedID = nil
                 presentedSheet = nil
                 dismiss()
+            }
+            if centered {
+                sheetWindow.setFrameOrigin(NSPoint(x: window.frame.midX - sheetWindow.frame.width / 2,
+                                                   y: window.frame.midY - sheetWindow.frame.height / 2))
             }
         }
 
@@ -644,9 +649,11 @@ struct ShareDialog: View {
     let cancel: () -> Void
 
     static func destinations(
-        for files: [URL], preferences: UserDefaults, open: @escaping (URL, [URL]) -> Void
+        for files: [URL], preferences: UserDefaults,
+        available: [ShareDestination] = ShareDestination.available(),
+        open: @escaping (URL, [URL]) -> Void
     ) -> [NSSharingService] {
-        ShareDestination.available()
+        available
             .filter { $0.isEnabled(in: preferences) && $0.accepts(files) }
             .map { destination in
                 switch destination.target {
@@ -660,40 +667,27 @@ struct ShareDialog: View {
             }
     }
 
-    static func present(
-        _ targets: CommandTargets, in window: NSWindow, preferences: UserDefaults,
-        open: @escaping (URL, [URL]) -> Void
-    ) {
-        let files = targets.shareableURLs
-        guard !files.isEmpty, window.attachedSheet == nil else { return }
-        let services = destinations(for: files, preferences: preferences, open: open)
-        let panel = SheetWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
-        panel.title = "Share"
-        let cancel = { [weak window, weak panel] in
-            guard let window, let panel else { return }
-            window.endSheet(panel, returnCode: .cancel)
-        }
-        panel.cancel = cancel
-        var selected: NSSharingService?
-        let dialog = ShareDialog(files: files, services: services, choose: { [weak window, weak panel] service in
-            guard let window, let panel else { return }
-            selected = service
-            window.endSheet(panel, returnCode: .OK)
-        }, cancel: cancel)
-        let host = NSHostingView(rootView: dialog)
-        panel.contentView = host
-        panel.setContentSize(host.fittingSize)
-        window.beginSheet(panel) { [weak window] response in
-            guard response == .OK, let view = window?.contentView else { return }
-            if let selected {
-                selected.perform(withItems: files)
-            } else {
-                let center = NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-                NSSharingServicePicker(items: files).show(relativeTo: center, of: view, preferredEdge: .minY)
-            }
-        }
-        panel.setFrameOrigin(NSPoint(x: window.frame.midX - panel.frame.width / 2,
-                                     y: window.frame.midY - panel.frame.height / 2))
+    static func prompt(
+        id: UUID, files: [URL], services: [NSSharingService], window: NSWindow,
+        finish: @escaping () -> Bool
+    ) -> BrowserSheetPrompt {
+        var share: (() -> Void)?
+        return BrowserSheetPrompt(id: id, content: .sheet(centered: true, makeView: { _, close in
+            AnyView(ShareDialog(files: files, services: services, choose: { service in
+                guard share == nil else { return }
+                share = { [weak window] in
+                    if let service {
+                        service.perform(withItems: files)
+                    } else if let view = window?.contentView {
+                        let center = NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+                        NSSharingServicePicker(items: files).show(relativeTo: center, of: view, preferredEdge: .minY)
+                    }
+                }
+                close()
+            }, cancel: close))
+        }, dismiss: {
+            if finish() { share?() }
+        }))
     }
 
     var body: some View {
@@ -725,12 +719,13 @@ struct ShareDialog: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 icon().frame(width: 40, height: 40)
-                Text(title).font(.callout)
+                Text(title).font(.callout).lineLimit(1).minimumScaleFactor(0.85)
             }
             .frame(width: tileSize, height: tileSize)
             .contentShape(Rectangle())
         }
         .buttonStyle(ShareDestinationStyle())
+        .accessibilityIdentifier(title)
         .focusable()
         .focused($focusedDestination, equals: title)
         .focusEffectDisabled()

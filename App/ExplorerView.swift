@@ -714,16 +714,18 @@ struct ExplorerView: View {
             case .share:
                 let targets = CommandTargets(entries: entries, clickedURL: clickedURL).forAction(.share)
                 guard available(.share, targets: targets, inContext: true) else { return }
-                presentShare(targets, in: command.window)
+                presentShare(targets, command: command)
             }
         }
     }
 
-    private func presentShare(_ targets: CommandTargets, in window: NSWindow) {
-        let scope = tabs.commandScope
-        ShareDialog.present(targets, in: window, preferences: preferences) { [weak session, tabs] application, files in
-            guard let session, tabs.commandScope == scope else { return }
+    private func presentShare(_ targets: CommandTargets, command: CommandSnapshot) {
+        let files = targets.shareableURLs
+        guard !files.isEmpty else { return }
+        let scope = command.scope
+        let services = ShareDialog.destinations(for: files, preferences: preferences) { [weak session, tabs] application, files in
             Task {
+                guard let session, tabs.commandScope == scope else { return }
                 do {
                     _ = try await NSWorkspace.shared.open(files, withApplicationAt: application, configuration: .init())
                 } catch {
@@ -734,6 +736,11 @@ struct ExplorerView: View {
                 }
             }
         }
+        let id = UUID()
+        let prompt = ShareDialog.prompt(id: id, files: files, services: services, window: command.window) {
+            finishPrompt(id, for: command)
+        }
+        pendingPrompt = PendingPrompt(prompt: prompt, command: command)
     }
 
     private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: BrowserTabs.CommandScope) {
@@ -911,7 +918,7 @@ struct ExplorerView: View {
                 presentProperties(for: subject, initialProperties: nil, in: window)
             }
         case .share:
-            presentShare(targets, in: window)
+            presentShare(targets, command: commandSnapshot(in: window))
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)

@@ -650,23 +650,60 @@ struct DetailsPaneTests {
         }
     }
 
+    @Test func shareDoesNotHandOffFilesAfterTheFolderBecomesUnavailable() async throws {
+        try await withTempFolder { root in
+            let file = root.appending(path: "image.png")
+            try writePNG(width: 32, height: 32, to: file)
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let scope = session.itemScope
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+            defer { window.orderOut(nil) }
+            var performed = false
+            let service = NSSharingService(title: "Mock Share", image: NSImage(), alternateImage: nil) {
+                performed = true
+            }
+            let prompt = ShareDialog.prompt(id: UUID(), files: [file], services: [service], window: window) {
+                session.itemScope == scope
+            }
+            guard case let .sheet(_, makeView, dismiss) = prompt.content else {
+                Issue.record("Expected a Share sheet")
+                return
+            }
+            var closing = false
+            let host = NSHostingView(rootView: makeView(480) { closing = true })
+            window.contentView = host
+            window.orderFront(nil)
+            host.layoutSubtreeIfNeeded()
+            performAccessibilityPress(on: try #require(accessibilityElement(identifier: "Mock Share", in: host)))
+            try await waitUntil { closing }
+            let volumePath = try #require(session.canonicalDirectoryPath)
+            session.markUnavailableIfAffected(volumeURL: root, volumeName: "Mock Disk", canonicalVolumePath: volumePath)
+            #expect(session.itemScope != scope)
+            dismiss()
+            #expect(!performed)
+        }
+    }
+
     @Test func installedShareAppsReceiveBothSelectedFilesInOneRequest() async throws {
         try await withTempFolder { root in
             let files = ["first file.txt", "second.txt"].map { root.appending(path: $0) }
             for file in files { try Data().write(to: file) }
             let preferences = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let available = ShareDestination.available { root.appending(path: "\($0).app") }
             var requests: [(URL, [URL])] = []
-            let services = ShareDialog.destinations(for: files, preferences: preferences) { requests.append(($0, $1)) }
+            let services = ShareDialog.destinations(for: files, preferences: preferences, available: available) {
+                requests.append(($0, $1))
+            }
+            #expect(!services.contains { $0.title == "WhatsApp" })
             for (name, id) in [("LocalSend", "org.localsend.localsendApp"), ("Blip", "net.blip.macos")] {
-                let shortcut = services.first { $0.title == name }
-                guard let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
-                    #expect(shortcut == nil)
-                    continue
-                }
+                let shortcut = try #require(services.first { $0.title == name })
                 requests.removeAll()
-                try #require(shortcut).perform(withItems: files)
+                shortcut.perform(withItems: files)
                 #expect(requests.count == 1)
-                #expect(requests.first?.0 == application)
+                #expect(requests.first?.0 == root.appending(path: "\(id).app"))
                 #expect(requests.first?.1 == files)
             }
         }

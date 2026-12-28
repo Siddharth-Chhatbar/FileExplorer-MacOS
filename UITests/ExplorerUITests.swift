@@ -456,6 +456,10 @@ final class ExplorerUITests: XCTestCase {
             picker.click()
             let list = app.popovers.firstMatch
             XCTAssertTrue(list.waitForExistence(timeout: 5))
+            picker.click()
+            XCTAssertTrue(list.waitForNonExistence(timeout: 5))
+            picker.click()
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
             let expanded = XCTAttachment(screenshot: list.screenshot())
             expanded.name = "Share shortcuts"
             expanded.lifetime = .keepAlways
@@ -467,6 +471,9 @@ final class ExplorerUITests: XCTestCase {
             let toggles = list.checkBoxes.allElementsBoundByIndex
             XCTAssertGreaterThan(toggles.count, 0)
             XCTAssertEqual(picker.value as? String, "\(toggles.count) selected")
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertEqual((toggles[0].value as? NSNumber)?.intValue, 0)
+            app.typeKey(.space, modifierFlags: [])
             for toggle in toggles {
                 XCTAssertEqual((toggle.value as? NSNumber)?.intValue, 1)
                 toggle.click()
@@ -486,7 +493,10 @@ final class ExplorerUITests: XCTestCase {
             for title in ["AirDrop", "Mail", "Messages"] + apps.map(\.0) {
                 XCTAssertFalse(sheet.buttons[title].exists)
             }
-            sheet.buttons["Cancel"].click()
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertTrue(app.popovers.firstMatch.waitForExistence(timeout: 5))
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5))
         }
     }
 
@@ -1255,6 +1265,8 @@ final class ExplorerUITests: XCTestCase {
                     share.click()
                     let picker = app.sheets.firstMatch
                     XCTAssertTrue(picker.waitForExistence(timeout: 5))
+                    let title = targets.count == 1 ? "Share “\(clicked)”" : "Share 2 files"
+                    XCTAssertTrue(picker.staticTexts[title].exists)
                     XCTAssertEqual(picker.frame.midX, browser.midX, accuracy: 2)
                     XCTAssertEqual(picker.frame.midY, browser.midY, accuracy: 2)
                     XCTAssertTrue(picker.buttons["Cancel"].exists)
