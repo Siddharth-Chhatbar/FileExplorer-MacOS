@@ -36,6 +36,18 @@ final class DetailsPaneUITests: XCTestCase {
             waitForText("2 items selected", in: multiTitle)
             let combinedSize = pane.descendants(matching: .any)["details-pane-size"].firstMatch
             XCTAssertTrue(combinedSize.waitForExistence(timeout: 5))
+            let multiShare = pane.buttons["details-pane-share"]
+            XCTAssertTrue(multiShare.waitForExistence(timeout: 5))
+            multiShare.click()
+            let picker = app.popovers.firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+            waitForText("2 items selected", in: multiTitle)
+
+            XCUIElement.perform(withKeyModifiers: .command) { nameCell("Subfolder", in: app).click() }
+            waitForText("3 items selected", in: multiTitle)
+            XCTAssertTrue(multiShare.waitForNonExistence(timeout: 5))
 
             let details = app.outlines["folder-contents"]
             details.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).click()

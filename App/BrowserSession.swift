@@ -443,7 +443,7 @@ final class BrowserSession: Identifiable {
         case .copyPath: !isUnavailable && (targets.count > 0 || directory != nil)
         case .newFolder: hasAvailableDirectory && !isClosed && !isCreatingFolder && renameDraft == nil
         case .properties: hasAvailableDirectory && renameDraft == nil
-        case .share: hasAvailableDirectory && renameDraft == nil && targets.single?.isFolder == false
+        case .share: hasAvailableDirectory && renameDraft == nil && !targets.shareableURLs.isEmpty
         case .openInTerminal, .openInCodeEditor: hasAvailableDirectory && targets.count <= 1
         case .addToFavorites: !isUnavailable && targets.single?.isFolder == true
         case .increaseDetailsSize, .decreaseDetailsSize: !isUnavailable && visibleLayout == .details && renameDraft == nil
@@ -1445,6 +1445,11 @@ struct CommandTargets {
         return listing.entries(matching: listing.selection) ?? []
     }
     var urls: [URL] { entries.map(\.url) }
+    var shareableURLs: [URL] {
+        let entries = self.entries
+        guard !entries.isEmpty, entries.allSatisfy({ !$0.isFolder }) else { return [] }
+        return entries.map(\.url)
+    }
 
     func forAction(_ action: ExplorerAction) -> Self {
         if let clicked, action == .copyPath || ExplorerAction.developmentActions.contains(action) {

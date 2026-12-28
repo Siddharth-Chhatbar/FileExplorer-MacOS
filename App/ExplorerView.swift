@@ -407,10 +407,10 @@ struct ExplorerView: View {
                         session: session,
                         width: detailsPaneWidth,
                         canPerform: { available($0) },
-                        onShare: { url in
+                        onShare: { urls in
                             guard tabs.commandScope == scope,
                                   session === self.session,
-                                  session.commandTargets.single?.url == url else { return }
+                                  session.commandTargets.shareableURLs == urls else { return }
                             perform(.share)
                         },
                         onProperties: { subject, properties in
@@ -713,17 +713,36 @@ struct ExplorerView: View {
                 }
                 pendingPrompt = PendingPrompt(prompt: prompt, command: command)
             case .share:
-                guard let file, entries.first?.isFolder == false else { return }
-                share(file, in: command.window, at: menuLocation)
+                let targets = CommandTargets(entries: entries, clickedURL: clickedURL).forAction(.share)
+                guard available(.share, targets: targets, inContext: true) else { return }
+                Self.share(
+                    targets,
+                    in: command.window,
+                    at: command.window.mouseLocationOutsideOfEventStream,
+                    fallbackPoint: menuLocation
+                )
             }
         }
     }
 
-    private func share(_ file: URL, in window: NSWindow, at windowPoint: NSPoint? = nil) {
-        guard let view = window.contentView else { return }
-        let point = view.convert(windowPoint ?? window.mouseLocationOutsideOfEventStream, from: nil)
-        let anchor = view.bounds.contains(point) ? NSRect(origin: point, size: .zero) : view.bounds
-        NSSharingServicePicker(items: [file]).show(relativeTo: anchor, of: view, preferredEdge: .minY)
+    static func share(
+        _ targets: CommandTargets,
+        in window: NSWindow,
+        at windowPoint: NSPoint? = nil,
+        fallbackPoint: NSPoint? = nil,
+        present: ([URL], NSRect, NSView, NSRectEdge) -> Void = { files, anchor, view, edge in
+            NSSharingServicePicker(items: files).show(relativeTo: anchor, of: view, preferredEdge: edge)
+        }
+    ) {
+        let files = targets.shareableURLs
+        guard !files.isEmpty, let view = window.contentView else { return }
+        let candidates = [windowPoint ?? window.mouseLocationOutsideOfEventStream, fallbackPoint]
+            .compactMap { $0 }
+            .map { view.convert($0, from: nil) }
+        let origin = candidates.first(where: { view.bounds.contains($0) })
+            ?? NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let anchor = NSRect(origin: origin, size: NSSize(width: 1, height: 1))
+        present(files, anchor, view, windowPoint == nil ? .minY : .maxX)
     }
 
     private func performFileApplicationAction(_ action: FileApplicationAction, file: URL, in session: BrowserSession, scope: BrowserTabs.CommandScope) {
@@ -901,9 +920,7 @@ struct ExplorerView: View {
                 presentProperties(for: subject, initialProperties: nil, in: window)
             }
         case .share:
-            if let file = targets.single, !file.isFolder {
-                share(file.url, in: window)
-            }
+            Self.share(targets, in: window)
         case .newTab:
             let previous = session
             let request = tabs.open(at: initialDirectory)
@@ -1091,7 +1108,7 @@ private struct ExplorerFocusedActions: View {
         }
         let targets = session.commandTargets
         return Set(ExplorerAction.allCases.filter { action in
-            ExplorerView.isActionAvailable(
+            action != .share && ExplorerView.isActionAvailable(
                 action,
                 session: session,
                 targets: targets,

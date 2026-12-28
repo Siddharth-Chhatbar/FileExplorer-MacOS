@@ -543,7 +543,7 @@ struct DetailsPaneTests {
             session.cancelRename()
 
             var isEditingText = false
-            var sharedURLs: [URL] = []
+            var sharedURLs: [[URL]] = []
             var propertiesCalls: [(DetailsPaneSubject, ItemProperties?)] = []
 
             let window = NSWindow(
@@ -595,7 +595,7 @@ struct DetailsPaneTests {
 
             performAccessibilityPress(on: shareButton)
             performAccessibilityPress(on: propertiesButton)
-            #expect(sharedURLs == [fileEntry.url])
+            #expect(sharedURLs == [[fileEntry.url]])
             #expect(propertiesCalls.count == 1)
             #expect(propertiesCalls.first?.0 == .single(fileEntry))
             #expect(propertiesCalls.first?.1?.name == "note.txt")
@@ -630,6 +630,77 @@ struct DetailsPaneTests {
             performAccessibilityPress(on: try #require(accessibilityElement(identifier: "details-pane-properties", in: contentView)))
             #expect(sharedURLs.count == 1)
             #expect(propertiesCalls.count == 1)
+        }
+    }
+
+    @Test func detailsPaneOffersShareForMultipleFilesOnlyAndPassesAllSelectedURLs() async throws {
+        try await withTempFolder { root in
+            let folder = root.appending(path: "Subfolder", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("first".utf8).write(to: root.appending(path: "a.txt"))
+            try Data("second".utf8).write(to: root.appending(path: "b.txt"))
+
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let folderEntry = try #require(session.rows.first { $0.name == "Subfolder" })
+            let first = try #require(session.rows.first { $0.name == "a.txt" })
+            let second = try #require(session.rows.first { $0.name == "b.txt" })
+
+            #expect(DetailsPaneSubject.folder(root).shareableURLs.isEmpty)
+            #expect(DetailsPaneSubject.single(folderEntry).shareableURLs.isEmpty)
+            #expect(DetailsPaneSubject.single(first).shareableURLs == [first.url])
+            #expect(DetailsPaneSubject.multiple([first, second]).shareableURLs == [first.url, second.url])
+            #expect(DetailsPaneSubject.multiple([first, folderEntry]).shareableURLs.isEmpty)
+
+            var sharedRequests: [[URL]] = []
+            let window = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 280, height: 500),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer {
+                window.orderOut(nil)
+                window.contentViewController = nil
+            }
+
+            session.selection = [first.url, second.url]
+            let hosting = NSHostingController(rootView: DetailsPane(
+                session: session,
+                width: 260,
+                canPerform: { action in
+                    ExplorerView.isActionAvailable(
+                        action,
+                        session: session,
+                        targets: session.commandTargets,
+                        isEditingText: false,
+                        browserIsFocused: true
+                    )
+                },
+                onShare: { sharedRequests.append($0) },
+                onProperties: { _, _ in }
+            ))
+            window.contentViewController = hosting
+            window.orderFront(nil)
+
+            try await waitUntil {
+                guard let contentView = window.contentView else { return false }
+                contentView.layoutSubtreeIfNeeded()
+                return accessibilityElement(identifier: "details-pane-share", in: contentView) != nil
+            }
+            let contentView = try #require(window.contentView)
+            let shareButton = try #require(accessibilityElement(identifier: "details-pane-share", in: contentView))
+            #expect(isAccessibilityEnabled(shareButton))
+            performAccessibilityPress(on: shareButton)
+            #expect(sharedRequests == [[first.url, second.url]])
+
+            session.selection = [first.url, folderEntry.url]
+            try await waitUntil {
+                contentView.layoutSubtreeIfNeeded()
+                return accessibilityElement(identifier: "details-pane-share", in: contentView) == nil
+            }
         }
     }
 

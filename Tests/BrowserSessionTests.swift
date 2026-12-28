@@ -79,11 +79,12 @@ struct BrowserSessionTests {
         }
     }
 
-    @Test func contextMenusGroupCommandsAndOfferSharingOnlyForOneFile() async throws {
+    @Test func contextMenusGroupCommandsAndOfferSharingForFilesOnly() async throws {
         try await withFixture { root in
             let session = BrowserSession()
             defer { session.close() }
             try Data().write(to: root.appending(path: "note.txt"))
+            try Data().write(to: root.appending(path: "second.txt"))
             let app = root.appending(path: "Reader.app", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
             await session.visit(root).value
@@ -110,11 +111,72 @@ struct BrowserSessionTests {
             #expect(try titles(menu([folder])) == ["Open", "Rename", "Add to Favorites", "|"] + tools + transfers + properties)
             #expect(try titles(menu([file, folder])) == tools + transfers + properties)
             #expect(try titles(menu([file])) == fileCommands + ["|", "Share"] + properties)
+            let second = try #require(session.rows.first { $0.name == "second.txt" })
+            #expect(try titles(menu([file, second])) == tools + transfers + ["|", "Share"] + properties)
             let compatible = try menu([file], applications: [app])
             #expect(titles(compatible) == fileCommands + ["|", "Open With", "Share"] + properties)
             let submenu = try #require(compatible.item(withTitle: "Open With")?.submenu)
             #expect(titles(submenu) == ["Reader", "|", "Select Default App…"])
             #expect(submenu.items.first?.image != nil)
+        }
+    }
+
+    @Test func sharingFromEitherSelectedFilePresentsOnePickerWithOnlyTheSelectedURLs() async throws {
+        try await withFixture { root in
+            for name in ["a.txt", "b.txt", "c.txt"] { try Data().write(to: root.appending(path: name)) }
+            let session = BrowserSession()
+            defer { session.close() }
+            await session.visit(root).value
+            let first = try #require(session.rows.first { $0.name == "a.txt" }?.url)
+            let last = try #require(session.rows.first { $0.name == "c.txt" }?.url)
+            let window = NSWindow()
+            window.setContentSize(NSSize(width: 600, height: 400))
+            let view = try #require(window.contentView)
+            let click = NSPoint(x: 130, y: 280)
+            for selection in [[first], [first, last]] {
+                session.selection = Set(selection)
+                for clicked in selection {
+                    let context = CommandTargets(entries: session.commandTargets.entries, clickedURL: clicked)
+                    var requests: [[URL]] = []
+                    ExplorerView.share(context.forAction(.share), in: window, at: click) { urls, anchor, _, edge in
+                        #expect(edge == .maxX)
+                        #expect(!anchor.isEmpty)
+                        #expect(anchor.contains(view.convert(click, from: nil)))
+                        requests.append(urls)
+                    }
+                    #expect(requests == [selection])
+                    #expect(session.selection == Set(selection))
+                }
+            }
+
+            let menuLocation = NSPoint(x: 130, y: 24)
+            let overhangClick = NSPoint(x: 180, y: -48)
+            var fallbackAnchors: [NSRect] = []
+            ExplorerView.share(
+                session.commandTargets.forAction(.share),
+                in: window,
+                at: overhangClick,
+                fallbackPoint: menuLocation
+            ) { urls, anchor, _, edge in
+                #expect(urls == [first, last])
+                #expect(edge == .maxX)
+                #expect(anchor.contains(view.convert(menuLocation, from: nil)))
+                fallbackAnchors.append(anchor)
+            }
+            #expect(fallbackAnchors.count == 1)
+
+            var centerAnchors: [NSRect] = []
+            ExplorerView.share(
+                session.commandTargets.forAction(.share),
+                in: window,
+                at: overhangClick,
+                fallbackPoint: NSPoint(x: -20, y: -20)
+            ) { _, anchor, _, edge in
+                #expect(edge == .maxX)
+                #expect(anchor.contains(NSPoint(x: view.bounds.midX, y: view.bounds.midY)))
+                centerAnchors.append(anchor)
+            }
+            #expect(centerAnchors.count == 1)
         }
     }
 

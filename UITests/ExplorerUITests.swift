@@ -1117,7 +1117,7 @@ final class ExplorerUITests: XCTestCase {
                 }
 
                 let selection = ["2.txt", "3.txt"]
-                for (clicked, targets) in [("4.txt", ["4.txt"]), ("2.txt", selection)] {
+                for (clicked, targets) in [("4.txt", ["4.txt"]), ("2.txt", selection), ("3.txt", selection)] {
                     item("2.txt").click()
                     XCUIElement.perform(withKeyModifiers: .command) { item("3.txt").click() }
                     let generation = clipboard.changeCount
